@@ -1,0 +1,239 @@
+namespace term
+
+priv const HOOKS_LINE: u64 = 700
+pub const WAKE_NS: u64 = 15_000_000_000
+priv const ALREADY_ON: str = "Command blocks are already on here. If this is another shell, press ⇧⌘E again"
+
+priv const HISTORY_TAIL: u64 = 4_194_304
+priv const RECENT_MAX: u64 = 1000
+priv const META: u8 = 0x83
+
+@derive(Eq, Show)
+pub struct HistorySource {
+    pub file: str = ""
+    pub live: bool = false
+}
+
+priv fn stamp_len(line: [u8]) -> u64 {
+    if line.len() < 5 || line[0] != ':' || line[1] != ' ' { return 0 }
+    let colons: u64 = 0
+    for i in 2..line.len() {
+        let b = line[i]
+        if b == ';' { return if colons == 1 { i + 1 } else { 0 } }
+        if b == ':' { colons += 1 } else if b < '0' || b > '9' { return 0 }
+    }
+    0
+}
+
+priv fn push_entry(mut out: Vec<str>, line: [u8]) {
+    let from = stamp_len(line)
+    if from == 0 && line.len() > 1 && line[0] == '\\' && line[1] == ':' { from = 1 }
+    let last = line.len()
+    while last > from && line[last - 1] == ' ' { last -= 1 }
+    let to = if last > from && last < line.len() && line[last - 1] == '\\' { line.len() - 1 } else { line.len() }
+    let text = std.text.from_utf8_slice(line[from..to]) catch { std.Malformed { .. } => return }
+    if !text.trim().is_empty() { out.push(text) }
+}
+
+pub fn parse_history(raw: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let line: Vec<u8> = []
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw[i]
+        i += 1
+        if b == META && i < raw.len() {
+            line.push(raw[i] ^ 32)
+            i += 1
+        } else if b != '\n' {
+            line.push(b)
+        } else if line.len() > 0 && line[line.len() - 1] == '\\' {
+            line[line.len() - 1] = '\n'
+        } else {
+            push_entry(mut out, line.view_of())
+            line.clear()
+        }
+    }
+    out
+}
+
+pub fn read_history(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlock)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let stat = std.sys.Fs.stat_fd(fd)?
+    if !(stat.kind is .File) { fail std.sys.io(.Invalid, path) }
+    let from = stat.len.saturating_sub(HISTORY_TAIL)
+    let raw = std.sys.Fs.read_exact_at(fd, from, stat.len - from)?
+    let all = parse_history(raw.view_of())
+    if from > 0 && !all.is_empty() { all[1..].to_vec() } else { all }
+}
+
+pub fn newest_first(older: [str], newer: [str]) -> Vec<str> {
+    let seen: Set<str> = Set.new<str>()
+    let out: Vec<str> = []
+    for list in [newer, older] {
+        let i = list.len()
+        while i > 0 {
+            i -= 1
+            if seen.insert(list[i].trim().clone()) { out.push(list[i].clone()) }
+        }
+    }
+    out
+}
+
+pub fn Workspace.recall(mut ws: Workspace, command: str) {
+    if command.trim().is_empty() { return }
+    if ws.recent.len() >= RECENT_MAX { ws.recent = ws.recent[RECENT_MAX / 2..].to_vec() }
+    ws.recent.push(command.clone())
+}
+
+pub fn Workspace.learn(mut ws: Workspace, i: u64, signal: vt.ContextSignal, now: u64) {
+    let rank = ws.panes[i].guest_rank(signal.id)
+    let woken = ws.panes[i].waking is .Some(wake) && wake.id == signal.id
+    let guest = woken || rank is .Some(_)
+    if !guest && signal.id != ws.signal_id { return }
+    let save = false
+    let told = Told {}
+    for field in signal.fields {
+        let text = ""
+        std.url.decode_component(field.value, mut text) catch { std.Malformed { .. } => return }
+        match field.key {
+            "save" => { save = text == "1" && !guest }
+            "cmdline" => {
+                if save { ws.recall(text) }
+                ws.panes[i].stop_editing(now)
+                ws.panes[i].hear(text, guest)
+            }
+            "edit" => {
+                ws.panes[i].stop_editing(now)
+                if text == "1" { ws.panes[i].start_editing() }
+                ws.panes[i].plain = if text == "2" { .Some(ws.panes[i].newest_mark()) } else { .None }
+                ws.panes[i].keymap = ""
+                ws.panes[i].cross(if rank is .Some(k) { k + 1 } else { 0 })
+                if ws.panel is .Some(_) { ws.dirty = true }
+            }
+            "cursor" => { told.cursor = told_number(text) }
+            "size" => { told.size = told_number(text) }
+            "keys" => { told.keys = text }
+            "buffer" => { ws.panes[i].told = .Some(Told { text, cursor: told.cursor, size: told.size, keys: told.keys.clone() }) }
+            "fill" => ws.panes[i].send_fill(signal.id, told_number(text), now)
+            "boot" if woken => ws.panes[i].pick_hooks(text, now)
+            "keymap" => {
+                if text == VI_COMMAND { ws.panes[i].vi = true }
+                ws.panes[i].keymap = text
+            }
+            "histfile" if !guest => { ws.panes[i].history = HistorySource { file: text, live: false } }
+            "live" if !guest => { ws.panes[i].history.live = text == "1" }
+            _ => {}
+        }
+    }
+}
+
+pub fn opens_shell(command: str) -> bool {
+    let shells: Vec<str> = ["ssh", "mosh", "bash", "zsh", "fish", "su"]
+    let boxes: Vec<str> = ["docker", "podman", "kubectl"]
+    let said = command.replace("\t", " ").split(" ").filter { word => !word.is_empty() }
+    if said.is_empty() { return false }
+    let name = std.path.file_name(said[0]) catch { std.NotFound {} => return false }
+    shells.contains(name) || (boxes.contains(name) && said.any { word => word.starts_with("-it") || word.starts_with("-ti") })
+}
+
+pub fn Workspace.wake_shell(mut ws: Workspace, now: u64) -> bool {
+    let .Some(i) = ws.active_index() else { return false }
+    if ws.guest_key.is_empty() || !(ws.panes[i].state.term.modes().screen is .Primary) || ws.panes[i].exit_status is .Some(_) { return false }
+    if ws.panes[i].waking is .Some(wake) && now < wake.until { return true }
+    let sure = !ws.panes[i].guests.is_empty() && ws.panes[i].notice == ALREADY_ON
+    if (ws.panes[i].editing || ws.panes[i].at_plain_prompt()) && !sure {
+        ws.panes[i].tell(if ws.panes[i].guests.is_empty() { "Command blocks are already on in this shell" } else { ALREADY_ON })
+    } else if ws.panes[i].state.is_password_input() || ws.panes[i].state.term.primary.cursor.col == 0 {
+        ws.panes[i].tell("Press ⇧⌘E at the prompt of the shell")
+    } else {
+        ws.panes[i].wake(ws.guest_key, now)
+    }
+    true
+}
+
+priv fn TermPane.wake(mut p: TermPane, key: str, now: u64) {
+    p.wakes += 1
+    let id = std.enc.hex_str(std.hash.blake3("$key/${p.id}/${p.wakes}"))[0..32].clone()
+    p.send_text("\x05\x15${wake_line(id)}\r")
+    p.waking = .Some(Wake { id, row: p.cursor_row(), until: now + WAKE_NS })
+}
+
+pub fn TermPane.hint(mut p: TermPane) -> bool {
+    let .Some(run) = p.running else { return false }
+    let .Some(b) = p.block(run.id) else { return false }
+    if !opens_shell(p.command_text(b)) { return false }
+    p.tell("⇧⌘E turns on command blocks in the shell it opens")
+    true
+}
+
+priv fn TermPane.guest_rank(p: TermPane, id: str) -> Option<u64> {
+    for k in 0..p.guests.len() {
+        if p.guests[k] == id { return .Some(k) }
+    }
+    .None
+}
+
+pub fn TermPane.cross(mut p: TermPane, depth: u64) {
+    p.waking = .None
+    p.hooks = ""
+    if !p.guests.is_empty() && depth == 0 && !p.far_cwd.is_empty() { p.cwd = p.far_cwd.clone() }
+    if depth == 0 { p.far_cwd = "" }
+    p.guests = p.guests[0..std.num.min(depth, p.guests.len())].to_vec()
+}
+
+pub fn TermPane.move_to(mut p: TermPane, folder: str) {
+    if !p.guests.is_empty() { p.far_cwd = folder.clone() } else { p.cwd = folder.clone() }
+}
+
+priv fn TermPane.cursor_row(p: TermPane) -> u64 { p.state.term.primary.live_abs_row(p.state.term.primary.cursor.row) }
+
+priv fn TermPane.pick_hooks(mut p: TermPane, program: str, now: u64) {
+    let .Some(wake) = std.mem.replace(mut p.waking, .None) else { return }
+    if now >= wake.until { return }
+    let hooks = guest_hooks(program, wake.id)
+    p.tell(if hooks.is_empty() { "Command blocks need bash, zsh or fish" } else { "Command blocks are on in this shell" })
+    let rows = p.cursor_row().saturating_sub(wake.row)
+    if !hooks.is_empty() {
+        p.guests.push(wake.id)
+        if rows > 0 && rows < p.state.term.rows() {
+            p.state.feed("\x1b[${rows}A\r\x1b[J", now, mut p.outbox)
+        }
+    }
+    let coded = std.enc.base64_str(hooks, .Standard)
+    let at: u64 = 0
+    while at < coded.len() {
+        let end = std.num.min(at + HOOKS_LINE, coded.len())
+        p.hooks.push(" : ${coded[at..end]}\n")
+        at = end
+    }
+    p.hooks.push(" : .${coded.len()}\n")
+}
+
+pub fn TermPane.send_hooks(mut p: TermPane) {
+    if p.hooks.is_empty() { return }
+    p.send_text(p.hooks)
+    p.hooks = ""
+}
+
+priv fn told_number(text: str) -> u64 {
+    std.num.parse_u64(text) catch {
+        std.Malformed { .. } => std.u64.MAX
+        std.Overflow {} => std.u64.MAX
+    }
+}
+
+pub fn Workspace.commands(ws: Workspace, i: u64) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } {
+    let source = ws.panes[i].history
+    let older: Vec<str> = if source.file.is_empty() { [] } else {
+        read_history(source.file) catch {
+            std.sys.IoError { kind, .. } => {
+                if !(kind is .NotFound) { report("cannot read ${source.file}", kind) }
+                []
+            }
+        }
+    }
+    let newer: Vec<str> = if source.live { [] } else { ws.recent.clone() }
+    newest_first(older.view_of(), newer.view_of())
+}

@@ -1,0 +1,340 @@
+namespace term
+
+priv const IME_CAP: u64 = 1024
+priv const CLICK_SLOP: f32 = 3.0
+
+priv fn read_ime(sh: ui.Window, kind: u32) -> str needs { ui.WindowHost } {
+    if kind != ui.engine.EV_PREEDIT && kind != ui.engine.EV_COMMIT { return "" }
+    let room = IME_CAP
+    loop {
+        let scratch: buf<u8> = std.buf.filled<u8>(room, 0)
+        let n: u64 = {
+            let into: [u8] = std.buf.slice_mut<u8>(mut scratch, 0, room)
+            if kind == ui.engine.EV_PREEDIT { sh.ime_preedit(mut into) } else { sh.ime_commit(mut into) }
+        }
+        if n <= room {
+            let text = std.bytes.Bytes.with_capacity(n)
+            text.push_bytes(std.buf.slice<u8>(scratch, 0, n))
+            return text.into_str_lossy()
+        }
+        room = n
+    }
+}
+
+pub fn TermPane.input(mut p: TermPane, ev: ui.engine.HostEvent, x: f32, y: f32, text: str, now: u64) {
+    let context = ui.terminal.InputContext {
+        overlay_open: !(p.state.overlay is ui.terminal.Overlay.None)
+        has_selection: p.state.selection is .Some(_)
+    }
+    let (px, py) = (x - p.rect.x, y - p.rect.y)
+    let moves = ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP
+    let local = if moves { ui.engine.HostEvent { a: (px * 16.0).to_i32(), b: (py * 16.0).to_i32(), ..ev } } else { ev }
+    if ui.terminal.translate_host_event(local, p.state.metrics, p.state.term.size(), px, py, context, text, mut p.tracker) is .Some(translated) {
+        p.state.handle_input(translated, now, mut p.outbox)
+    }
+}
+
+pub fn Workspace.on_event(mut ws: Workspace, raw: ui.engine.HostEvent, link: view Mutex<Hub>, mut sh: ui.Window, now: u64) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let ev = ui.engine.HostEvent { t_ns: now, ..raw }
+    if ev.kind == ui.engine.EV_RESIZE {
+        ws.win_w = std.f32.max(1.0, ev.a.to_f32() / 16.0)
+        ws.win_h = std.f32.max(1.0, ev.b.to_f32() / 16.0)
+        if sh.window_display() is .Some(d) && d.scale != ws.metrics.scale_factor {
+            ws.set_metrics(ui.terminal.CellMetrics { scale_factor: d.scale, ..ws.metrics }, now)
+        }
+        ws.place_panes(now)
+        return
+    }
+    let pointer = ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP
+    if pointer {
+        ws.x = ev.a.to_f32() / 16.0
+        ws.y = ev.b.to_f32() / 16.0
+    }
+    if ws.panel_event(ev, link, mut sh, now) { return }
+    if pointer {
+        ws.on_pointer(ev, link, mut sh, now)
+        return
+    }
+    if ev.kind == ui.engine.EV_SCROLL {
+        if ws.pane_under_pointer() is .Some(i) { ws.panes[i].input(ev, ws.x, ws.y, "", now) }
+        ws.hover_blocks(true)
+        return
+    }
+    if ev.kind == ui.engine.EV_KEY && ws.shortcut(ev, link, mut sh, now) { return }
+    let .Some(i) = ws.active_index() else { return }
+    if ws.panes[i].picked is .Some(_) && ws.panes[i].state.overlay is .None && (ev.kind == ui.engine.EV_TEXT || ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_KEY) && !ui.terminal.mods_from_host(ev.mods).super_key {
+        ws.panes[i].picked = .None
+        ws.dirty = true
+        if ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ESCAPE { return }
+    }
+    if ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ENTER && ws.panes[i].exit_status is .Some(_) {
+        ws.restart(link, i, now) catch { std.sys.IoError { kind, .. } => report("cannot restart ${ws.panes[i].program}", kind) }
+        return
+    }
+    let ime = read_ime(sh, ev.kind)
+    ws.panes[i].key(ev, ws.x, ws.y, ime, now)
+    if ev.kind == ui.engine.EV_FOCUS || ev.kind == ui.engine.EV_BLUR {
+        ws.focused = ev.kind == ui.engine.EV_FOCUS
+        ws.dragging_divider = .None
+        ws.grabbed_pane = .None
+        ws.press = .None
+        ws.hover_blocks(ws.focused)
+        ws.sync_focus(now)
+        if ws.focused { ws.reload_settings(mut sh, now) }
+    }
+}
+
+priv fn report(what: str, kind: std.sys.IoKind) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("term: $what: ${std.text.show(kind)}")
+}
+
+pub fn Workspace.pane_under_pointer(ws: Workspace) -> Option<u64> {
+    if ws.active_tab >= ws.tabs.len() { return .None }
+    let .Some(r) = hit_pane(ws.tabs[ws.active_tab].panes.view_of(), ws.x, ws.y) else { return .None }
+    ws.pane_index(r.pane_id)
+}
+
+priv fn Workspace.on_pointer(mut ws: Workspace, ev: ui.engine.HostEvent, link: view Mutex<Hub>, mut sh: ui.Window, now: u64) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if ws.active_tab >= ws.tabs.len() { return }
+    if ws.dragging_divider is .Some(d) {
+        if ev.kind == ui.engine.EV_UP {
+            ws.dragging_divider = .None
+            ws.dirty = true
+        } else {
+            ws.drag_divider(d, now)
+        }
+        return
+    }
+    if ws.grabbed_pane is .Some(id) {
+        if ev.kind == ui.engine.EV_UP { ws.grabbed_pane = .None }
+        if ws.pane_index(id) is .Some(i) {
+            ws.panes[i].input(ev, ws.x, ws.y, "", now)
+            if ev.kind == ui.engine.EV_UP { ws.finish_press(i, now) }
+        }
+        return
+    }
+    let hit = hit_test_tab_bar(compute_tab_bar_metrics(ws.win_w, ws.tabs.len(), ws.active_tab, ws.show_zoom_pill()), ws.x, ws.y)
+    if hit != ws.hovered_tab_hit {
+        ws.hovered_tab_hit = hit
+        ws.dirty = true
+    }
+    ws.hover_blocks(true)
+    if ws.y < TAB_BAR_H {
+        if ev.kind == ui.engine.EV_DOWN { ws.on_tab_bar(hit, link, mut sh, now) }
+        return
+    }
+    let under = ws.pane_under_pointer()
+    if ev.kind == ui.engine.EV_DOWN && is_plain_click(ev) && under is .Some(i) && ws.panes[i].tool_at(ws.x, ws.y) is .Some(tool) {
+        ws.panes[i].press_tool(tool, now)
+        ws.dirty = true
+        return
+    }
+    if hit_divider(ws.tabs[ws.active_tab].dividers.view_of(), ws.x, ws.y) is .Some(d) {
+        if ev.kind == ui.engine.EV_DOWN { ws.dragging_divider = .Some(d) }
+        return
+    }
+    if under is .Some(i) && ws.panes[i].pin_at(ws.x, ws.y) is .Some(b) {
+        if ws.panes[i].state.hover is .Some(_) {
+            ws.panes[i].state.hover = .None
+            ws.dirty = true
+        }
+        if ev.kind == ui.engine.EV_DOWN && is_plain_click(ev) {
+            ws.focus_pane(ws.panes[i].id, now)
+            ws.panes[i].reveal(b)
+            ws.panes[i].state.snap_dirty = true
+        }
+        return
+    }
+    let .Some(i) = under else { return }
+    if ev.kind == ui.engine.EV_DOWN {
+        ws.press = ws.plain_press(ev, i)
+        ws.focus_pane(ws.panes[i].id, now)
+        ws.grabbed_pane = .Some(ws.panes[i].id)
+    }
+    if ev.kind != ui.engine.EV_UP { ws.panes[i].input(ev, ws.x, ws.y, "", now) }
+    if ws.panes[i].state.drag is .Scrollbar { ws.press = .None }
+}
+
+pub fn Workspace.hover_blocks(mut ws: Workspace, inside: bool) {
+    let over: Option<u64> = if !inside || ws.y < TAB_BAR_H { .None } else { ws.pane_under_pointer() }
+    for i in 0..ws.panes.len() {
+        if ws.panes[i].hover_block(if over == .Some(i) { .Some(Press { x: ws.x, y: ws.y }) } else { .None }) { ws.dirty = true }
+    }
+}
+
+priv fn is_left_click(ev: ui.engine.HostEvent) -> bool {
+    let mods = ui.terminal.mods_from_host(ev.mods)
+    ui.engine.button_from_mods(ev.mods) is .Left && !(mods.super_key || mods.ctrl || mods.alt)
+}
+
+priv fn is_plain_click(ev: ui.engine.HostEvent) -> bool { is_left_click(ev) && !ui.terminal.mods_from_host(ev.mods).shift }
+
+priv fn Workspace.plain_press(ws: Workspace, ev: ui.engine.HostEvent, i: u64) -> Option<Press> {
+    if is_left_click(ev) && ws.active_index() == .Some(i) { .Some(Press { x: ws.x, y: ws.y, clean: ws.panes[i].state.selection is .None, shift: !is_plain_click(ev) }) } else { .None }
+}
+
+priv fn Workspace.finish_press(mut ws: Workspace, i: u64, now: u64) {
+    let press = std.mem.replace(mut ws.press, .None)
+    let picked = ws.panes[i].picked
+    if ws.panes[i].state.selection is .Some(_) {
+        ws.panes[i].picked = .None
+    } else if press is .Some(at) && (at.x - ws.x).abs() < CLICK_SLOP && (at.y - ws.y).abs() < CLICK_SLOP {
+        let here = ws.panes[i].cell_at(ws.x, ws.y)
+        if ws.panes[i].in_input(here) {
+            ws.panes[i].pick(.None)
+            ws.panes[i].request(Ask { want: if at.shift { .Stretch(here) } else { .Place(here) } }, now)
+        } else if at.clean && !at.shift {
+            let b = ws.panes[i].block_at(ws.y)
+            ws.panes[i].pick(if b is .Some(found) { .Some(found.id) } else { .None })
+        }
+    }
+    if ws.panes[i].picked != picked { ws.dirty = true }
+}
+
+priv fn Workspace.drag_divider(mut ws: Workspace, d: DividerRect, now: u64) {
+    let ratio = match d.dir {
+        .Horizontal => (ws.x - d.area_x) / std.f32.max(1.0, d.area_w)
+        .Vertical => (ws.y - d.area_y) / std.f32.max(1.0, d.area_h)
+    }
+    let t = ws.active_tab
+    let root = std.mem.replace(mut ws.tabs[t].root, SplitNode.Leaf { pane_id: 0 })
+    let (next, _) = root.set_ratio(d.split_id, ratio)
+    ws.tabs[t].root = move next
+    ws.place_panes(now)
+}
+
+priv fn Workspace.on_tab_bar(mut ws: Workspace, hit: TabBarHit, link: view Mutex<Hub>, mut sh: ui.Window, now: u64) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    match hit {
+        .Tab(index) => ws.select_tab(index, now)
+        .CloseTab(index) => ws.close_tab(link, index, mut sh, now)
+        .NewTab => ws.try_open_tab(link, now)
+        .SplitRight => ws.try_split(link, .Horizontal, now)
+        .SplitDown => ws.try_split(link, .Vertical, now)
+        .CycleTheme => ws.pick_theme(ws.next_theme(), mut sh, now)
+        .ResetZoom => if ws.is_active_tab_zoomed() { ws.toggle_zoom(now) } else { ws.set_font_size(ws.base_pt, sh, now) }
+        .None => {}
+    }
+}
+
+priv fn Workspace.try_open_tab(mut ws: Workspace, link: view Mutex<Hub>, now: u64) needs { pty.PtySys, std.os.Libc, std.sys.Stdio } {
+    ws.open_tab(link, now) catch { std.sys.IoError { kind, .. } => report("cannot start ${ws.program}", kind) }
+}
+
+priv fn Workspace.try_split(mut ws: Workspace, link: view Mutex<Hub>, dir: SplitDir, now: u64) needs { pty.PtySys, std.os.Libc, std.sys.Stdio } {
+    ws.split_active(link, dir, now) catch { std.sys.IoError { kind, .. } => report("cannot start ${ws.program}", kind) }
+}
+
+priv fn Workspace.copy_block(mut ws: Workspace, part: BlockPart) -> bool {
+    let .Some(i) = ws.active_index() else { return false }
+    ws.panes[i].copy_block(part)
+}
+
+pub fn Workspace.shortcut(mut ws: Workspace, ev: ui.engine.HostEvent, link: view Mutex<Hub>, mut sh: ui.Window, now: u64) -> bool needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let mods = ui.terminal.mods_from_host(ev.mods)
+    let t = ws.active_tab
+    if !mods.super_key || t >= ws.tabs.len() { return false }
+    let key: i32 = if ev.a >= 'A' && ev.a <= 'Z' { ev.a + 32 } else { ev.a }
+    if mods.ctrl {
+        if key != 'f' || mods.alt || mods.shift { return false }
+        let _ = ui.WindowHost.toggle_fullscreen(sh.host_handle())
+        return true
+    }
+    if mods.alt {
+        if mods.shift { return key == 'c' && ws.copy_block(.Output) }
+        let (dx, dy): (i32, i32) = if key == ui.engine.HOST_KEY_LEFT { (-1, 0) } else if key == ui.engine.HOST_KEY_RIGHT { (1, 0) } else if key == ui.engine.HOST_KEY_UP { (0, -1) } else if key == ui.engine.HOST_KEY_DOWN { (0, 1) } else { return false }
+        if directional_pane_id(ws.tabs[t].panes.view_of(), ws.tabs[t].active_pane, dx, dy) is .Some(id) { ws.focus_pane(id, now) }
+        return true
+    }
+    if mods.shift {
+        if key == 'd' {
+            ws.try_split(link, .Vertical, now)
+        } else if key == 't' {
+            ws.pick_theme(ws.next_theme(), mut sh, now)
+        } else if key == 'p' {
+            ws.open_panel(.Actions)
+        } else if key == 'c' {
+            return ws.copy_block(.Command)
+        } else if key == 'r' {
+            let .Some(i) = ws.active_index() else { return false }
+            if (ev.mods & ui.engine.MOD_REPEAT) != 0 { return true }
+            let picked = ws.panes[i].picked
+            return ws.panes[i].run_again(picked, now)
+        } else if key == 'f' {
+            if ws.active_index() is .Some(i) && !ws.panes[i].takes_keys() { return false }
+            ws.open_panel(.Lines)
+        } else if key == 'e' {
+            return (ev.mods & ui.engine.MOD_REPEAT) != 0 || ws.wake_shell(now)
+        } else if key == 'b' {
+            let .Some(i) = ws.active_index() else { return false }
+            if !ws.panes[i].step_marked() { return false }
+            ws.dirty = true
+        } else if key == ui.engine.HOST_KEY_UP || key == ui.engine.HOST_KEY_DOWN {
+            let .Some(i) = ws.active_index() else { return false }
+            if !ws.panes[i].step_failed(if key == ui.engine.HOST_KEY_UP { -1 } else { 1 }) { return false }
+            ws.dirty = true
+        } else if key == 'w' {
+            ws.quit = true
+        } else if key == ui.engine.HOST_KEY_ENTER {
+            ws.toggle_zoom(now)
+        } else if key == '[' || key == '{' {
+            ws.cycle_tab(-1, now)
+        } else if key == ']' || key == '}' {
+            ws.cycle_tab(1, now)
+        } else if key == '+' || key == '=' {
+            ws.set_font_size(ws.font_size_pt + 1.0, sh, now)
+        } else {
+            return false
+        }
+        return true
+    }
+    if key == 't' {
+        ws.try_open_tab(link, now)
+    } else if key == 'w' {
+        ws.close_pane(link, ws.tabs[t].active_pane, mut sh, now)
+    } else if key == 'd' {
+        ws.try_split(link, .Horizontal, now)
+    } else if key == 'q' {
+        ws.quit = true
+    } else if key == 'p' {
+        ws.open_panel(.Actions)
+    } else if key == 'r' {
+        ws.open_panel(.History)
+    } else if key == 'b' {
+        let .Some(i) = ws.active_index() else { return false }
+        if (ev.mods & ui.engine.MOD_REPEAT) != 0 { return true }
+        if !ws.panes[i].mark() { return false }
+        ws.dirty = true
+    } else if key == 's' {
+        if (ev.mods & ui.engine.MOD_REPEAT) != 0 { return true }
+        return ws.save_command(mut sh, now)
+    } else if key == ',' {
+        if (ev.mods & ui.engine.MOD_REPEAT) == 0 { ws.open_settings(mut sh, now) }
+    } else if key == 'k' {
+        if ws.active_index() is .Some(i) { ws.panes[i].state.clear_scrollback() }
+        ws.dirty = true
+    } else if key == 'c' {
+        let .Some(i) = ws.active_index() else { return false }
+        return ws.panes[i].picked is .Some(_) && ws.panes[i].state.selection is .None && ws.copy_block(.Both)
+    } else if key == ui.engine.HOST_KEY_UP || key == ui.engine.HOST_KEY_DOWN {
+        let .Some(i) = ws.active_index() else { return false }
+        if !ws.panes[i].step_block(if key == ui.engine.HOST_KEY_UP { -1 } else { 1 }) { return false }
+        ws.dirty = true
+    } else if key == '[' || key == ']' {
+        let ids: Vec<u64> = []
+        ws.tabs[t].root.collect_pane_ids(mut ids)
+        if !ws.tabs[t].zoomed && cycle_pane_id(ids.view_of(), ws.tabs[t].active_pane, if key == ']' { 1 } else { -1 }) is .Some(id) { ws.focus_pane(id, now) }
+    } else if key == '=' || key == '+' {
+        ws.set_font_size(ws.font_size_pt + 1.0, sh, now)
+    } else if key == '-' {
+        ws.set_font_size(ws.font_size_pt - 1.0, sh, now)
+    } else if key == '0' {
+        ws.set_font_size(ws.base_pt, sh, now)
+    } else if key >= '1' && key <= '8' {
+        ws.select_tab((key - '1').to_u64(), now)
+    } else if key == '9' {
+        ws.select_tab(ws.tabs.len() - 1, now)
+    } else {
+        return false
+    }
+    true
+}

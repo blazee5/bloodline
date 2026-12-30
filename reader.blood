@@ -1,0 +1,225 @@
+namespace term
+
+priv const READ_CAP: u64 = 65_536
+priv const BACKLOG_MAX: u64 = 4_194_304
+priv const BURST: u64 = 64
+priv const EV_PTY: u64 = 0x4002
+
+priv shareable extern service HostWake {
+    fn post_event(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
+}
+
+@derive(Copy, Eq)
+priv enum Phase {
+    New
+    Live
+    Closing
+    Ended
+}
+
+priv struct Feed {
+    id: u64
+    fd: i32
+    phase: Phase = .New
+    data: std.bytes.Bytes
+}
+
+priv struct Hub {
+    feeds: Vec<Feed> = []
+    poller: Option<std.sys.Poller>
+    posted: bool = false
+    stop: bool = false
+    down: bool = false
+    waker: std.sys.Waker
+}
+
+@derive(Copy)
+priv struct Watch {
+    id: u64
+    fd: i32
+}
+
+@derive(Copy, Eq)
+priv enum Got {
+    Data(u64)
+    Empty
+    End
+}
+
+@derive(Copy)
+priv struct Pushed {
+    wake: bool
+    full: bool
+    gone: bool
+}
+
+priv fn open_hub() -> Mutex<Hub> needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    let waker = poller.waker(std.sys.WAKE_TOKEN)?
+    Mutex.new(Hub { poller: .Some(move poller), waker: move waker })
+}
+
+priv fn close_hub(move link: Mutex<Hub>) {
+    let Hub { waker, .. } = Mutex.into_inner(move link)
+    std.sys.Waker.release(move waker)
+}
+
+priv fn attach(link: view Mutex<Hub>, id: u64, fd: i32) {
+    link.with { mut h =>
+        h.feeds.push(Feed { id, fd, data: std.bytes.Bytes.with_capacity(READ_CAP) })
+        h.waker.wake()
+    }
+}
+
+priv fn drop_feed(mut h: Hub, id: u64) {
+    let i: u64 = 0
+    while i < h.feeds.len() {
+        if h.feeds[i].id == id {
+            let _ = Vec.swap_remove(mut h.feeds, i) catch { std.NotFound {} => return }
+            return
+        }
+        i += 1
+    }
+}
+
+priv fn try_detach(mut h: Hub, id: u64) -> bool {
+    let busy = false
+    for f in mut h.feeds {
+        if f.id == id && !h.down && (f.phase == .Live || f.phase == .Closing) {
+            f.phase = .Closing
+            busy = true
+        }
+    }
+    if busy { h.waker.wake() } else { drop_feed(mut h, id) }
+    !busy
+}
+
+priv fn detach(link: view Mutex<Hub>, id: u64) needs { std.sys.Clock } {
+    while !link.with({ mut h => try_detach(mut h, id) }) {
+        std.sys.Clock.sleep(std.time.nanos(100_000))
+    }
+}
+
+priv fn take(link: view Mutex<Hub>, id: u64, mut rx: std.bytes.Bytes) -> bool {
+    link.with { mut h =>
+        let ended = false
+        for f in mut h.feeds {
+            if f.id == id {
+                std.mem.swap(mut f.data, mut rx)
+                ended = f.phase == .Ended
+            }
+        }
+        ended
+    }
+}
+
+priv fn arm(link: view Mutex<Hub>) -> bool {
+    link.with { mut h =>
+        h.posted = false
+        for f in h.feeds {
+            if f.data.len() > 0 || f.phase == .Ended { h.posted = true }
+        }
+        h.posted
+    }
+}
+
+priv fn read_pty(fd: i32, mut scratch: buf<u8>) -> Got needs { std.os.Libc } {
+    try {
+        let n: i64 = {
+            let into: [u8] = std.buf.slice_mut<u8>(mut scratch, 0, READ_CAP)
+            std.os.Libc.read(fd, mut into)?
+        }
+        if n > 0 { Got.Data(n.to_u64()) } else { Got.End }
+    } catch {
+        std.os.Errno { code } => if code == std.os.EAGAIN || code == std.os.EINTR { Got.Empty } else { Got.End }
+    }
+}
+
+priv fn push(link: view Mutex<Hub>, id: u64, chunk: [u8], eof: bool) -> Pushed {
+    link.with { mut h =>
+        let out = Pushed { wake: false, full: false, gone: true }
+        for f in mut h.feeds {
+            if f.id == id && f.phase == .Live {
+                f.data.push_bytes(chunk)
+                if eof { f.phase = .Ended }
+                out = Pushed { wake: !h.posted, full: f.data.len() >= BACKLOG_MAX, gone: false }
+            }
+        }
+        if out.wake { h.posted = true }
+        out
+    }
+}
+
+priv fn sync(link: view Mutex<Hub>, mut poller: std.sys.Poller, mut live: Vec<Watch>) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    link.with { mut h =>
+        let i: u64 = 0
+        while i < h.feeds.len() {
+            let (id, fd, phase) = (h.feeds[i].id, h.feeds[i].fd, h.feeds[i].phase)
+            if phase == .New {
+                std.sys.Poll.register(mut poller, fd, std.sys.Token { raw: id }, std.sys.Interest.of(.Readable))?
+                live.push(Watch { id, fd })
+                h.feeds[i].phase = .Live
+            }
+            if phase == .Closing {
+                unwatch(mut poller, mut live, id)?
+                drop_feed(mut h, id)
+            } else {
+                i += 1
+            }
+        }
+        h.stop
+    }
+}
+
+priv fn unwatch(mut poller: std.sys.Poller, mut live: Vec<Watch>, id: u64) needs { std.sys.Poll } fails { std.sys.IoError } {
+    let kept: Vec<Watch> = []
+    for w in live {
+        if w.id == id { std.sys.Poll.deregister(mut poller, w.fd)? } else { kept.push(w) }
+    }
+    live = move kept
+}
+
+priv fn serve(host: u64, link: view Mutex<Hub>, mut poller: std.sys.Poller) needs { HostWake, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    let scratch: buf<u8> = std.buf.filled<u8>(READ_CAP, 0)
+    let events: Vec<std.sys.PollEvent> = Vec.with_capacity(16)
+    let live: Vec<Watch> = []
+    loop {
+        if sync(link, mut poller, mut live)? { return }
+        let _ = std.sys.Poll.wait(mut poller, mut events, .None)?
+        let full = false
+        for ev in events {
+            let fd: i32 = -1
+            for w in live {
+                if w.id == ev.token.raw { fd = w.fd }
+            }
+            if fd < 0 { continue }
+            for _ in 0..BURST {
+                let got = read_pty(fd, mut scratch)
+                if got is .Empty { break }
+                if got is .End { unwatch(mut poller, mut live, ev.token.raw)? }
+                let n = if got is .Data(k) { k } else { 0 }
+                let pushed = push(link, ev.token.raw, std.buf.slice<u8>(scratch, 0, n), got is .End)
+                if pushed.wake { let _ = HostWake.post_event(host, EV_PTY, 0, 0, 0) }
+                if pushed.full { full = true }
+                if got is .End || pushed.full || pushed.gone { break }
+            }
+        }
+        if full { std.sys.Clock.sleep(std.time.millis(1)) }
+    }
+}
+
+priv fn read_loop(host: u64, link: view Mutex<Hub>) needs { HostWake, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+    let taken: Option<std.sys.Poller> = link.with { mut h => std.mem.replace(mut h.poller, .None) }
+    let .Some(poller) = move taken else { return }
+    try {
+        serve(host, link, mut poller)?
+        std.sys.Poll.close(mut poller)?
+    } catch {
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("term: pty reader stopped: ${std.text.show(kind)}")
+    }
+    link.with { mut h =>
+        h.down = true
+        for f in mut h.feeds { f.phase = .Ended }
+    }
+    let _ = HostWake.post_event(host, EV_PTY, 0, 0, 0)
+}

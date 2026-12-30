@@ -1,0 +1,161 @@
+namespace term
+
+priv const KEEP_NS: u64 = 1_000_000_000
+priv const MAX_WIN: f32 = 8192.0
+priv const MAX_ID: u64 = 0xFFFF_FFFF
+
+@derive(Eq, Show, std.Json)
+pub struct SavedPane {
+    pub id: u64
+    pub cwd: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SavedTab {
+    pub root: SplitNode
+    pub active_pane: u64
+    pub zoomed: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Saved {
+    pub tabs: Vec<SavedTab> = []
+    pub panes: Vec<SavedPane> = []
+    pub active_tab: u64 = 0
+    pub width: Option<f32> = .None
+    pub height: Option<f32> = .None
+}
+
+pub fn session_file(cfg: LaunchConfig) -> str needs { std.sys.Env } {
+    let one_off = cfg.program is .Some(_) || cfg.demo || cfg.screenshot is .Some(_) || !cfg.cwd.is_empty()
+    let home = std.sys.Env.var("HOME") ?? ""
+    if one_off || home.is_empty() { "" } else { "$home/Library/Application Support/term/session.json" }
+}
+
+pub fn hold_session(file: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) catch { std.NotFound {} => return .None })?
+        std.sys.Fs.try_lock_path(file)?
+    } catch {
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("term: tabs are not kept, $path: ${std.text.show(kind)}")
+            .None
+        }
+    }
+}
+
+pub fn read_session(file: str) -> Saved needs { std.sys.Fs, std.sys.Stdio } {
+    let text = std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { kind, .. } => {
+            if !(kind is .NotFound) { std.sys.Stdio.eprintln("term: cannot read $file: ${std.text.show(kind)}") }
+            return Saved {}
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("term: $file is not text")
+            return Saved {}
+        }
+    }
+    let saved = std.json.decode<Saved>(text) catch {
+        e => {
+            std.sys.Stdio.eprintln("term: $file is damaged: $e")
+            return Saved {}
+        }
+    }
+    saved
+}
+
+pub fn saved_size(size: Option<f32>, least: f32, room: Option<f32>) -> Option<f32> {
+    if size is .Some(pt) && pt >= least && pt <= MAX_WIN { .Some(std.f32.max(least, std.f32.min(pt, room ?? pt))) } else { .None }
+}
+
+pub fn Workspace.snapshot(ws: Workspace) -> Saved {
+    let tabs: Vec<SavedTab> = []
+    for tab in ws.tabs { tabs.push(SavedTab { root: tab.root.clone(), active_pane: tab.active_pane, zoomed: tab.zoomed }) }
+    let panes: Vec<SavedPane> = []
+    for i in 0..ws.panes.len() { panes.push(SavedPane { id: ws.panes[i].id, cwd: ws.panes[i].cwd.clone() }) }
+    Saved { tabs, panes, active_tab: ws.active_tab, width: .Some(ws.win_w), height: .Some(ws.win_h) }
+}
+
+pub fn Workspace.keep(mut ws: Workspace, now: u64) needs { std.sys.Fs, std.sys.Stdio } {
+    if ws.session.is_empty() || !ws.setup.settings.restore_tabs { return }
+    if ws.keep_at == 0 && ws.dirty { ws.keep_at = now + KEEP_NS }
+    if ws.keep_at > 0 && now >= ws.keep_at { ws.save_session() }
+}
+
+pub fn Workspace.save_session(mut ws: Workspace) needs { std.sys.Fs, std.sys.Stdio } {
+    if ws.session.is_empty() || !ws.setup.settings.restore_tabs { return }
+    ws.keep_at = 0
+    let text = std.json.encode(ws.snapshot())
+    if text == ws.kept { return }
+    std.sys.Fs.write_atomic(ws.session, text) catch {
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("term: tabs are not kept, $path: ${std.text.show(kind)}")
+            return
+        }
+    }
+    ws.kept = text
+}
+
+priv fn SplitNode.collect_ids(node: SplitNode, mut out: Vec<u64>) {
+    match node {
+        .Leaf { pane_id } => out.push(pane_id)
+        .Split { id, first, second, .. } => {
+            out.push(id)
+            first.collect_ids(mut out)
+            second.collect_ids(mut out)
+        }
+    }
+}
+
+priv fn Saved.last_id(s: Saved) -> Option<u64> {
+    let ids: Vec<u64> = []
+    for tab in s.tabs { tab.root.collect_ids(mut ids) }
+    let seen: Set<u64> = Set.new<u64>()
+    let last: u64 = 0
+    for id in ids {
+        if id == 0 || id > MAX_ID || !seen.insert(id) { return .None }
+        last = std.num.max(last, id)
+    }
+    .Some(last)
+}
+
+priv fn Saved.folder(s: Saved, id: u64, other: str) -> str {
+    for p in s.panes {
+        if p.id == id && !p.cwd.is_empty() { return p.cwd.clone() }
+    }
+    other.clone()
+}
+
+pub fn Workspace.restore(mut ws: Workspace, link: view Mutex<Hub>, saved: Saved, now: u64) needs { pty.PtySys, std.os.Libc, std.sys.Stdio } {
+    let .Some(last) = saved.last_id() else {
+        std.sys.Stdio.eprintln("term: the saved tabs are damaged, starting with a new one")
+        return
+    }
+    ws.next_id = last + 1
+    let body = ws.body()
+    let active: u64 = 0
+    for t in 0..saved.tabs.len() {
+        let tab = saved.tabs[t].clone()
+        if t == saved.active_tab { active = ws.tabs.len() }
+        let rects: Vec<PaneRect> = []
+        let dividers: Vec<DividerRect> = []
+        tab.root.collect_rects(body.x, body.y, body.w, body.h, mut rects, mut dividers)
+        let root: Option<SplitNode> = .Some(tab.root.clone())
+        for r in rects {
+            ws.start_pane(link, r, saved.folder(r.pane_id, ws.cwd)) catch {
+                std.sys.IoError { kind, .. } => {
+                    report("cannot start ${ws.program}", kind)
+                    if std.mem.replace(mut root, .None) is .Some(whole) { root = whole.remove_pane(r.pane_id) }
+                }
+            }
+        }
+        let .Some(kept) = root else { continue }
+        let ids: Vec<u64> = []
+        kept.collect_pane_ids(mut ids)
+        let active_pane = if ids.contains(tab.active_pane) { tab.active_pane } else { kept.first_leaf() }
+        ws.tabs.push(Tab { root: kept, active_pane, zoomed: tab.zoomed && ids.len() > 1 })
+    }
+    if ws.tabs.is_empty() { return }
+    ws.active_tab = std.num.min(active, ws.tabs.len() - 1)
+    ws.relayout(now)
+}

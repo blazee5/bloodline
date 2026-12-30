@@ -1,0 +1,337 @@
+namespace term
+
+priv const ZSH_HEAD: str = r##"if [[ -n "${TERM_ZDOTDIR+x}" ]]; then
+    export ZDOTDIR="$TERM_ZDOTDIR"
+    unset TERM_ZDOTDIR
+else
+    unset ZDOTDIR
+fi
+__term_id="${TERM_SIGNAL_ID-}"
+unset TERM_SIGNAL_ID
+[[ -r "${ZDOTDIR:-$HOME}/.zshenv" ]] && source "${ZDOTDIR:-$HOME}/.zshenv"
+[[ -o interactive ]] || return 0
+"##
+
+priv const BASH_HEAD: str = r##"if [ -n "${TERM_SIGNAL_ID+x}" ]; then
+    __term_id="$TERM_SIGNAL_ID"
+    unset TERM_SIGNAL_ID
+fi
+if [ -n "${TERM_LOGIN+x}" ]; then
+    unset TERM_LOGIN
+    [ -r /etc/profile ] && . /etc/profile
+    if [ -r ~/.bash_profile ]; then
+        . ~/.bash_profile
+    elif [ -r ~/.bash_login ]; then
+        . ~/.bash_login
+    elif [ -r ~/.profile ]; then
+        . ~/.profile
+    fi
+    [ -z "$(trap -p EXIT)" ] && trap '[ -r ~/.bash_logout ] && . ~/.bash_logout' EXIT
+elif [ -r ~/.bashrc ]; then
+    . ~/.bashrc
+fi
+"##
+
+priv const BASH_READY: str = r##"
+__blood_term_arm() {
+    local st=$?
+    __blood_term_in_preexec=1
+    if [ "${1-}" = first ]; then
+        case $- in *e*) __term_strict=1; set +e ;; esac
+    fi
+    if [ "${1-}" != last ]; then
+        __blood_term_in_preexec=0
+        return "$st"
+    fi
+    case "${PS1-}" in
+        *'133;B'*) ;;
+        *) PS1="${PS1-}\[\033]133;B\007\]" ;;
+    esac
+    printf '\033]3008;start=%s;edit=2\007' "$__term_id"
+    __blood_term_ready=1
+    __blood_term_in_preexec=0
+    [ -z "${__term_strict-}" ] && return "$st"
+    __term_strict=
+    set -e
+}
+__blood_term_run_prev() {
+    local rc strict=
+    case $- in *e*) strict=1; set +e ;; esac
+    __blood_term_ret "$1"
+    eval -- "$__blood_term_prev_debug"
+    rc=$?
+    [ -n "$strict" ] || return "$rc"
+    set -e
+}
+__term_sync='__bt_rt="$(trap -p DEBUG)"; __blood_term_record_prev "$__bt_rt"; unset __bt_rt; if [ "${__blood_term_need_trap:-0}" -eq 1 ]; then trap '\''__blood_term_preexec'\'' DEBUG; fi; unset __blood_term_need_trap'
+case "${PROMPT_COMMAND[*]}" in
+    *'__blood_term_arm first'*) ;;
+    *)
+        if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
+            PROMPT_COMMAND=('__blood_term_arm first' "${PROMPT_COMMAND[@]}" "$__term_sync" '__blood_term_arm last')
+        else
+            PROMPT_COMMAND='__blood_term_arm first'$'\n'"$PROMPT_COMMAND"$'\n'"$__term_sync"$'\n''__blood_term_arm last'
+        fi ;;
+esac
+unset __term_sync
+bind -m emacs-standard '"\e[24;8~": kill-whole-line'
+bind -m vi-insert '"\e[24;8~": kill-whole-line'
+bind -m vi-command '"\e[24;8;1~": kill-whole-line'
+bind -m vi-command '"\e[24;8~": "\e[24;8;1~i"'
+"##
+
+priv const BASH_FORGET: str = r##"
+__term_forget() {
+    local last="$(HISTTIMEFORMAT= history 1)"
+    case "$last" in *'boot=%s'*) ;; *) return 0 ;; esac
+    last="${last#"${last%%[0-9]*}"}"
+    history -d "${last%%[!0-9]*}"
+}
+__term_forget
+unset -f __term_forget
+"##
+
+priv const FISH_READY: str = r##"
+function __term_ready --on-event fish_prompt
+    printf '\033]3008;start=%s;edit=2\007' $__term_id
+end
+function __term_clear
+    commandline -r ''
+    if string match -qr 'vi|hybrid' -- "$fish_key_bindings"
+        set fish_bind_mode insert
+        commandline -f repaint-mode
+    end
+end
+for mode in default insert visual replace
+    bind -M $mode \e\[24\;8~ __term_clear
+end
+"##
+
+priv fn zsh_hooks() -> str {
+    let marks = ui.terminal.shell_integration_script(.Zsh)
+    let head = r##"__term_end=$'%{\e]133;D\a%}'
+__term_tell() { printf '\033]3008;start=%s;%s\007' "$__term_id" "$1" }
+__term_saves() {
+    [[ "$__term_live" == 0 ]] || return
+    (( ${+functions[zshaddhistory]} || ${+zshaddhistory_functions} )) && return 1
+    [[ -o histignorespace && "$1" == ' '* ]] && return 1
+    [[ -z "${HISTORY_IGNORE-}" || "$1" != ${~HISTORY_IGNORE} ]]
+}
+__term_mark_end() {
+    setopt localoptions noerrexit noerrreturn nowarncreateglobal nowarnnestedvar
+    PROMPT_EOL_MARK="$__term_end${PROMPT_EOL_MARK-%B%S%#%s%b}"
+    local save=0 line="$1"
+    (( ${#line} > 4000 )) && line=
+    __term_saves "$line" && save=1
+    __term_tell "save=$save;cmdline=$(__blood_term_urlencode "$line")"
+}
+__term_edit_begin() { [[ "$CONTEXT" == start ]] && __term_tell 'edit=1'; return 0 }
+__term_edit_end() { __term_tell 'edit=0' }
+__term_keymap() { __term_tell "keymap=$KEYMAP" }
+__term_step() {
+    local was
+    integer grown kind=0 blank at
+    while was="$BUFFER"; zle ".$1" && [[ "$BUFFER" != "$was" ]]; do
+        (( grown = $#BUFFER - $#was, blank = ${#BUFFER//[[:space:]]/} == ${#was//[[:space:]]/} ))
+        if (( grown < 0 )); then
+            [[ "$was" == "${BUFFER[1,CURSOR]}"?"${BUFFER[CURSOR+1,-1]}" ]]
+        else
+            [[ "$BUFFER" == "${was[1,CURSOR-1]}"?"${was[CURSOR,-1]}" || "$BUFFER" == "${was[1,CURSOR]}"?"${was[CURSOR+1,-1]}" ]]
+        fi || grown=0
+        if (( kind && (grown != kind || (CURSOR != at + grown && (CURSOR != at || (grown < 0) != $3)) || ($3 && blank)) )); then
+            zle ".$2"
+            break
+        fi
+        (( grown * grown != 1 || (!$3 && blank) )) && break
+        kind=$grown at=$CURSOR
+    done
+}
+__term_fill() {
+    emulate -L zsh -o extendedglob
+    [[ "$CONTEXT" == start ]] || return
+    local raw early ch n="${KEYS[-2]}" mark=$'\e[7780~'"$__term_id;"
+    zle -R
+    (( $#BUFFER > 4000 )) || __term_tell "cursor=$CURSOR;size=$#BUFFER;keys=$KEYMAP;buffer=$(__blood_term_urlencode "$BUFFER")"
+    __term_tell "fill=$n"
+    while builtin read -k 1 ch && [[ "$ch" != $'\x1e' || "$raw" != *"$mark$n;"* ]]; do raw+="$ch"; done
+    early="${raw%%"$mark$n;"*}"
+    raw="${raw#"$early$mark$n;"}"
+    while [[ "$early" == (#b)(*)"$mark"[^$'\x1e']#$'\x1e'(*) ]]; do early="$match[1]$match[2]"; done
+    raw="${raw//(#b)%([0-9A-F][0-9A-F])/${(#):-0x$match[1]}}"
+    [[ -n "$early" ]] && zle -U -- "$early"
+    case "$raw" in
+        [ira]*)
+            [[ "$raw" == a* && -n "$BUFFER" ]] && zle .push-line
+            POSTDISPLAY=
+            BUFFER="${raw#?}"
+            CURSOR=$#BUFFER
+            [[ "$raw" == [ra]* ]] && zle accept-line ;;
+        (#b)e([0-9]##),([0-9]##),(*))
+            if [[ -n "$match[3]" || "$match[1]" != "$match[2]" ]]; then
+                POSTDISPLAY=
+                BUFFER="${BUFFER[1,match[1]]}$match[3]${BUFFER[match[2]+1,-1]}"
+            fi
+            CURSOR=$(( match[1] + $#match[3] )) ;;
+        k?*) zle -U -- "${raw#k}" ;;
+        t*)
+            POSTDISPLAY=
+            LBUFFER+="${raw#t}" ;;
+        w) zle .backward-kill-line ;;
+        u) __term_step undo redo 0 ;;
+        U) __term_step redo undo 1 ;;
+    esac
+    return 0
+}
+__term_refill() {
+    zle -U -- "$KEYS"
+    return 1
+}
+__term_drop() {
+    emulate -L zsh
+    local raw ch
+    while builtin read -t 1 -k 1 ch && [[ "$ch" != $'\x1e' ]]; do raw+="$ch"; done
+    [[ "$raw" == "$__term_id;"* ]] || zle -U -- "$raw$ch"
+    return 0
+}
+__term_hello() {
+    local live=0 file="${HISTFILE-}" map n
+    [[ -o sharehistory || -o incappendhistory || -o incappendhistorytime ]] && live=1
+    [[ -n "$file" ]] && file="${file:a}"
+    if [[ "${__term_told-}" != "$live$file" ]]; then
+        __term_told="$live$file"
+        __term_live=$live
+        __term_tell "histfile=$(__blood_term_urlencode "$file");live=$live"
+    fi
+    for n in 0 1 2 3 4 5 6 7 8 9; do
+        for map in main emacs viins vicmd; do bindkey -M "$map" "\e[777$n~" __term_fill; done
+        bindkey -M viopp "\e[777$n~" __term_refill
+        bindkey -M emacs "\e\e[777$n~" __term_fill
+        bindkey -M emacs "^X\e[777$n~" __term_fill
+    done
+    for map in main emacs viins vicmd; do bindkey -M "$map" '\e[7780~' __term_drop; done
+    [[ "${widgets[zle-line-init]-}" == user:azhw:* && "${widgets[zle-line-finish]-}" == user:azhw:* && "${widgets[zle-keymap-select]-}" == user:azhw:* && -n "${widgets[__term_fill]-}" ]] && return
+    zle -N __term_fill
+    zle -N __term_refill
+    zle -N __term_drop
+    zle -N __term_edit_begin
+    zle -N __term_edit_end
+    zle -N __term_keymap
+    add-zle-hook-widget line-init __term_edit_begin
+    add-zle-hook-widget line-finish __term_edit_end
+    add-zle-hook-widget keymap-select __term_keymap
+}
+__term_mark_input() {
+    setopt localoptions noerrexit noerrreturn nowarncreateglobal nowarnnestedvar
+    PROMPT_EOL_MARK="${PROMPT_EOL_MARK-%B%S%#%s%b}"
+    PROMPT_EOL_MARK="${PROMPT_EOL_MARK#"$__term_end"}"
+    __term_hello
+    [[ "$PROMPT" == *'133;B'* ]] || PROMPT+=$'%{\e]133;B\a%}'
+    [[ "${precmd_functions[-1]}" == __term_mark_input ]] || precmd_functions=("${(@)precmd_functions:#__term_mark_input}" __term_mark_input)
+}
+autoload -Uz +X add-zsh-hook add-zle-hook-widget
+add-zsh-hook preexec __term_mark_end
+"##
+    let tail = "add-zsh-hook precmd __term_mark_input\n"
+    "$head$marks$tail"
+}
+
+priv const BASH_FIRST: str = r##"if [ "$(( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] ))" -lt 501 ] && [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
+    __term_first="${PROMPT_COMMAND[0]-}"
+    unset PROMPT_COMMAND
+    PROMPT_COMMAND="$__term_first"
+    unset __term_first
+fi
+"##
+
+priv fn bash_hooks() -> str { "$BASH_FIRST${ui.terminal.shell_integration_script(.Bash)}$BASH_READY" }
+
+priv fn fish_hooks() -> str { "if string match -qr '^[0-3][.]' -- $$FISH_VERSION\n${ui.terminal.shell_integration_script(.Fish)}\nend\n$FISH_READY" }
+
+pub fn wake_line(id: str) -> str {
+    let ask = r##"n=$(cat /proc/$PPID/comm 2>/dev/null||ps -o comm= -p $PPID);s=$(stty -g);trap "stty $s" 0;trap "exit 1" 1 2 15;stty -echo;printf "\033]3008;start=%s;boot=%s\007" "$0" "$n" >/dev/tty;b=;while read -r c l;do case $l in .*)[ "$l" = .${#b} ]&&printf %s "$b"|base64 -d;break;;esac;b=$b$l;done"##
+    " eval \"$$(sh -c '$ask' $id)\""
+}
+
+pub fn guest_hooks(program: str, id: str) -> str {
+    let file = std.path.file_name(program.trim()) catch { std.NotFound {} => return "" }
+    match file.trim_matches("-") {
+        "bash" => "__term_id=$id\n${bash_hooks()}$BASH_FORGET"
+        "zsh" => "__term_id=$id\n${zsh_hooks()}"
+        "fish" => "set -g __term_id $id\n${fish_hooks()}"
+        _ => ""
+    }
+}
+
+pub fn known_shell(program: str, args: [str]) -> Option<ui.terminal.ShellKind> {
+    let plain: Vec<str> = ["-l", "-i", "-il", "-li", "--login"]
+    for a in args {
+        if !plain.contains(a) { return .None }
+    }
+    let name = std.path.file_name(program) catch { std.NotFound {} => return .None }
+    match name {
+        "zsh" => .Some(.Zsh)
+        "bash" => .Some(.Bash)
+        "fish" => .Some(.Fish)
+        _ => .None
+    }
+}
+
+priv fn put_startup(file: str, want: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let first = want[0..want.find("\n") ?? want.len()]
+    try {
+        let have = if std.sys.Fs.exists(file)? { std.sys.Fs.read_text(file)? } else { "" }
+        if have == want { return true }
+        if !have.is_empty() && !have.starts_with(first) {
+            std.sys.Stdio.eprintln("term: command blocks are off, $file was not written by term")
+            return false
+        }
+        std.sys.Fs.make_dir_all(std.path.parent(file) catch { std.NotFound {} => "/" })?
+        std.sys.write_text(file, want)?
+        true
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            report("command blocks are off, cannot write $file", kind)
+            false
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("term: command blocks are off, $file is not text")
+            false
+        }
+    }
+}
+
+pub fn fresh_signal_id() -> str needs { std.sys.Random, std.sys.Stdio } {
+    let raw = std.sys.Random.bytes(16) catch {
+        e => {
+            std.sys.Stdio.eprintln("term: command blocks are off, no random bytes: $e")
+            return ""
+        }
+    }
+    "term-${std.enc.hex_str(raw)}"
+}
+
+pub fn shell_setup(program: str, args: [str], signal_id: str) -> (Vec<str>, Vec<(str, str)>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let same = args.to_vec()
+    let home = std.sys.Env.var("HOME") ?? ""
+    if signal_id.is_empty() { return (same, []) }
+    let .Some(shell) = known_shell(program, args) else { return (same, []) }
+    let dir = "$home/Library/Caches/term"
+    if shell is .Fish {
+        same.push("-C")
+        same.push("set -g __term_id $signal_id\n${fish_hooks()}")
+        (same, [])
+    } else if home.is_empty() {
+        (same, [])
+    } else if shell is .Bash {
+        let file = "$dir/bash/startup.bash"
+        if !put_startup(file, "$BASH_HEAD${bash_hooks()}") { return (same, []) }
+        let env: Vec<(str, str)> = [("TERM_SIGNAL_ID", signal_id.clone())]
+        if std.text.join(args.to_vec(), "").contains("l") { env.push(("TERM_LOGIN", "1")) }
+        (["--rcfile", file, "-i"], env)
+    } else {
+        if !put_startup("$dir/zsh/.zshenv", "$ZSH_HEAD${zsh_hooks()}") { return (same, []) }
+        let env: Vec<(str, str)> = [("ZDOTDIR", "$dir/zsh"), ("TERM_SIGNAL_ID", signal_id.clone())]
+        if std.sys.Env.var("ZDOTDIR") is .Some(own) { env.push(("TERM_ZDOTDIR", own)) }
+        (same, env)
+    }
+}

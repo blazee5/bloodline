@@ -1,0 +1,912 @@
+namespace term
+
+priv fn told(text: str, cursor: u64, keys: str) -> str {
+    let raw = ""
+    std.url.encode_component(mut raw, text)
+    "\x1b]3008;start=$SIGNAL;cursor=$cursor;size=${count(text)};keys=$keys;buffer=$raw\x07"
+}
+
+priv fn answers(mut ws: Workspace, text: str, cursor: u64, keys: str) -> str { answers_with(mut ws, text, cursor, keys).0 }
+
+priv fn answers_with(mut ws: Workspace, text: str, cursor: u64, keys: str) -> (str, str) {
+    let n = waiting(ws)
+    ws.panes[0].outbox.clear()
+    learned(mut ws, "${told(text, cursor, keys)}${takes(n)}", 1)
+    let got = (framed(ws, n), copied(ws))
+    ws.panes[0].outbox.clear()
+    got
+}
+
+priv fn replies(mut ws: Workspace, text: str, cursor: u64, keys: str) -> str {
+    let asked = sent(ws.panes[0].outbox)
+    if asked != asking(waiting(ws)) || !ws.panes[0].held.is_empty() { return "asked with $asked" }
+    answers(mut ws, text, cursor, keys)
+}
+
+priv fn replies_now(mut ws: Workspace, text: str, cursor: u64) -> str {
+    ws.panes[0].outbox.clear()
+    answers(mut ws, text, cursor, "main")
+}
+
+priv fn pasted(mut ws: Workspace, clip: str) -> bool {
+    ws.panes[0].put(clip, 1)
+    ws.panes[0].asking is .Some(_)
+}
+
+priv fn goes_on(mut ws: Workspace) -> str {
+    while ws.panes[0].replay(1) {}
+    let got = sent(ws.panes[0].outbox)
+    if ws.panes[0].asking is .None { ws.panes[0].outbox.clear() }
+    got
+}
+
+priv fn line_ws(link: view Mutex<Hub>, mut sh: ui.Window, text: str) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let ws = open_ws(link, "sleep 60", mut sh)?
+    learned(mut ws, "${PROMPT_A}ls${RUN_C}some old output\r\n$END_OK$PROMPT_A$EDITS$text", 1)
+    ws.prepare(mut sh)
+    ws
+}
+
+priv fn press(mut ws: Workspace, code: i32, mods: u32, link: view Mutex<Hub>, mut sh: ui.Window) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    ws.on_event(key(code, mods), link, mut sh, std.sys.Clock.now())
+}
+
+priv fn click(mut ws: Workspace, at_row: u64, at_col: u64, link: view Mutex<Hub>, mut sh: ui.Window) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    drag_on(mut ws, (at_row, at_col), (at_row, at_col), link, mut sh)
+}
+
+priv fn drag(mut ws: Workspace, from: (u64, u64), to: (u64, u64), link: view Mutex<Hub>, mut sh: ui.Window) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    ws.panes[0].tracker = ui.terminal.InputTracker.new()
+    drag_on(mut ws, from, to, link, mut sh)
+}
+
+priv fn drag_on(mut ws: Workspace, from: (u64, u64), to: (u64, u64), link: view Mutex<Hub>, mut sh: ui.Window) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let m = ws.metrics
+    let r = ws.panes[0].rect
+    for (kind, (at_row, at_col)) in [(ui.engine.EV_DOWN, from), (ui.engine.EV_MOVE, to), (ui.engine.EV_UP, to)] {
+        ws.on_event(pointer(kind, r.x + m.pad_x + (at_col.to_f32() + 0.5) * m.cell_w, r.y + m.pad_y + (at_row.to_f32() + 0.5) * m.cell_h), link, mut sh, std.sys.Clock.now())
+    }
+}
+
+priv fn at(abs_row: u64, col: u64) -> vt.AbsPoint { vt.AbsPoint { abs_row, col } }
+
+priv fn chosen(ws: Workspace) -> str {
+    if ws.panes[0].state.selection is .Some(sel) { vt.selection_extract_text(ws.panes[0].state.term.primary, sel) } else { "" }
+}
+
+priv const LEFT: i32 = ui.engine.HOST_KEY_LEFT
+priv const RIGHT: i32 = ui.engine.HOST_KEY_RIGHT
+priv const ERASE: i32 = ui.engine.HOST_KEY_BACKSPACE
+priv const DELETE: i32 = ui.engine.HOST_KEY_DELETE
+
+test "every character of a command line is found at the cell where zsh draws it" {
+    let l = Line.new("ab日c\td\nж", 0, at(5, 2), 6)
+    let cells: Vec<(u64, u64)> = []
+    for s in l.slots { cells.push((s.at.abs_row, s.at.col)) }
+    assert cells == [(5, 2), (5, 3), (5, 4), (6, 0), (6, 1), (7, 0), (7, 1), (8, 0), (8, 1)]
+    assert l.hit(at(5, 5)) == .Some(2) && l.hit(at(7, 4)) == .Some(6) && l.hit(at(8, 5)) == .Some(8)
+    assert l.hit(at(5, 1)) is .None && l.hit(at(9, 0)) is .None
+    let wide = Line.new("abc日", 0, at(0, 2), 6)
+    assert wide.slots[3].at == at(1, 0) && wide.slots[4].at == at(1, 2)
+    let odd = Line.new("a\tb\u{1}c", 0, at(0, 2), 80)
+    assert odd.slots[2].at == at(0, 8) && odd.slots[4].at == at(0, 11)
+    let mark = Line.new("e\u{301}x", 0, at(0, 2), 80)
+    assert mark.hit(at(0, 2)) == .Some(0) && mark.hit(at(0, 3)) == .Some(2)
+    assert mark.go(0, .Right) == 2 && mark.go(2, .Left) == 0
+}
+
+test "moving by words, line ends and rows stops where an editor does" {
+    let l = Line.new("git  push-x \"a_b\"\nсон два", 0, vt.AbsPoint { abs_row: 0, col: 2 }, 80)
+    let stops: Vec<u64> = []
+    let i: u64 = 0
+    while i < l.len() {
+        i = l.go(i, .WordRight)
+        stops.push(i)
+    }
+    assert stops == [3, 9, 11, 16, 21, 25]
+    stops.clear()
+    while i > 0 {
+        i = l.go(i, .WordLeft)
+        stops.push(i)
+    }
+    assert stops == [22, 18, 13, 10, 5, 0]
+    assert l.go(6, .LineEnd) == 17 && l.go(6, .LineStart) == 0 && l.go(20, .LineStart) == 18 && l.go(20, .LineEnd) == 25
+    assert l.go(20, .Up) == 0 && l.go(4, .Down) == 24 && l.go(20, .Down) == 25 && l.go(4, .Up) == 0
+    assert l.go(0, .Left) == 0 && l.go(25, .Right) == 25
+}
+
+test "typing, erasing and pasting replace the selected part of the command line" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let text = "echo hello world"
+        let ws = line_ws(link, mut sh, text)?
+        drag(mut ws, (2, 7), (2, 11), link, mut sh)
+        assert ws.panes[0].input_selection() is .Some(_) && sent(ws.panes[0].outbox) == ""
+        type_in(mut ws, "X", link, mut sh)
+        assert replies(mut ws, text, 16, "main") == "e5,10,X" && ws.panes[0].state.selection is .None
+        type_in(mut ws, "Y", link, mut sh)
+        assert sent(ws.panes[0].outbox) == "Y"
+        ws.panes[0].outbox.clear()
+        drag(mut ws, (2, 7), (2, 11), link, mut sh)
+        ws.panes[0].state.handle_input(.Preedit { text: "か", cursor: 1 }, 1, mut ws.panes[0].outbox)
+        assert ws.panes[0].edit_key(ui.engine.HostEvent { kind: ui.engine.EV_COMMIT, mods: 0, a: 0, b: 0, t_ns: 0 }, "蚊", 1)
+        assert ws.panes[0].state.ime is .Inactive && replies(mut ws, text, 16, "main") == "e5,10,蚊"
+        ws.panes[0].outbox.clear()
+        drag(mut ws, (2, 11), (2, 7), link, mut sh)
+        press(mut ws, ERASE, 0, link, mut sh)
+        assert replies(mut ws, text, 16, "main") == "e5,10,"
+        drag(mut ws, (2, 7), (2, 11), link, mut sh)
+        press(mut ws, ' ', 0, link, mut sh)
+        assert replies(mut ws, text, 16, "main") == "e5,10, "
+        drag(mut ws, (2, 7), (2, 11), link, mut sh)
+        assert pasted(mut ws, "a\r\nb\rc") && replies(mut ws, text, 16, "main") == "e5,10,a%0Ab%0Ac"
+        assert !pasted(mut ws, "plain") && sent(ws.panes[0].outbox) == "plain"
+        ws.panes[0].outbox.clear()
+        drag(mut ws, (2, 7), (2, 30), link, mut sh)
+        press(mut ws, 'x', CMD, link, mut sh)
+        assert answers_with(mut ws, text, 16, "main") == ("e5,16,", "hello world")
+        ws.panes[0].tracker = ui.terminal.InputTracker.new()
+        for _ in 0..2 { click(mut ws, 2, 9, link, mut sh) }
+        assert replies(mut ws, text, 16, "main") == "e7,7,"
+        assert ws.panes[0].state.selection is .Some(s) && s.kind == .Word
+        type_in(mut ws, "Z", link, mut sh)
+        assert replies(mut ws, text, 16, "main") == "e5,10,Z"
+        ws.panes[0].tracker = ui.terminal.InputTracker.new()
+        for _ in 0..3 { click(mut ws, 2, 9, link, mut sh) }
+        assert replies(mut ws, text, 16, "main") == "e7,7,"
+        assert ws.panes[0].state.selection is .Some(s) && s.kind == .Line
+        press(mut ws, ERASE, 0, link, mut sh)
+        assert replies(mut ws, text, 16, "main") == "e0,16,"
+        ws.panes[0].tracker = ui.terminal.InputTracker.new()
+        click(mut ws, 2, 15, link, mut sh)
+        drag_on(mut ws, (2, 15), (2, 30), link, mut sh)
+        assert ws.panes[0].state.selection is .Some(s) && s.kind == .Word && replies(mut ws, text, 16, "main") == "e13,13,"
+        type_in(mut ws, "Q", link, mut sh)
+        assert replies(mut ws, text, 16, "main") == "e11,16,Q"
+        ws.panes[0].tracker = ui.terminal.InputTracker.new()
+        for _ in 0..3 { click(mut ws, 2, 0, link, mut sh) }
+        press(mut ws, ERASE, 0, link, mut sh)
+        assert replies(mut ws, text, 16, "main") == "e0,16,"
+        let others: Vec<(i32, u32)> = [('w', CTRL), (ui.engine.HOST_KEY_UP, 0), (ui.engine.HOST_KEY_TAB, 0)]
+        for (code, mods) in others {
+            drag(mut ws, (2, 7), (2, 11), link, mut sh)
+            press(mut ws, code, mods, link, mut sh)
+            assert ws.panes[0].state.selection is .None && ws.panes[0].asking is .None && !sent(ws.panes[0].outbox).is_empty()
+        }
+        ws.panes[0].outbox.clear()
+        drag(mut ws, (2, 7), (2, 11), link, mut sh)
+        ws.panes[0].offer("ls", .Insert, std.sys.Clock.now())
+        assert replies(mut ws, text, 16, "main") == "ils" && ws.panes[0].state.selection is .None
+        ws.destroy(mut sh)
+    }
+}
+
+test "typed text is never lost and other text is never erased when the line is not what is shown" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let text = "echo hello world"
+        let ws = line_ws(link, mut sh, text)?
+        let odd: Vec<(str, u64)> = [("echo jelly world", 16), ("echo hello world!", 17), (text.clone(), 3)]
+        for (line, cursor) in odd {
+            drag(mut ws, (2, 7), (2, 11), link, mut sh)
+            type_in(mut ws, "X", link, mut sh)
+            assert replies(mut ws, line, cursor, "main") == "kX" && ws.panes[0].state.selection is .None
+            drag(mut ws, (2, 7), (2, 11), link, mut sh)
+            press(mut ws, ERASE, 0, link, mut sh)
+            assert replies(mut ws, line, cursor, "main") == ""
+            drag(mut ws, (2, 7), (2, 11), link, mut sh)
+            press(mut ws, ERASE, CMD, link, mut sh)
+            assert replies(mut ws, line, cursor, "main") == ""
+            press(mut ws, ERASE, CMD, link, mut sh)
+            assert replies(mut ws, line, 4, "main") == "w"
+            drag(mut ws, (2, 7), (2, 11), link, mut sh)
+            assert pasted(mut ws, "a\nb") && replies(mut ws, line, cursor, "main") == "ta%0Ab"
+            drag(mut ws, (2, 7), (2, 11), link, mut sh)
+            press(mut ws, 'x', CMD, link, mut sh)
+            assert answers_with(mut ws, line, cursor, "main") == ("", "hello")
+        }
+        drag(mut ws, (2, 7), (2, 11), link, mut sh)
+        type_in(mut ws, "x", link, mut sh)
+        assert replies(mut ws, text, 16, "vicmd") == "kx"
+        for bytes in [21u64, 16] {
+            press(mut ws, 'z', CMD, link, mut sh)
+            assert replies(mut ws, text, 16, "main") == "u"
+            drag(mut ws, (2, 7), (2, 11), link, mut sh)
+            type_in(mut ws, "x", link, mut sh)
+            ws.panes[0].outbox.clear()
+            let line = if bytes == 16 { "" } else { "\x1b]3008;start=$SIGNAL;cursor=16;size=$bytes;keys=main;buffer=echo%20hello%20world\x07" }
+            let n = waiting(ws)
+            learned(mut ws, "$line${takes(n)}", 1)
+            assert framed(ws, n) == "kx"
+            ws.panes[0].outbox.clear()
+        }
+        drag(mut ws, (2, 7), (2, 11), link, mut sh)
+        type_in(mut ws, "ab", link, mut sh)
+        assert sent(ws.panes[0].outbox) == asking(waiting(ws))
+        assert answers(mut ws, text, 16, "main") == "e5,10,a" && goes_on(mut ws) == "b"
+        drag(mut ws, (2, 7), (2, 10), link, mut sh)
+        type_in(mut ws, "q", link, mut sh)
+        ws.panes[0].outbox.clear()
+        ws.panes[0].tick(false, ASK_WAIT_NS)
+        assert sent(ws.panes[0].outbox) == "" && answers(mut ws, text, 16, "main") == "e5,9,q"
+        for end in [ENTERED, EDITS] {
+            learned(mut ws, EDITS, 1)
+            drag(mut ws, (2, 7), (2, 10), link, mut sh)
+            type_in(mut ws, "q", link, mut sh)
+            ws.panes[0].outbox.clear()
+            let n = waiting(ws)
+            learned(mut ws, end, 2)
+            assert ws.panes[0].asking is .None && sent(ws.panes[0].outbox) == "q"
+            ws.panes[0].outbox.clear()
+            learned(mut ws, takes(n), 2)
+            assert framed(ws, n) == ""
+            ws.panes[0].outbox.clear()
+        }
+        learned(mut ws, EDITS, 1)
+        drag(mut ws, (1, 2), (1, 6), link, mut sh)
+        ws.panes[0].outbox.clear()
+        type_in(mut ws, "o", link, mut sh)
+        assert sent(ws.panes[0].outbox) == "o" && ws.panes[0].state.selection is .Some(_)
+        ws.destroy(mut sh)
+    }
+}
+
+test "arrows with Shift, Option and Command select and move like in an editor" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let text = "echo hello world"
+        let ws = line_ws(link, mut sh, text)?
+        press(mut ws, LEFT, SHIFT, link, mut sh)
+        assert replies(mut ws, text, 16, "main") == "e15,15,"
+        say(mut ws, "\x1b[D", 1)
+        press(mut ws, LEFT, SHIFT | OPT, link, mut sh)
+        assert replies(mut ws, text, 15, "main") == "e11,11,"
+        say(mut ws, "\x1b[4D", 1)
+        assert chosen(ws) == "world"
+        press(mut ws, RIGHT, SHIFT, link, mut sh)
+        assert replies(mut ws, text, 11, "main") == "e12,12,"
+        say(mut ws, "\x1b[C", 1)
+        assert chosen(ws) == "orld"
+        press(mut ws, LEFT, 0, link, mut sh)
+        assert replies(mut ws, text, 12, "main") == "e12,12," && ws.panes[0].state.selection is .None
+        press(mut ws, LEFT, 0, link, mut sh)
+        assert sent(ws.panes[0].outbox) == "\x1b[D"
+        ws.panes[0].outbox.clear()
+        press(mut ws, LEFT, CMD, link, mut sh)
+        assert replies(mut ws, text, 12, "main") == "e0,0,"
+        press(mut ws, RIGHT, CMD, link, mut sh)
+        assert replies(mut ws, text, 12, "main") == "e16,16,"
+        press(mut ws, LEFT, OPT, link, mut sh)
+        assert replies(mut ws, text, 12, "main") == "e11,11,"
+        press(mut ws, ui.engine.HOST_KEY_HOME, 0, link, mut sh)
+        assert replies(mut ws, text, 12, "main") == "e0,0,"
+        press(mut ws, LEFT, OPT, link, mut sh)
+        assert replies(mut ws, text, 3, "main") == "k%1Bb"
+        press(mut ws, 'a', CMD, link, mut sh)
+        type_in(mut ws, "n", link, mut sh)
+        ws.panes[0].outbox.clear()
+        assert answers(mut ws, text, 12, "main") == "" && chosen(ws) == text
+        assert goes_on(mut ws) == asking(waiting(ws)) && answers(mut ws, text, 12, "main") == "e0,16,n" && ws.panes[0].state.selection is .None
+        press(mut ws, 'a', CMD, link, mut sh)
+        press(mut ws, 'x', CMD, link, mut sh)
+        assert answers(mut ws, text, 12, "main") == ""
+        let _ = goes_on(mut ws)
+        assert answers_with(mut ws, text, 12, "main") == ("e0,16,", text.clone())
+        let picks: Vec<(i32, u32)> = [('a', CMD), (LEFT, SHIFT)]
+        let left: Vec<(i32, u32, str)> = [(ui.engine.HOST_KEY_ENTER, 0, "\r"), (ui.engine.HOST_KEY_UP, 0, "\x1b[A")]
+        for (code, mods, raw) in left {
+            for (pick, by) in picks {
+                press(mut ws, pick, by, link, mut sh)
+                press(mut ws, code, mods, link, mut sh)
+                assert answers(mut ws, text, 12, "main") == (if pick == 'a' { "" } else { "e11,11," })
+                assert ws.panes[0].state.selection is .Some(_) && goes_on(mut ws) == raw && ws.panes[0].state.selection is .None
+                learned(mut ws, EDITS, 1)
+            }
+        }
+        press(mut ws, 'a', CMD, link, mut sh)
+        assert replies(mut ws, text, 12, "main") == ""
+        press(mut ws, ui.engine.HOST_KEY_ESCAPE, 0, link, mut sh)
+        assert ws.panes[0].state.selection is .None && sent(ws.panes[0].outbox) == ""
+        press(mut ws, ui.engine.HOST_KEY_ESCAPE, 0, link, mut sh)
+        assert sent(ws.panes[0].outbox) == "\x1b"
+        ws.panes[0].outbox.clear()
+        let wipes: Vec<(i32, u32, u64, str)> = [(ERASE, CMD, 12, "e0,12,"), (ERASE, OPT, 13, "e11,13,"), (DELETE, CMD, 5, "e5,16,"), (DELETE, OPT, 5, "e5,10,"), (ERASE, CMD, 0, "e0,0,"), (DELETE, CMD, 16, "e16,16,"), (ERASE, OPT, 0, "e0,0,")]
+        for (code, mods, cursor, want) in wipes {
+            say(mut ws, "\r\x1b[${cursor + 2}C", 1)
+            press(mut ws, code, mods, link, mut sh)
+            assert replies(mut ws, text, cursor, "main") == want
+        }
+        say(mut ws, "\r\x1b[14C", 1)
+        press(mut ws, ui.engine.HOST_KEY_ENTER, SHIFT, link, mut sh)
+        assert replies(mut ws, text, 12, "main") == "t%0A"
+        press(mut ws, 'z', CMD, link, mut sh)
+        assert replies(mut ws, text, 12, "main") == "u"
+        press(mut ws, 'z', CMD | SHIFT, link, mut sh)
+        assert replies(mut ws, text, 12, "main") == "U"
+        ws.destroy(mut sh)
+    }
+}
+
+test "a mouse selection keeps its direction and may start in the prompt" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let text = "echo hello world"
+        let ws = line_ws(link, mut sh, text)?
+        let moves: Vec<(u64, u64, i32, u32, str)> = [(11, 7, LEFT, SHIFT, "e4,4,"), (7, 11, LEFT, SHIFT, "e9,9,"), (11, 7, RIGHT, SHIFT, "e6,6,"), (11, 7, LEFT, OPT, "e0,0,"), (7, 11, LEFT, OPT, "e0,0,"), (5, 2, RIGHT, OPT, "e10,10,"), (2, 5, RIGHT, 0, "e4,4,"), (11, 0, ERASE, 0, "e0,10,"), (0, 11, ERASE, 0, "e0,10,")]
+        for (from, to, code, mods, want) in moves {
+            drag(mut ws, (2, from), (2, to), link, mut sh)
+            press(mut ws, code, mods, link, mut sh)
+            assert replies(mut ws, text, 16, "main") == want
+        }
+        drag(mut ws, (2, 11), (2, 7), link, mut sh)
+        press(mut ws, LEFT, SHIFT, link, mut sh)
+        assert replies(mut ws, text, 16, "main") == "e4,4," && chosen(ws) == " hello"
+        press(mut ws, LEFT, SHIFT, link, mut sh)
+        assert replies(mut ws, text, 16, "main") == "e3,3," && ws.panes[0].state.selection is .Some(back) && before(back.focus, back.anchor)
+        drag(mut ws, (1, 0), (1, 4), link, mut sh)
+        press(mut ws, ui.engine.HOST_KEY_ESCAPE, 0, link, mut sh)
+        assert ws.panes[0].state.selection is .None && sent(ws.panes[0].outbox) == ""
+        ws.destroy(mut sh)
+    }
+}
+
+test "a click puts the cursor in the command line and still selects blocks above it" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let text = "echo hello world"
+        let ws = line_ws(link, mut sh, text)?
+        drag(mut ws, (1, 3), (1, 3), link, mut sh)
+        assert ws.panes[0].picked is .Some(_) && ws.panes[0].asking is .None
+        drag(mut ws, (2, 9), (2, 9), link, mut sh)
+        assert replies(mut ws, text, 16, "main") == "e7,7," && ws.panes[0].picked is .None
+        drag(mut ws, (2, 60), (2, 60), link, mut sh)
+        assert replies(mut ws, text, 16, "main") == "e16,16,"
+        drag(mut ws, (8, 1), (8, 1), link, mut sh)
+        assert replies(mut ws, text, 16, "main") == "e16,16,"
+        drag(mut ws, (2, 7), (2, 11), link, mut sh)
+        drag(mut ws, (2, 3), (2, 3), link, mut sh)
+        assert replies(mut ws, text, 16, "main") == "e1,1," && ws.panes[0].state.selection is .None
+        drag(mut ws, (2, 7), (2, 11), link, mut sh)
+        drag(mut ws, (1, 3), (1, 3), link, mut sh)
+        assert ws.panes[0].picked is .None && ws.panes[0].asking is .None && ws.panes[0].state.selection is .None
+        drag(mut ws, (2, 0), (2, 0), link, mut sh)
+        assert ws.panes[0].asking is .None
+        let m = ws.metrics
+        let r = ws.panes[0].rect
+        for (at_row, asked) in [(2u64, true), (1u64, false)] {
+            for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+                let ev = pointer(kind, r.x + m.pad_x + 7.5 * m.cell_w, r.y + m.pad_y + (at_row.to_f32() + 0.5) * m.cell_h)
+                ev.mods = SHIFT
+                ws.on_event(ev, link, mut sh, std.sys.Clock.now())
+            }
+            assert (ws.panes[0].asking is .Some(_)) == asked && ws.panes[0].picked is .None
+            if asked {
+                type_in(mut ws, "Z", link, mut sh)
+                assert answers(mut ws, text, 16, "main") == "e5,5," && chosen(ws) == "hello world"
+                assert goes_on(mut ws) == asking(waiting(ws)) && answers(mut ws, text, 16, "main") == "e5,16,Z"
+            }
+            ws.panes[0].set_selection(.None)
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "outside the shell's editor the same keys do what other terminals send" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = line_ws(link, mut sh, "")?
+        learned(mut ws, ENTERED, 1)
+        ws.panes[0].outbox.clear()
+        for (code, mods) in [(LEFT, CMD), (RIGHT, CMD), (ERASE, CMD), (DELETE, CMD), (LEFT, OPT), (RIGHT, OPT), (ERASE, OPT), (DELETE, OPT), ('a', CMD), ('z', CMD), ('x', CMD), (ui.engine.HOST_KEY_HOME, 0)] { press(mut ws, code, mods, link, mut sh) }
+        assert sent(ws.panes[0].outbox) == "\x01\x05\x15\x0b\x1bb\x1bf\x1b\x7f\x1bd\x1b[H"
+        ws.panes[0].outbox.clear()
+        say(mut ws, "\x1b[?1049h", 1)
+        press(mut ws, LEFT, OPT, link, mut sh)
+        press(mut ws, LEFT, CMD, link, mut sh)
+        assert sent(ws.panes[0].outbox) == "\x1b[1;3D"
+        say(mut ws, "\x1b[?1049l\x1b[>11u", 1)
+        ws.panes[0].outbox.clear()
+        press(mut ws, LEFT, CMD, link, mut sh)
+        assert sent(ws.panes[0].outbox) == "\x1b[1;9D"
+        ws.panes[0].outbox.clear()
+        learned(mut ws, EDITS, 1)
+        press(mut ws, LEFT, CMD, link, mut sh)
+        assert sent(ws.panes[0].outbox) == asking(waiting(ws))
+        ws.destroy(mut sh)
+    }
+}
+
+test "a selected line break is erased alone and rows below the line are not part of it" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let text = "echo hi\n"
+        let ws = line_ws(link, mut sh, "echo hi\r\n")?
+        press(mut ws, LEFT, SHIFT, link, mut sh)
+        assert replies(mut ws, text, 8, "main") == "e7,7,"
+        press(mut ws, ui.engine.HOST_KEY_ESCAPE, 0, link, mut sh)
+        press(mut ws, ERASE, CMD, link, mut sh)
+        assert replies(mut ws, text, 8, "main") == "e7,8,"
+        say(mut ws, "\x1b[A\x1b[9C", 1)
+        press(mut ws, DELETE, CMD, link, mut sh)
+        assert replies(mut ws, text, 7, "main") == "e7,8,"
+        say(mut ws, "\r\n", 1)
+        press(mut ws, LEFT, SHIFT, link, mut sh)
+        assert replies(mut ws, text, 8, "main") == "e7,7,"
+        say(mut ws, "\x1b[A\x1b[9C", 1)
+        press(mut ws, ERASE, 0, link, mut sh)
+        assert replies(mut ws, text, 7, "main") == "e7,8,"
+        for _ in 0..3 { click(mut ws, 6, 9, link, mut sh) }
+        assert replies(mut ws, text, 7, "main") == "e8,8," && ws.panes[0].state.selection is .Some(_)
+        press(mut ws, ERASE, 0, link, mut sh)
+        assert replies(mut ws, text, 7, "main") == "k%7F"
+        ws.destroy(mut sh)
+    }
+}
+
+test "keys typed while zsh has not answered wait for it and then go on in order" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let text = "echo hello world"
+        let ws = line_ws(link, mut sh, text)?
+        drag(mut ws, (2, 7), (2, 11), link, mut sh)
+        type_in(mut ws, "X", link, mut sh)
+        let n = waiting(ws)
+        ws.panes[0].offer("ls", .Insert, 1)
+        press(mut ws, 'z', CMD, link, mut sh)
+        type_in(mut ws, "yz", link, mut sh)
+        ws.panes[0].put("clip", 1)
+        press(mut ws, ui.engine.HOST_KEY_ENTER, 0, link, mut sh)
+        assert sent(ws.panes[0].outbox) == asking(n)
+        ws.panes[0].outbox.clear()
+        learned(mut ws, "${told(text, 16, "main")}${takes((n + 1) % 10)}", 1)
+        assert framed(ws, (n + 1) % 10) == "" && waiting(ws) == n
+        ws.panes[0].outbox.clear()
+        learned(mut ws, takes(n), 1)
+        assert framed(ws, n) == "kX" && ws.panes[0].held.len() == 5 && !ws.panes[0].notice.is_empty()
+        ws.panes[0].outbox.clear()
+        for want in ["ils", "u"] { assert goes_on(mut ws) == asking(waiting(ws)) && answers(mut ws, text, 16, "main") == want }
+        assert goes_on(mut ws) == "yzclip"
+        for end in ["", ENTERED, EDITS] {
+            learned(mut ws, EDITS, 1)
+            drag(mut ws, (2, 7), (2, 11), link, mut sh)
+            type_in(mut ws, "Xy", link, mut sh)
+            press(mut ws, ui.engine.HOST_KEY_ENTER, 0, link, mut sh)
+            type_in(mut ws, "z", link, mut sh)
+            ws.panes[0].outbox.clear()
+            learned(mut ws, end, 2)
+            ws.panes[0].tick(false, 1 + ASK_WAIT_NS)
+            assert goes_on(mut ws) == "Xy" && !ws.panes[0].notice.is_empty() && ws.panes[0].held.is_empty()
+        }
+        for _ in 0..12 {
+            learned(mut ws, EDITS, 1)
+            press(mut ws, 'z', CMD, link, mut sh)
+            assert replies(mut ws, text, 16, "main") == "u"
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "Control+C drops the unanswered edit with all that was typed after it" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let text = "echo hello world"
+        let ws = line_ws(link, mut sh, text)?
+        press(mut ws, ERASE, CMD, link, mut sh)
+        let n = waiting(ws)
+        type_in(mut ws, "y", link, mut sh)
+        press(mut ws, 'c', CTRL, link, mut sh)
+        assert sent(ws.panes[0].outbox) == "${asking(n)}\x03" && ws.panes[0].held.is_empty() && !ws.panes[0].editing
+        ws.panes[0].outbox.clear()
+        press(mut ws, LEFT, CMD, link, mut sh)
+        assert sent(ws.panes[0].outbox) == "\x01"
+        ws.panes[0].outbox.clear()
+        learned(mut ws, "${told(text, 16, "main")}${takes(n)}", 1)
+        assert framed(ws, n) == ""
+        ws.panes[0].outbox.clear()
+        for (code, mods) in [(ui.engine.HOST_KEY_ENTER, 0u32), ('c', CTRL)] {
+            learned(mut ws, EDITS, 1)
+            ws.on_event(key(code, mods), link, mut sh, 5)
+            ws.panes[0].outbox.clear()
+            press(mut ws, 'a', CMD, link, mut sh)
+            ws.panes[0].tick(false, 4 + PAUSE_NS)
+            assert !ws.panes[0].editing && sent(ws.panes[0].outbox) == "" && ws.next_deadline(5) == .Some(5 + PAUSE_NS)
+            ws.panes[0].tick(false, 5 + PAUSE_NS)
+            assert ws.panes[0].editing
+            ws.on_event(key(code, mods), link, mut sh, 5)
+            learned(mut ws, ENTERED, 5)
+            ws.panes[0].tick(false, 5 + PAUSE_NS)
+            assert !ws.panes[0].editing
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "a selection is replaced only when the line still has the text that was selected" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = line_ws(link, mut sh, "echo old")?
+        for (from, to, clicks) in [(7u64, 9u64, 0u64), (8, 8, 2), (8, 8, 3)] {
+            say(mut ws, "\r$ echo old", 1)
+            ws.panes[0].tracker = ui.terminal.InputTracker.new()
+            if clicks == 0 { drag(mut ws, (2, from), (2, to), link, mut sh) }
+            for _ in 0..clicks { click(mut ws, 2, from, link, mut sh) }
+            if clicks > 0 { assert !answers(mut ws, "echo old", 8, "main").is_empty() }
+            assert ws.panes[0].state.selection is .Some(_)
+            press(mut ws, ERASE, 0, link, mut sh)
+            say(mut ws, "\r$ echo new", 1)
+            assert replies(mut ws, "echo new", 8, "main") == ""
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "nothing is asked while zsh waits for one more key" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let text = "echo hello world"
+        let ws = line_ws(link, mut sh, text)?
+        press(mut ws, 'v', CTRL, link, mut sh)
+        ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: CTRL, a: 0, b: 22, t_ns: 0 }, link, mut sh, 1)
+        ws.panes[0].outbox.clear()
+        drag(mut ws, (2, 7), (2, 7), link, mut sh)
+        press(mut ws, 'z', CMD, link, mut sh)
+        ws.panes[0].offer("ls", .Run, 1)
+        assert sent(ws.panes[0].outbox) == "" && copied(ws) == "ls"
+        press(mut ws, ui.engine.HOST_KEY_ESCAPE, 0, link, mut sh)
+        type_in(mut ws, "r", link, mut sh)
+        ws.panes[0].outbox.clear()
+        drag(mut ws, (2, 7), (2, 7), link, mut sh)
+        assert replies(mut ws, text, 16, "main") == "e5,5,"
+        type_in(mut ws, "x", link, mut sh)
+        press(mut ws, ui.engine.HOST_KEY_ENTER, 0, link, mut sh)
+        press(mut ws, 'v', CTRL, link, mut sh)
+        learned(mut ws, "$ENTERED$EDITS", 1)
+        ws.panes[0].outbox.clear()
+        drag(mut ws, (2, 7), (2, 7), link, mut sh)
+        assert sent(ws.panes[0].outbox) == ""
+        learned(mut ws, "\x1b]3008;start=$SIGNAL;keymap=vicmd\x07", 1)
+        for (typed, asked) in [("x", true), ("r", false), ("x", true)] {
+            type_in(mut ws, typed, link, mut sh)
+            ws.panes[0].outbox.clear()
+            drag(mut ws, (2, 7), (2, 7), link, mut sh)
+            assert (ws.panes[0].asking is .Some(_)) == asked
+            if asked { assert replies(mut ws, text, 16, "vicmd") == "e5,5," }
+        }
+        learned(mut ws, EDITS, 1)
+        type_in(mut ws, "r", link, mut sh)
+        ws.panes[0].outbox.clear()
+        press(mut ws, 'z', CMD, link, mut sh)
+        assert replies(mut ws, text, 16, "main") == "u"
+        press(mut ws, ui.engine.HOST_KEY_ESCAPE, 0, link, mut sh)
+        type_in(mut ws, "r", link, mut sh)
+        ws.panes[0].outbox.clear()
+        press(mut ws, 'z', CMD, link, mut sh)
+        assert sent(ws.panes[0].outbox) == ""
+        type_in(mut ws, "x", link, mut sh)
+        ws.panes[0].outbox.clear()
+        say(mut ws, "\x1b[?1049h", 1)
+        ws.panes[0].offer("ls", .Run, 1)
+        assert ws.panes[0].asking is .None
+        ws.destroy(mut sh)
+    }
+}
+
+test "a key acts on what was selected when it was pressed" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let text = "echo hello world"
+        let ws = line_ws(link, mut sh, text)?
+        press(mut ws, LEFT, CMD, link, mut sh)
+        type_in(mut ws, "X", link, mut sh)
+        ws.panes[0].put("Y", 1)
+        drag(mut ws, (2, 7), (2, 11), link, mut sh)
+        assert replies_now(mut ws, text, 16) == "e0,0," && goes_on(mut ws) == "XY" && ws.panes[0].state.selection is .Some(_)
+        for (by, code) in [(0u64, ERASE), (2, ERASE), (3, ERASE), (2, 'x')] {
+            say(mut ws, "\r\x1b[K$ echo old", 1)
+            press(mut ws, LEFT, CMD, link, mut sh)
+            ws.panes[0].tracker = ui.terminal.InputTracker.new()
+            if by == 0 { drag(mut ws, (2, 7), (2, 9), link, mut sh) }
+            for _ in 0..by { click(mut ws, 2, 8, link, mut sh) }
+            press(mut ws, code, if code == 'x' { CMD } else { 0 }, link, mut sh)
+            type_in(mut ws, "z", link, mut sh)
+            press(mut ws, ui.engine.HOST_KEY_ENTER, 0, link, mut sh)
+            say(mut ws, "\r\x1b[K$ echo o  ", 1)
+            assert replies_now(mut ws, "echo o  ", 8) == "e0,0,"
+            let more = goes_on(mut ws)
+            let copy = ""
+            while more == asking(waiting(ws)) {
+                let (got, cut) = answers_with(mut ws, "echo o  ", 8, "main")
+                copy.push(cut)
+                assert got == "" || got.starts_with("e6,6,") || got.starts_with("e5,5,")
+                more = goes_on(mut ws)
+            }
+            assert more == "z" && ws.panes[0].held.is_empty() && !ws.panes[0].notice.is_empty()
+            assert copy == (if code == 'x' { "old" } else { "" })
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "a line changed behind the keys is not run until the user has seen it" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let text = "echo hello world"
+        let ws = line_ws(link, mut sh, text)?
+        for (code, mods) in [(ui.engine.HOST_KEY_ENTER, 0u32), ('j', CTRL), ('m', CTRL), ('o', CTRL), ('J', CTRL)] {
+            drag(mut ws, (2, 7), (2, 11), link, mut sh)
+            press(mut ws, 'x', CMD, link, mut sh)
+            ws.on_event(key(code, mods), link, mut sh, 1)
+            type_in(mut ws, "ls", link, mut sh)
+            assert answers(mut ws, "echo jelly world", 16, "main") == "" && ws.panes[0].held.is_empty()
+            ws.on_event(key(code, mods), link, mut sh, LOOK_NS)
+            assert sent(ws.panes[0].outbox) == "" && ws.panes[0].notice == CHANGED && ws.panes[0].editing
+            ws.on_event(key(code, mods), link, mut sh, 1 + LOOK_NS)
+            assert !sent(ws.panes[0].outbox).is_empty() && !ws.panes[0].editing
+            ws.panes[0].outbox.clear()
+            learned(mut ws, EDITS, 1)
+        }
+        for edit in 0u64..7 {
+            ws.panes[0].doubt = 0
+            if edit < 5 { drag(mut ws, (2, 7), (2, 11), link, mut sh) }
+            match edit {
+                0 => press(mut ws, 'x', CMD, link, mut sh)
+                1 => press(mut ws, ERASE, 0, link, mut sh)
+                2 => press(mut ws, ERASE, CMD, link, mut sh)
+                3 => type_in(mut ws, "y", link, mut sh)
+                4 => ws.panes[0].put("y", 1)
+                5 => press(mut ws, 'a', CMD, link, mut sh)
+                _ => press(mut ws, LEFT, SHIFT, link, mut sh)
+            }
+            press(mut ws, ui.engine.HOST_KEY_ENTER, 0, link, mut sh)
+            let _ = if edit < 5 { answers(mut ws, "echo jelly world", 16, "main") } else { answers(mut ws, text, 3, "main") }
+            assert ws.panes[0].held.is_empty() && ws.panes[0].doubt == 1 + LOOK_NS
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "editing keys pressed right after Enter wait for the next prompt" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let text = "echo hello world"
+        let ws = line_ws(link, mut sh, text)?
+        let edits: Vec<(i32, u32, str)> = [('a', CMD, ""), ('z', CMD, "u"), ('z', CMD | SHIFT, "U"), (LEFT, SHIFT, "e15,15,"), (ui.engine.HOST_KEY_ENTER, SHIFT, "t%0A")]
+        for (code, mods, want) in edits {
+            ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 1)
+            ws.on_event(letter('s'), link, mut sh, 1)
+            ws.on_event(key(code, mods), link, mut sh, 1)
+            ws.on_event(letter('n'), link, mut sh, 1)
+            assert sent(ws.panes[0].outbox) == "\rs" && ws.panes[0].held.len() == 2 && !ws.panes[0].replay(1)
+            learned(mut ws, "$ENTERED$EDITS", 2)
+            ws.panes[0].outbox.clear()
+            assert goes_on(mut ws) == asking(waiting(ws)) && answers(mut ws, text, 16, "main") == want
+            let _ = goes_on(mut ws)
+            ws.panes[0].asking = .None
+            ws.panes[0].outbox.clear()
+            ws.panes[0].set_selection(.None)
+        }
+        for entered in [true, false] {
+            ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 1)
+            ws.on_event(key('a', CMD), link, mut sh, 1)
+            ws.on_event(letter('n'), link, mut sh, 1)
+            ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 1)
+            if entered { learned(mut ws, ENTERED, 2) }
+            ws.panes[0].outbox.clear()
+            ws.panes[0].tick(false, 1 + PAUSE_NS)
+            let left = goes_on(mut ws)
+            assert ws.panes[0].editing != entered && left == (if entered { "n" } else { asking(waiting(ws)) }) && ws.panes[0].held.is_empty() == entered
+            ws.panes[0].held = []
+            ws.panes[0].doubt = 0
+            ws.panes[0].asking = .None
+            ws.panes[0].outbox.clear()
+            learned(mut ws, EDITS, 2)
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "Enter is never lost while a command runs" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = line_ws(link, mut sh, "read x")?
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 1)
+        learned(mut ws, ENTERED, 2)
+        for at in [3u64, PAUSE_NS, 1 + PAUSE_NS, 2 + PAUSE_NS, LOOK_NS] {
+            ws.panes[0].outbox.clear()
+            ws.panes[0].tick(false, at)
+            ws.on_event(letter('y'), link, mut sh, at)
+            ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, at)
+            assert sent(ws.panes[0].outbox) == "y\r" && !ws.panes[0].editing
+        }
+        ws.panes[0].doubt = SECOND_NS
+        say(mut ws, "\x1b[?1049h", 1)
+        ws.panes[0].outbox.clear()
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 1)
+        assert sent(ws.panes[0].outbox) == "\r"
+        ws.destroy(mut sh)
+    }
+}
+
+test "a paste too long to replace the selection first erases it" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let text = "echo hello world"
+        let ws = line_ws(link, mut sh, text)?
+        let long = "ls"
+        for _ in 0..FILL_MAX { long.push(" ") }
+        for (line, want) in [(text.clone(), "e5,10,"), ("echo jelly world", "")] {
+            drag(mut ws, (2, 7), (2, 11), link, mut sh)
+            assert pasted(mut ws, long)
+            press(mut ws, ui.engine.HOST_KEY_ENTER, 0, link, mut sh)
+            ws.panes[0].outbox.clear()
+            assert answers(mut ws, line, 16, "main") == want
+            assert goes_on(mut ws) == (if want.is_empty() { long.clone() } else { "$long\r" })
+            learned(mut ws, EDITS, 1)
+        }
+        ws.panes[0].doubt = 0
+        press(mut ws, 'a', CMD, link, mut sh)
+        ws.panes[0].put(long, 1)
+        press(mut ws, ui.engine.HOST_KEY_ENTER, 0, link, mut sh)
+        assert replies_now(mut ws, text, 16) == "" && goes_on(mut ws) == asking(waiting(ws))
+        assert answers(mut ws, text, 16, "main") == "e0,16," && goes_on(mut ws) == "$long\r"
+        learned(mut ws, EDITS, 1)
+        press(mut ws, 'v', CTRL, link, mut sh)
+        ws.panes[0].outbox.clear()
+        drag(mut ws, (2, 7), (2, 11), link, mut sh)
+        assert !pasted(mut ws, long) && sent(ws.panes[0].outbox) == long
+        ws.panes[0].outbox.clear()
+        type_in(mut ws, "y", link, mut sh)
+        assert sent(ws.panes[0].outbox) == "y"
+        ws.panes[0].outbox.clear()
+        ws.panes[0].set_selection(.None)
+        press(mut ws, 'v', CTRL, link, mut sh)
+        ws.panes[0].doubt = std.u64.MAX
+        press(mut ws, ui.engine.HOST_KEY_ENTER, 0, link, mut sh)
+        assert ws.panes[0].editing && sent(ws.panes[0].outbox) == "\x16\r"
+        press(mut ws, 'v', CTRL, link, mut sh)
+        ws.panes[0].outbox.clear()
+        press(mut ws, LEFT, SHIFT, link, mut sh)
+        assert sent(ws.panes[0].outbox) == "\x1b[1;2D"
+        ws.destroy(mut sh)
+    }
+}
+
+priv fn soon(mut ws: Workspace, want: str, link: view Mutex<Hub>, mut sh: ui.Window) -> str needs { ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
+    for _ in 0..3000 {
+        if ws.panes[0].asking is .None && ws.panes[0].held.is_empty() && ws.panes[0].shown_line() == want { break }
+        settle(mut ws, link, mut sh, 1)
+    }
+    ws.panes[0].shown_line()
+}
+
+priv fn write_in(mut ws: Workspace, text: str, link: view Mutex<Hub>, mut sh: ui.Window) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    for ch in text.chars() {
+        let c: u32 = ch
+        ws.on_event(if c == ' ' { key(' ', 0) } else { letter(c.to_i32()) }, link, mut sh, std.sys.Clock.now())
+    }
+}
+
+priv fn TermPane.shown_line(p: TermPane) -> str {
+    let .Some(start) = p.input_start() else { return "" }
+    p.text_between(start, vt.AbsPoint { abs_row: start.abs_row + 5, col: p.state.term.cols() - 1 }).trim().clone()
+}
+
+test "a real zsh line is edited with the mouse, the selection and undo, then runs as shown" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.terminal.KittyTransferSys, ui.desktop.Host.Memory, HostWake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let home = std.r#test.TempDir.with_prefix("term-edit")?
+        defer std.r#test.TempDir.close_quiet(move home)
+        let (own, hooks) = (home.join("own")?, home.join("hooks")?)
+        std.sys.Fs.make_dir_all(own)?
+        assert put_startup("$hooks/.zshenv", "$ZSH_HEAD${zsh_hooks()}")
+        std.sys.write_text("$own/.zshrc", "PROMPT='T> '\nunset HISTFILE\n")?
+        let env: Vec<(str, str)> = [("ZDOTDIR", hooks), ("TERM_ZDOTDIR", own.clone()), ("TERM_SIGNAL_ID", SIGNAL)]
+        let ws = new_workspace(LaunchConfig {}, ("/bin/zsh", []), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
+        ws.shell_env = move env
+        ws.signal_id = SIGNAL
+        let opened = try { ws.open_tab(link, 1)? }
+        assert opened is .Ok(_)
+        scope {
+            let reader = fork { read_loop(0, link) }
+            while !ws.panes[0].editing { settle(mut ws, link, mut sh, 1) }
+            write_in(mut ws, "echo hello world", link, mut sh)
+            assert soon(mut ws, "echo hello world", link, mut sh) == "echo hello world"
+            let row = ws.panes[0].state.term.primary.cursor.row
+            drag(mut ws, (row, 8), (row, 12), link, mut sh)
+            write_in(mut ws, "bye", link, mut sh)
+            assert soon(mut ws, "echo bye world", link, mut sh) == "echo bye world"
+            drag(mut ws, (row, 3), (row, 3), link, mut sh)
+            write_in(mut ws, "xy", link, mut sh)
+            assert soon(mut ws, "xyecho bye world", link, mut sh) == "xyecho bye world"
+            press(mut ws, 'z', CMD, link, mut sh)
+            assert soon(mut ws, "echo bye world", link, mut sh) == "echo bye world"
+            press(mut ws, RIGHT, CMD, link, mut sh)
+            press(mut ws, LEFT, OPT | SHIFT, link, mut sh)
+            write_in(mut ws, "one", link, mut sh)
+            press(mut ws, ui.engine.HOST_KEY_ENTER, SHIFT, link, mut sh)
+            write_in(mut ws, "echo two", link, mut sh)
+            assert soon(mut ws, "echo bye one\necho two", link, mut sh) == "echo bye one\necho two"
+            press(mut ws, ui.engine.HOST_KEY_UP, SHIFT, link, mut sh)
+            write_in(mut ws, "!", link, mut sh)
+            assert soon(mut ws, "echo !", link, mut sh) == "echo !"
+            press(mut ws, 'z', CMD, link, mut sh)
+            assert soon(mut ws, "echo bye one\necho two", link, mut sh) == "echo bye one\necho two"
+            press(mut ws, 'z', CMD | SHIFT, link, mut sh)
+            assert soon(mut ws, "echo !", link, mut sh) == "echo !"
+            press(mut ws, 'a', CMD, link, mut sh)
+            write_in(mut ws, "echo done", link, mut sh)
+            press(mut ws, ui.engine.HOST_KEY_ENTER, 0, link, mut sh)
+            await_block(mut ws, link, mut sh, 1)
+            while !ws.panes[0].editing { settle(mut ws, link, mut sh, 1) }
+            write_in(mut ws, "echo hello world", link, mut sh)
+            assert soon(mut ws, "echo hello world", link, mut sh) == "echo hello world"
+            let row = ws.panes[0].state.term.primary.cursor.row
+            drag(mut ws, (row, 8), (row, 12), link, mut sh)
+            write_in(mut ws, "new", link, mut sh)
+            press(mut ws, ui.engine.HOST_KEY_ENTER, 0, link, mut sh)
+            await_block(mut ws, link, mut sh, 2)
+            while !ws.panes[0].editing { settle(mut ws, link, mut sh, 1) }
+            write_in(mut ws, "echo old", link, mut sh)
+            assert soon(mut ws, "echo old", link, mut sh) == "echo old"
+            ws.panes[0].request(Ask { want: .Type, text: "-", raw: "-" }, std.sys.Clock.now())
+            assert soon(mut ws, "echo old-", link, mut sh) == "echo old-"
+            press(mut ws, LEFT, CMD, link, mut sh)
+            ws.dispatch(sh, std.sys.Clock.now())
+            while ws.panes[0].asking is .Some(_) {
+                let _ = ws.panes[0].pump(link, ws.limits, std.sys.Clock.now())
+                learned(mut ws, "", std.sys.Clock.now())
+            }
+            let answer = std.mem.replace(mut ws.panes[0].outbox, [])
+            let old = ws.panes[0].state.term.primary.cursor.row
+            press(mut ws, 'c', CTRL, link, mut sh)
+            while ws.panes[0].state.term.primary.cursor.row == old || !ws.panes[0].editing { settle(mut ws, link, mut sh, 1) }
+            ws.panes[0].outbox = move answer
+            write_in(mut ws, "echo next", link, mut sh)
+            press(mut ws, LEFT, CMD, link, mut sh)
+            write_in(mut ws, "Z", link, mut sh)
+            assert soon(mut ws, "Zecho next", link, mut sh) == "Zecho next"
+            link.with { mut h =>
+                h.stop = true
+                h.waker.wake()
+            }
+            std.tasks.Task.join_ok(move reader)
+        }
+        assert ws.panes[0].block_text(ws.panes[0].blocks[0], .Both) == "echo done\ndone"
+        assert ws.panes[0].block_text(ws.panes[0].blocks[1], .Both) == "echo new world\nnew world"
+        ws.destroy(mut sh)
+    }
+}

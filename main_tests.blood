@@ -1,0 +1,1358 @@
+namespace term
+
+priv fn feed_of(h: Hub, id: u64) -> str {
+    for f in h.feeds {
+        if f.id == id { return f.data.to_str() catch { std.Malformed { .. } => "malformed" } }
+    }
+    "missing"
+}
+
+priv fn live_feed(link: view Mutex<Hub>, id: u64) {
+    attach(link, id, -1)
+    link.with { mut h => for f in mut h.feeds { f.phase = .Live } }
+}
+
+test "reader wakes the ui once per drain" {
+    provide { std.sys.Host } {
+        let link = open_hub()?
+        defer close_hub(move link)
+        live_feed(link, 1)
+        let first = push(link, 1, "a", false)
+        let second = push(link, 1, "b", false)
+        let rx = std.bytes.Bytes.new()
+        assert !take(link, 1, mut rx)
+        assert rx.to_str()? == "ab"
+        assert !arm(link)
+        let third = push(link, 1, "c", false)
+        assert first.wake && !second.wake && third.wake
+        assert arm(link)
+    }
+}
+
+test "reader backs off once the ui falls behind" {
+    provide { std.sys.Host } {
+        let link = open_hub()?
+        defer close_hub(move link)
+        live_feed(link, 1)
+        let chunk: Vec<u8> = Vec.filled(BACKLOG_MAX - 1, 'x')
+        assert !push(link, 1, chunk.view_of(), false).full
+        assert push(link, 1, "x", false).full
+    }
+}
+
+test "output goes to the pane it came from and a closed pane drops it" {
+    provide { std.sys.Host } {
+        let link = open_hub()?
+        defer close_hub(move link)
+        live_feed(link, 1)
+        live_feed(link, 2)
+        let _ = push(link, 1, "one", false)
+        let _ = push(link, 2, "two", false)
+        assert link.with({ mut h => feed_of(h, 1) }) == "one"
+        assert link.with({ mut h => feed_of(h, 2) }) == "two"
+        assert !link.with({ mut h => try_detach(mut h, 1) })
+        assert push(link, 1, "late", false).gone
+        assert !push(link, 2, "!", false).gone
+    }
+}
+
+test "wait rounds up so a frame is never early" {
+    assert wait_ms(0, .Some(8_000_000)) == 8
+    assert wait_ms(0, .Some(8_000_001)) == 9
+    assert wait_ms(10, .Some(5)) == 0
+    assert wait_ms(0, .None) == IDLE_MS
+}
+
+priv fn open_ws(link: view Mutex<Hub>, script: str, mut sh: ui.Window) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let ws = new_workspace(LaunchConfig {}, ("/bin/sh", ["-c", script.clone()]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
+    ws.signal_id = SIGNAL
+    let opened = try { ws.open_tab(link, 1)? }
+    if opened is .Err(e) {
+        let error = e.clone()
+        ws.destroy(mut sh)
+        fail move error
+    }
+    ws
+}
+
+priv fn settle(mut ws: Workspace, link: view Mutex<Hub>, mut sh: ui.Window, turns: u64) needs { ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
+    for _ in 0..turns {
+        ws.pump(link, mut sh, std.sys.Clock.now())
+        each_pane(mut ws.panes) { mut p => { let _ = p.flush_tx() } }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+}
+
+priv fn row(ws: Workspace, i: u64, r: u64) -> str { ws.panes[i].state.term.row_text(r).trim().clone() }
+
+priv fn key(code: i32, mods: u32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: code, b: 0, t_ns: 0 }
+}
+
+priv fn pointer(kind: u32, x: f32, y: f32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind, mods: 0, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 0 }
+}
+
+
+test "a real shell's last words are shown before its pane closes" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.terminal.KittyTransferSys, ui.desktop.Host.Memory, HostWake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "printf 'one \\033[31mtwo\\033[0m three'; exit 3", mut sh)?
+        ws.hold = true
+        scope {
+            let reader = fork { read_loop(0, link) }
+            while ws.panes[0].exit_status is .None { settle(mut ws, link, mut sh, 1) }
+            link.with { mut h =>
+                h.stop = true
+                h.waker.wake()
+            }
+            std.tasks.Task.join_ok(move reader)
+        }
+        assert row(ws, 0, 0) == "one two three"
+        assert ws.panes[0].exit_status == .Some("Process exited (code 3)")
+        ws.destroy(mut sh)
+    }
+}
+
+test "closing one of two flooding splits leaves the other running" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.terminal.KittyTransferSys, ui.desktop.Host.Memory, HostWake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "yes $(printf '%0200d' 7)", mut sh)?
+        scope {
+            let reader = fork { read_loop(0, link) }
+            for round in 0..20 {
+                assert ws.shortcut(key('d', CMD), link, mut sh, round)
+                assert ws.panes.len() == 2
+                settle(mut ws, link, mut sh, 5)
+                assert ws.shortcut(key('w', CMD), link, mut sh, round)
+                assert ws.panes.len() == 1 && ws.tabs.len() == 1 && !ws.quit
+            }
+            let before = ws.panes[0].state.term.generation
+            while ws.panes[0].state.term.generation == before { settle(mut ws, link, mut sh, 1) }
+            assert ws.shortcut(key('w', CMD), link, mut sh, 1)
+            assert ws.quit && ws.panes.len() == 0
+            link.with { mut h =>
+                h.stop = true
+                h.waker.wake()
+            }
+            std.tasks.Task.join_ok(move reader)
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "shortcuts drive tabs, splits, zoom, themes and font size" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        let first = ws.panes[0].id
+        assert ws.shortcut(key('d', CMD), link, mut sh, 1)
+        let right = ws.tabs[0].active_pane
+        assert right != first && ws.tabs[0].panes.len() == 2
+        assert ws.shortcut(key(ui.engine.HOST_KEY_LEFT, CMD | OPT), link, mut sh, 1)
+        assert ws.tabs[0].active_pane == first
+        assert ws.shortcut(key(']', CMD), link, mut sh, 1)
+        assert ws.tabs[0].active_pane == right
+        assert ws.shortcut(key(ui.engine.HOST_KEY_ENTER, CMD | SHIFT), link, mut sh, 1)
+        assert ws.is_active_tab_zoomed() && ws.tabs[0].panes.len() == 1
+        assert ws.shortcut(key('t', CMD), link, mut sh, 1)
+        assert ws.tabs.len() == 2 && ws.active_tab == 1
+        assert ws.shortcut(key('1', CMD), link, mut sh, 1)
+        assert ws.active_tab == 0
+        assert ws.shortcut(key('T', CMD | SHIFT), link, mut sh, 1)
+        assert ws.theme.key == "catppuccin-mocha"
+        assert ws.shortcut(key('=', CMD), link, mut sh, 1)
+        assert ws.font_size_pt == DEFAULT_FONT_PT + 1.0
+        assert ws.shortcut(key('0', CMD), link, mut sh, 1)
+        assert ws.font_size_pt == DEFAULT_FONT_PT
+        assert !ws.shortcut(key('c', CMD), link, mut sh, 1)
+        assert !ws.shortcut(key('a', 0), link, mut sh, 1)
+        ws.destroy(mut sh)
+    }
+}
+
+test "the pointer drags dividers, focuses splits and uses the tab bar" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        let first = ws.panes[0].id
+        assert ws.shortcut(key('d', CMD), link, mut sh, 1)
+        let divider = ws.tabs[0].dividers[0].x
+        ws.on_event(pointer(ui.engine.EV_DOWN, divider, 300.0), link, mut sh, 1)
+        ws.on_event(pointer(ui.engine.EV_MOVE, 200.0, 300.0), link, mut sh, 1)
+        ws.on_event(pointer(ui.engine.EV_UP, 200.0, 300.0), link, mut sh, 1)
+        assert (ws.tabs[0].dividers[0].x - 200.0).abs() < 2.0
+        assert ws.dragging_divider is .None
+        ws.on_event(pointer(ui.engine.EV_DOWN, 50.0, 300.0), link, mut sh, 1)
+        assert ws.tabs[0].active_pane == first && ws.grabbed_pane == .Some(first)
+        ws.on_event(pointer(ui.engine.EV_MOVE, 50.0, 5.0), link, mut sh, 1)
+        assert ws.hovered_tab_hit is .None
+        ws.on_event(pointer(ui.engine.EV_UP, 50.0, 5.0), link, mut sh, 1)
+        assert ws.grabbed_pane is .None && ws.tabs.len() == 1
+        let bar = compute_tab_bar_metrics(ws.win_w, 1, 0, false)
+        ws.on_event(pointer(ui.engine.EV_DOWN, bar.new_tab_x + 5.0, 16.0), link, mut sh, 1)
+        assert ws.tabs.len() == 2
+        ws.destroy(mut sh)
+    }
+}
+
+test "typing reaches the focused split and focus reports are not lost" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        assert ws.shortcut(key('d', CMD), link, mut sh, 1)
+        let focus_on: Vec<ui.terminal.PaneAction> = []
+        ws.panes[0].state.feed("\x1b[?1004h", 1, mut focus_on)
+        each_pane(mut ws.panes) { mut p => p.outbox.clear() }
+        ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 'q', t_ns: 0 }, link, mut sh, 1)
+        assert sent(ws.panes[1].outbox) == "q" && sent(ws.panes[0].outbox) == ""
+        assert ws.shortcut(key('[', CMD), link, mut sh, 1)
+        assert sent(ws.panes[0].outbox) == "\x1b[I"
+        ws.destroy(mut sh)
+    }
+}
+
+priv fn sent(actions: Vec<ui.terminal.PaneAction>) -> str {
+    let out = std.bytes.Bytes.new()
+    for action in actions {
+        if action is .SendBytes(bytes) { out.push_bytes(bytes.view_of()) }
+    }
+    out.into_str_lossy()
+}
+
+test "a hidden pane rings the bell on its tab and never forces a frame" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.desktop.Host.Memory } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        assert ws.shortcut(key('t', CMD), link, mut sh, 1)
+        ws.prepare(mut sh)
+        ws.presented()
+        assert !ws.wants_frame(sh)
+        let actions: Vec<ui.terminal.PaneAction> = []
+        ws.panes[0].state.feed_deferred("hidden", 1, mut actions)
+        assert !ws.wants_frame(sh)
+        ws.panes[0].outbox.push(.Bell)
+        ws.dispatch(sh, 1)
+        assert ws.wants_frame(sh) && ws.tab_bar_items()[0].bell
+        ws.select_tab(0, 1)
+        assert !ws.tab_bar_items()[0].bell
+        ws.destroy(mut sh)
+    }
+}
+
+test "command line options" {
+    let cfg = parse_args(["--theme", "tokyo-night", "--font-size", "15", "-d", "/tmp", "--hold", "--", "ls", "-la"])?
+    assert cfg.theme == "tokyo-night" && cfg.font_pt == .Some(15.0) && cfg.cwd == "/tmp" && cfg.hold
+    assert cfg.program == .Some("ls") && cfg.args == ["-la"]
+    let bare = parse_args(["htop", "--hold"])?
+    assert bare.program == .Some("htop") && bare.args == ["--hold"] && !bare.hold
+    assert parse_args([])?.program is .None && parse_args(["--"])?.program is .None
+    let refused: Vec<Vec<str>> = [["--font-size", "99"], ["--font-size", "x"], ["--cwd"], ["--bogus"]]
+    for argv in refused {
+        let parsed = try { parse_args(argv.view_of())? }
+        assert parsed.is_err()
+    }
+}
+
+test "split tree keeps every pane reachable" {
+    let (a, _) = SplitNode.Leaf { pane_id: 1 }.split_pane(1, 2, 10, .Horizontal)
+    let (b, _) = a.split_pane(1, 3, 11, .Vertical)
+    let (grid, _) = b.split_pane(2, 4, 12, .Vertical)
+    let rects: Vec<PaneRect> = []
+    let dividers: Vec<DividerRect> = []
+    grid.collect_rects(0.0, 0.0, 1001.0, 601.0, mut rects, mut dividers)
+    assert rects.len() == 4 && dividers.len() == 3
+    assert directional_pane_id(rects.view_of(), 1, 1, 0) == .Some(2)
+    assert directional_pane_id(rects.view_of(), 1, 0, 1) == .Some(3)
+    assert directional_pane_id(rects.view_of(), 4, -1, 0) == .Some(3)
+    assert directional_pane_id(rects.view_of(), 1, -1, 0) is .None
+    let .Some(left) = grid.remove_pane(2) else { fail std.NotFound {} }
+    assert left.pane_count() == 3
+}
+
+test "quiet labels stay readable in every theme" {
+    for theme in THEMES {
+        let ch = theme.chrome()
+        for back in [ch.bar_bg, ch.pill_bg, ch.tab_active_bg, ch.tab_hover_bg, theme.terminal_theme().bg] {
+            assert ui.terminal.srgb_contrast_ratio(ch.tab_muted, back) >= 4.5
+        }
+    }
+}
+
+test "tab bar hits match what is drawn" {
+    let m = compute_tab_bar_metrics(1040.0, 2, 0, true)
+    assert hit_test_tab_bar(m, 40.0, 16.0) is .None
+    assert hit_test_tab_bar(m, 100.0, 16.0) == .Tab(0)
+    assert hit_test_tab_bar(m, 80.0 + m.tab_w - 8.0, 16.0) == .CloseTab(0)
+    assert hit_test_tab_bar(m, m.new_tab_x + 10.0, 16.0) == .NewTab
+    assert hit_test_tab_bar(m, m.theme_x + 20.0, 16.0) == .CycleTheme
+    assert hit_test_tab_bar(m, m.zoom_x + 20.0, 16.0) == .ResetZoom
+    assert m.has_grid
+    let narrow = compute_tab_bar_metrics(480.0, 2, 0, false)
+    assert !narrow.has_grid && narrow.tab_w > 76.0 && narrow.new_tab_x + 34.0 < narrow.split_r_x
+    assert hit_test_tab_bar(narrow, narrow.theme_x + 20.0, 16.0) == .CycleTheme
+    for active in 0..30 {
+        let m = compute_tab_bar_metrics(480.0, 30, active, true)
+        assert m.first <= active && active < m.first + m.shown && m.first + m.shown <= 30
+        assert m.tab_w >= 36.0 && m.new_tab_x + 34.0 < m.split_r_x
+        assert hit_test_tab_bar(m, 80.0 + (active - m.first).to_f32() * (m.tab_w + 4.0) + 5.0, 16.0) == .Tab(active)
+    }
+    assert format_tab_title("", "/Users/me/project", "/bin/zsh") == "project"
+    assert format_tab_title("", "", "/bin/zsh") == "zsh"
+    assert truncate_label("Терминал на языке Blood", 8) == "Терминал…"
+}
+
+priv const SIGNAL: str = "term-test"
+
+priv fn say(mut ws: Workspace, text: str, now: u64) {
+    ws.panes[0].state.feed(text, now, mut ws.panes[0].outbox)
+    ws.panes[0].track(now)
+}
+
+priv fn learned(mut ws: Workspace, text: str, now: u64) {
+    ws.panes[0].state.feed(text, now, mut ws.panes[0].outbox)
+    for action in std.mem.replace(mut ws.panes[0].outbox, []) {
+        if action is .OscExt(ext) && ext is .ContextSignal(signal) { ws.learn(0, signal, now) }
+    }
+    ws.panes[0].send_hooks()
+    ws.panes[0].track(now)
+}
+
+priv fn await_block(mut ws: Workspace, link: view Mutex<Hub>, mut sh: ui.Window, n: u64) needs { ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
+    while ws.panes[0].blocks.len() < n || !ws.panes[0].blocks[n - 1].done {
+        settle(mut ws, link, mut sh, 1)
+        ws.panes[0].track(std.sys.Clock.now())
+    }
+}
+
+priv fn copied(ws: Workspace) -> str {
+    let last = ""
+    for action in ws.panes[0].outbox {
+        if action is .CopyText(text) { last = text.clone() }
+    }
+    last
+}
+
+priv const PROMPT_A: str = "\x1b]133;A\x07$ \x1b]133;B\x07"
+priv const RUN_C: str = "\r\n\x1b]133;C\x07"
+priv const END_OK: str = "\x1b]133;D;0\x07"
+priv const END_BAD: str = "\x1b]133;D;2\x07"
+
+test "each command and its output become a block with its status and time" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        say(mut ws, "${PROMPT_A}ls -la$RUN_C", 1_000_000_000)
+        assert ws.panes[0].blocks.len() == 1 && !ws.panes[0].blocks[0].done
+        say(mut ws, "one\r\ntwo\r\n$END_OK$PROMPT_A", 3_500_000_000)
+        say(mut ws, "\r\n$PROMPT_A", 3_600_000_000)
+        say(mut ws, "false$RUN_C$END_BAD${PROMPT_A}typing", 3_700_000_000)
+        let blocks = ws.panes[0].blocks
+        assert blocks.len() == 2
+        assert blocks[0].done && blocks[0].exit_code == .Some(0) && blocks[1].exit_code == .Some(2)
+        assert ws.panes[0].block_text(blocks[0], .Command) == "ls -la"
+        assert ws.panes[0].block_text(blocks[0], .Output) == "one\ntwo"
+        assert ws.panes[0].block_text(blocks[0], .Both) == "ls -la\none\ntwo"
+        assert ws.panes[0].block_text(blocks[1], .Both) == "false"
+        assert ws.panes[0].block_note(blocks[0]) == "2.5s" && ws.panes[0].block_note(blocks[1]) == "exit 2"
+        ws.destroy(mut sh)
+    }
+}
+
+test "output keeps wrapped lines whole and drops the shell's missing newline mark" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let long: std.bytes.Bytes = std.bytes.Bytes.new()
+        for _ in 0..30 { long.push_str("0123456789") }
+        let line = long.to_str()?
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        say(mut ws, "${PROMPT_A}printf x$RUN_C$line\r\nend\x1b]133;D\x07%\r\n$END_OK$PROMPT_A", 1)
+        assert ws.panes[0].block_text(ws.panes[0].blocks[0], .Output) == "$line\nend"
+        ws.destroy(mut sh)
+    }
+}
+
+test "clearing the screen leaves no stale blocks and a full screen program keeps them" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        say(mut ws, "${PROMPT_A}a${RUN_C}1\r\n$END_OK${PROMPT_A}b${RUN_C}2\r\n$END_OK${PROMPT_A}clear$RUN_C", 1)
+        assert ws.panes[0].blocks.len() == 3
+        say(mut ws, "\x1b[3J\x1b[H\x1b[2J$END_OK$PROMPT_A", 2)
+        assert ws.panes[0].blocks.is_empty()
+        say(mut ws, "vim$RUN_C\x1b[?1049h", 3)
+        assert ws.panes[0].running is .Some(_)
+        say(mut ws, "text", 4)
+        assert ws.panes[0].running is .Some(_)
+        say(mut ws, "\x1b[?1049l$END_OK$PROMPT_A", 5)
+        assert ws.panes[0].running is .None && ws.panes[0].blocks.len() == 1
+        ws.destroy(mut sh)
+    }
+}
+
+test "a click picks a block, a drag selects text, and the buttons copy" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        say(mut ws, "${PROMPT_A}echo hi${RUN_C}hi\r\n$END_OK${PROMPT_A}false$RUN_C$END_BAD$PROMPT_A", 1)
+        let m = ws.metrics
+        let row0 = TAB_BAR_H + m.pad_y + 0.5 * m.cell_h
+        let row1 = row0 + m.cell_h
+        let first = ws.panes[0].blocks[0].id
+        ws.on_event(pointer(ui.engine.EV_DOWN, 60.0, row1), link, mut sh, 1)
+        ws.on_event(pointer(ui.engine.EV_UP, 60.0, row1), link, mut sh, 2)
+        assert ws.panes[0].picked == .Some(first)
+        assert ws.shortcut(key('c', CMD), link, mut sh, 3) && copied(ws) == "echo hi\nhi"
+        ws.on_event(pointer(ui.engine.EV_DOWN, 12.0, row0), link, mut sh, 2_000_000_000)
+        ws.on_event(pointer(ui.engine.EV_MOVE, 90.0, row0), link, mut sh, 2_000_000_001)
+        ws.on_event(pointer(ui.engine.EV_UP, 90.0, row0), link, mut sh, 2_000_000_002)
+        assert ws.panes[0].picked is .None && ws.panes[0].state.selection is .Some(_)
+        let right = ws.win_w - 20.0
+        ws.on_event(pointer(ui.engine.EV_MOVE, right, row1), link, mut sh, 3_000_000_000)
+        assert ws.panes[0].hovered == .Some(first) && ws.panes[0].tool_at(right, row1) is .None
+        ws.on_event(pointer(ui.engine.EV_MOVE, right, row0), link, mut sh, 3_000_000_001)
+        ws.presented()
+        ws.on_event(pointer(ui.engine.EV_DOWN, right, row0), link, mut sh, 3_000_000_002)
+        assert copied(ws) == "hi" && ws.panes[0].picked is .None
+        ws.on_event(pointer(ui.engine.EV_DOWN, right - 100.0, row0), link, mut sh, 3_000_000_003)
+        assert copied(ws) == "echo hi"
+        let last = ws.panes[0].blocks[1].id
+        let row2 = row1 + m.cell_h
+        ws.on_event(pointer(ui.engine.EV_MOVE, right, row2), link, mut sh, 3_000_000_003)
+        ws.presented()
+        assert ws.panes[0].hovered == .Some(last) && ws.panes[0].hot is .None
+        let edge = row2 - TOOL_H * 0.5 + 1.0
+        ws.on_event(pointer(ui.engine.EV_MOVE, right, edge), link, mut sh, 3_000_000_003)
+        assert edge < row2 - m.cell_h * 0.5 && ws.panes[0].hovered == .Some(last) && ws.panes[0].hot == .Some(.Copy(.Output))
+        ws.on_event(pointer(ui.engine.EV_MOVE, right, row0), link, mut sh, 3_000_000_003)
+        ws.presented()
+        ws.on_event(ui.engine.HostEvent { mods: SHIFT, ..pointer(ui.engine.EV_DOWN, right, row0) }, link, mut sh, 3_000_000_004)
+        assert copied(ws) == "echo hi"
+        ws.destroy(mut sh)
+    }
+}
+
+test "the keyboard walks blocks, scrolls to them, and typing lets go" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        assert !ws.shortcut(key(ui.engine.HOST_KEY_UP, CMD), link, mut sh, 1)
+        for i in 0..40 { say(mut ws, "${PROMPT_A}run $i${RUN_C}a\r\nb\r\n$END_OK", 1) }
+        say(mut ws, PROMPT_A, 1)
+        for _ in 0..40 { assert ws.shortcut(key(ui.engine.HOST_KEY_UP, CMD), link, mut sh, 1) }
+        assert ws.panes[0].picked == .Some(ws.panes[0].blocks[0].id)
+        ws.prepare(mut sh)
+        assert ws.panes[0].top_row() == 0
+        assert ws.shortcut(key('C', CMD | SHIFT), link, mut sh, 1) && copied(ws) == "run 0"
+        assert ws.shortcut(key('C', CMD | SHIFT | OPT), link, mut sh, 1) && copied(ws) == "a\nb"
+        ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, 1)
+        assert ws.panes[0].picked is .None && sent(ws.panes[0].outbox) == ""
+        assert ws.shortcut(key('C', CMD | SHIFT), link, mut sh, 1) && copied(ws) == "run 39"
+        ws.on_event(key(ui.engine.HOST_KEY_UP, CMD), link, mut sh, 1)
+        ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 'q', t_ns: 0 }, link, mut sh, 1)
+        assert ws.panes[0].picked is .None && sent(ws.panes[0].outbox) == "q"
+        let row0 = TAB_BAR_H + ws.metrics.pad_y + 0.5 * ws.metrics.cell_h
+        ws.on_event(pointer(ui.engine.EV_DOWN, 12.0, row0), link, mut sh, 2)
+        ws.on_event(pointer(ui.engine.EV_MOVE, 90.0, row0), link, mut sh, 3)
+        ws.on_event(pointer(ui.engine.EV_UP, 90.0, row0), link, mut sh, 4)
+        assert ws.panes[0].state.selection is .Some(_)
+        assert ws.shortcut(key(ui.engine.HOST_KEY_UP, CMD), link, mut sh, 5)
+        assert ws.shortcut(key('c', CMD), link, mut sh, 6) && copied(ws) == "run 39\na\nb"
+        ws.destroy(mut sh)
+    }
+}
+
+test "a duration is short to read" {
+    assert format_duration(1_250_000_000) == "1.2s" && format_duration(65_000_000_000) == "1m 5s" && format_duration(3_720_000_000_000) == "1h 2m"
+}
+
+test "the shell's own words win over the screen, but never hide a line" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        let told = "\x1b]3008;start=$SIGNAL;cmdline="
+        learned(mut ws, "\x1b]133;A\x07T> echo 'a\r\nquote> b'$told", 1)
+        learned(mut ws, "echo%20%27a%0Ab%27\x07${RUN_C}a\r\nb\r\n$END_OK", 2)
+        assert ws.panes[0].block_text(ws.panes[0].blocks[0], .Command) == "echo 'a\nb'"
+        learned(mut ws, "${PROMPT_A}ls${told}ls%0Arm%20-rf%20x\x07$RUN_C$END_OK", 3)
+        assert ws.panes[0].block_text(ws.panes[0].blocks[1], .Command) == "ls"
+        ws.destroy(mut sh)
+    }
+}
+
+test "late output stays out of a silent command and a reset starts from nothing" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        say(mut ws, "${PROMPT_A}sleep 1$RUN_C", 1)
+        say(mut ws, "$END_OK\r\nbackground\r\n$PROMPT_A", 1_000_000_001)
+        assert ws.panes[0].block_text(ws.panes[0].blocks[0], .Output) == ""
+        assert ws.panes[0].block_note(ws.panes[0].blocks[0]) == "1.0s"
+        say(mut ws, "\x1bc${PROMPT_A}true$RUN_C$END_OK", 1_000_000_002)
+        assert ws.panes[0].blocks.len() == 1 && ws.panes[0].block_note(ws.panes[0].blocks[0]) == ""
+        ws.destroy(mut sh)
+    }
+}
+
+test "a real zsh with a prompt theme reports each command once and in full" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.terminal.KittyTransferSys, ui.desktop.Host.Memory, HostWake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let home = std.r#test.TempDir.with_prefix("term-zsh")?
+        defer std.r#test.TempDir.close_quiet(move home)
+        let (own, hooks) = (home.join("own")?, home.join("hooks")?)
+        std.sys.Fs.make_dir_all(own)?
+        assert put_startup("$hooks/.zshenv", "$ZSH_HEAD${zsh_hooks()}")
+        std.sys.write_text("$own/.zshrc", "theme() { PROMPT='T> ' }\nprecmd_functions+=(theme)\nHISTFILE='$own/hist $$1'\nsetopt sharehistory\nbindkey -v\n")?
+        let env: Vec<(str, str)> = [("ZDOTDIR", hooks), ("TERM_ZDOTDIR", own.clone()), ("TERM_SIGNAL_ID", SIGNAL)]
+        let ws = new_workspace(LaunchConfig {}, ("/bin/zsh", []), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
+        ws.shell_env = move env
+        ws.signal_id = SIGNAL
+        let opened = try { ws.open_tab(link, 1)? }
+        assert opened is .Ok(_)
+        let ran = true
+        scope {
+            let reader = fork { read_loop(0, link) }
+            while ws.panes[0].state.term.prompt_marks().len() == 0 { settle(mut ws, link, mut sh, 1) }
+            while !ws.panes[0].editing { settle(mut ws, link, mut sh, 1) }
+            assert (try ws.panes[0].send("echo 'a\rb'\r")) is .Ok(_)
+            await_block(mut ws, link, mut sh, 1)
+            assert (try ws.panes[0].send("\r\rfalse\r")) is .Ok(_)
+            await_block(mut ws, link, mut sh, 2)
+            assert (try ws.panes[0].send("half \"typed\x02\x02")) is .Ok(_)
+            while !ws.panes[0].typed_line().starts_with("half") { settle(mut ws, link, mut sh, 1) }
+            ws.panes[0].offer("echo 'one%41\ntwo'", .Run, std.sys.Clock.now())
+            await_block(mut ws, link, mut sh, 3)
+            while !ws.panes[0].editing { settle(mut ws, link, mut sh, 1) }
+            assert (try ws.panes[0].send("kept text")) is .Ok(_)
+            while ws.panes[0].typed_line() != "kept text" { settle(mut ws, link, mut sh, 1) }
+            ws.panes[0].offer("true", .Again, std.sys.Clock.now())
+            await_block(mut ws, link, mut sh, 4)
+            while ws.panes[0].typed_line() != "kept text" { settle(mut ws, link, mut sh, 1) }
+            ws.panes[0].offer("touch '$own/ran'", .Insert, std.sys.Clock.now())
+            ws.dispatch(sh, 1)
+            let other = (ws.panes[0].asked + 5) % 10
+            assert (try ws.panes[0].send("\x1b[7780~$SIGNAL;$other;rtouch '$own/ran'\x1e\x02r\x1e")) is .Ok(_)
+            while !ws.panes[0].typed_line().ends_with("r^^") { settle(mut ws, link, mut sh, 1) }
+            assert ws.panes[0].typed_line().starts_with("touch")
+            ran = std.sys.Fs.exists("$own/ran") catch { std.sys.IoError { .. } => true }
+            link.with { mut h =>
+                h.stop = true
+                h.waker.wake()
+            }
+            std.tasks.Task.join_ok(move reader)
+        }
+        let blocks = ws.panes[0].blocks
+        assert !ran && blocks.len() == 4 && blocks[0].exit_code == .Some(0) && blocks[1].exit_code == .Some(1)
+        assert ws.panes[0].block_text(blocks[0], .Both) == "echo 'a\nb'\na\nb"
+        assert ws.panes[0].block_text(blocks[1], .Both) == "false"
+        assert ws.panes[0].block_text(blocks[2], .Both) == "echo 'one%41\ntwo'\none%41\ntwo"
+        assert ws.panes[0].block_text(blocks[3], .Both) == "true"
+        assert ws.panes[0].history == HistorySource { file: "$own/hist $$1", live: true } && ws.recent.is_empty()
+        ws.destroy(mut sh)
+    }
+}
+
+test "a startup file that is not ours is left alone" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs } {
+            assert put_startup("/home/zsh/.zshenv", "# ours\none") && put_startup("/home/zsh/.zshenv", "# ours\ntwo")
+            assert std.sys.Fs.read_text("/home/zsh/.zshenv")? == "# ours\ntwo"
+            std.sys.write_text("/home/zsh/.zshenv", "export MINE=1\n")?
+            assert !put_startup("/home/zsh/.zshenv", "# ours\ntwo")
+            assert std.sys.Fs.read_text("/home/zsh/.zshenv")? == "export MINE=1\n"
+        }
+    }
+}
+
+priv fn lines(n: u64, text: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _ in 0..n { out.push_str("$text\r\n") }
+    out.into_str_lossy()
+}
+
+test "blocks follow the text when the window gets narrower" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        let long = lines(1, "0123456789012345678901234567890123456789012345678901234567890123456789").trim().clone()
+        say(mut ws, "${PROMPT_A}echo $long$RUN_C$long\r\n$END_OK${PROMPT_A}false$RUN_C$END_BAD$PROMPT_A", 1)
+        let before = ws.panes[0].blocks[1].start
+        ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0, a: 400 * 16, b: 600 * 16, t_ns: 0 }, link, mut sh, 2)
+        ws.panes[0].tick(true, 1_000_000_000)
+        let fresh: Vec<Block> = []
+        let _ = collect_blocks(ws.panes[0].state.term.primary, .None, mut fresh)
+        assert fresh[1].start > before && ws.panes[0].blocks[1].start == fresh[1].start
+        assert ws.panes[0].block_text(fresh[0], .Output) == long
+        ws.destroy(mut sh)
+    }
+}
+
+test "a command that outgrows the scrollback keeps its block, time and status" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        learned(mut ws, "$PROMPT_A\x1b]3008;start=$SIGNAL;cmdline=make\x07make$RUN_C", 1_000_000_000)
+        let id = ws.panes[0].blocks[0].id
+        for i in 0..12 {
+            say(mut ws, lines(1000, "building"), 2_000_000_000 + i)
+            assert ws.panes[0].blocks.len() == 1 && ws.panes[0].running is .Some(_) && ws.panes[0].blocks[0].id == id
+        }
+        say(mut ws, "last\r\n$END_BAD${PROMPT_A}true$RUN_C$END_OK$PROMPT_A", 66_000_000_000)
+        let blocks = ws.panes[0].blocks
+        assert blocks.len() == 2 && blocks[0].start == 0 && blocks[0].exit_code == .Some(2)
+        assert ws.panes[0].block_note(blocks[0]) == "exit 2 · 1m 5s" && ws.panes[0].block_text(blocks[0], .Command) == "make"
+        assert ws.panes[0].block_text(blocks[0], .Output).ends_with("building\nlast")
+        ws.destroy(mut sh)
+    }
+}
+
+test "erasing the screen never hands one command's status or time to another" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        say(mut ws, "${PROMPT_A}slow$RUN_C", 1)
+        say(mut ws, "$END_BAD$PROMPT_A", 4_200_000_001)
+        say(mut ws, "\x1b[H\x1b[2J$ \x1b]133;B\x07fast$RUN_C", 5_000_000_000)
+        assert ws.panes[0].blocks.len() == 1 && ws.panes[0].blocks[0].exit_code is .None
+        say(mut ws, "$END_OK$PROMPT_A", 5_010_000_000)
+        assert ws.panes[0].blocks.len() == 1 && ws.panes[0].block_text(ws.panes[0].blocks[0], .Command) == "fast"
+        assert ws.panes[0].blocks[0].exit_code == .Some(0) && ws.panes[0].block_note(ws.panes[0].blocks[0]) == ""
+        say(mut ws, "build$RUN_C${lines(80, "x")}$END_BAD${PROMPT_A}clear -x$RUN_C", 6_000_000_000)
+        say(mut ws, "\x1b[H\x1b[2J$END_OK$PROMPT_A", 6_000_000_001)
+        let last = ws.panes[0].blocks[ws.panes[0].blocks.len() - 1]
+        assert ws.panes[0].block_text(last, .Command) == "build" && last.exit_code == .Some(2)
+        ws.destroy(mut sh)
+    }
+}
+
+test "marks crammed into one row make one block, not hundreds" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        say(mut ws, PROMPT_A, 1)
+        for _ in 0..30 { say(mut ws, "\x1b]133;B\x07x\x1b]133;C\x07y", 1) }
+        assert ws.panes[0].blocks.len() == 1
+        ws.destroy(mut sh)
+    }
+}
+
+test "an open overlay, the scrollbar and a moving view never act on a block by mistake" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        for i in 0..40 { say(mut ws, "${PROMPT_A}run $i${RUN_C}a\r\nb\r\n$END_OK", 1) }
+        say(mut ws, PROMPT_A, 1)
+        ws.prepare(mut sh)
+        let m = ws.metrics
+        assert ws.shortcut(key(ui.engine.HOST_KEY_UP, CMD), link, mut sh, 1) && ws.panes[0].picked is .Some(_)
+        ws.on_event(key('f', CMD), link, mut sh, 2)
+        assert !(ws.panes[0].state.overlay is .None)
+        assert !ws.shortcut(key(ui.engine.HOST_KEY_UP, CMD), link, mut sh, 3) && !ws.shortcut(key('c', CMD), link, mut sh, 3)
+        ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, 4)
+        assert ws.panes[0].state.overlay is .None && ws.panes[0].picked is .Some(_)
+        ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, 5)
+        assert ws.panes[0].picked is .None
+        let (right, top) = (ws.win_w - 20.0, TAB_BAR_H + m.pad_y + 0.5 * m.cell_h)
+        ws.on_event(pointer(ui.engine.EV_MOVE, right, top), link, mut sh, 6)
+        let first = ws.panes[0].hovered
+        assert first is .Some(_)
+        ws.panes[0].state.term.scroll(.Delta(30))
+        ws.panes[0].state.snap_dirty = true
+        ws.prepare(mut sh)
+        assert ws.panes[0].tool_at(right, top) is .None
+        ws.on_event(pointer(ui.engine.EV_SCROLL, 0.0, 0.0), link, mut sh, 7)
+        assert ws.panes[0].hovered is .Some(_) && ws.panes[0].hovered != first
+        let below = TAB_BAR_H + m.pad_y + (ws.panes[0].state.snap.size.rows.to_f32() + 0.2) * m.cell_h
+        assert ws.panes[0].block_at(below) is .None
+        ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_BLUR, mods: 0, a: 0, b: 0, t_ns: 0 }, link, mut sh, 8)
+        assert ws.panes[0].hovered is .None
+        let edge = ws.win_w - 10.0
+        ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: 1000, t_ns: 0 }, link, mut sh, 9)
+        ws.prepare(mut sh)
+        ws.on_event(pointer(ui.engine.EV_DOWN, edge, top), link, mut sh, 9)
+        assert ws.panes[0].state.drag is .Scrollbar
+        ws.on_event(pointer(ui.engine.EV_UP, edge, top), link, mut sh, 10)
+        assert ws.panes[0].picked is .None
+        ws.destroy(mut sh)
+    }
+}
+
+test "the mouse selects the text under it in every split" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        assert ws.shortcut(key('d', CMD), link, mut sh, 1)
+        for i in 0..2 {
+            ws.panes[i].state.feed("pane$i one\r\npane$i two\r\npane$i three\r\npane$i four", 1, mut ws.panes[i].outbox)
+            ws.prepare(mut sh)
+            let (left, top) = (ws.panes[i].rect.x + ws.metrics.pad_x, ws.panes[i].rect.y + ws.metrics.pad_y + 1.5 * ws.metrics.cell_h)
+            let at = (i + 1) * 5_000_000_000
+            ws.on_event(pointer(ui.engine.EV_DOWN, left + 1.0, top), link, mut sh, at)
+            ws.on_event(pointer(ui.engine.EV_MOVE, left + 9.0 * ws.metrics.cell_w - 1.0, top), link, mut sh, at + 1)
+            ws.on_event(pointer(ui.engine.EV_UP, left + 9.0 * ws.metrics.cell_w - 1.0, top), link, mut sh, at + 2)
+            let .Some(sel) = ws.panes[i].state.selection else { assert false }
+            assert vt.selection_extract_text(ws.panes[i].state.term.primary, sel) == "pane$i two"
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "zsh history gives back every command as typed" {
+    let raw: Vec<u8> = []
+    for b in b": 1700000000:0;ls -la\n: 1700000001:12;echo one\\\ntwo\nplain: text;x\n\n: 17:0;  \n" { raw.push(b) }
+    for b in b"\\:q\nls \\  \nbad \xff\necho " { raw.push(b) }
+    for b in std.bytes.of_str("ру") {
+        if b >= 0x83 && b <= 0xA2 {
+            raw.push(0x83)
+            raw.push(b ^ 32)
+        } else {
+            raw.push(b)
+        }
+    }
+    for b in b"\necho ha" { raw.push(b) }
+    assert parse_history(raw.view_of()) == ["ls -la", "echo one\ntwo", "plain: text;x", ":q", "ls \\ ", "echo ру"]
+    assert newest_first(["a", "b", "a ", "c"], ["b", "d"]) == ["d", "b", "c", "a "]
+}
+
+test "only the end of a huge history is read and a missing or odd file is refused" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("term-history")?
+        defer std.r#test.TempDir.close_quiet(move home)
+        let file = home.join("h")?
+        let text = "first\n"
+        while text.len() < HISTORY_TAIL { text.push("cut in half by the limit\n") }
+        std.sys.write_text(file, "${text}last\n")?
+        let got = read_history(file)?
+        assert got[got.len() - 1] == "last" && got[0] == "cut in half by the limit" && !got.contains("first")
+        assert (try read_history(home.join("none")?)) is .Err(_)
+        assert (try read_history(home.join(".")?)) is .Err(_)
+    }
+}
+
+priv fn hello(file: str, live: str) -> str { "\x1b]3008;start=$SIGNAL;histfile=$file;live=$live\x07" }
+
+priv const EDITS: str = "\x1b]3008;start=$SIGNAL;edit=1\x07"
+priv const ENTERED: str = "\x1b]3008;start=$SIGNAL;edit=0\x07"
+
+priv fn framed(ws: Workspace, n: u64) -> str {
+    let got = sent(ws.panes[0].outbox)
+    let head = "\x1b[7780~$SIGNAL;$n;"
+    if got.starts_with(head) && got.ends_with("\x1e") { got[head.len()..got.len() - 1].clone() } else { "framed as $got" }
+}
+
+priv fn asking(n: u64) -> str { "\x1b[777$n~" }
+
+priv fn takes(n: u64) -> str { "\x1b]3008;start=$SIGNAL;fill=$n\x07" }
+
+priv fn waiting(ws: Workspace) -> u64 { if ws.panes[0].asking is .Some(ask) { ask.n } else { 99 } }
+
+priv fn accepted(mut ws: Workspace, now: u64) -> str {
+    let n = waiting(ws)
+    if sent(ws.panes[0].outbox) != asking(n) { return "asked with ${sent(ws.panes[0].outbox)}" }
+    learned(mut ws, takes(n), now)
+    let body = framed(ws, n)
+    ws.panes[0].outbox.clear()
+    body
+}
+
+priv fn typing_ws(link: view Mutex<Hub>, mut sh: ui.Window, file: str) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let ws = open_ws(link, "sleep 60", mut sh)?
+    learned(mut ws, "${hello(file, "1")}$PROMPT_A$EDITS", 1)
+    ws.prepare(mut sh)
+    ws
+}
+
+priv fn letter(c: i32) -> ui.engine.HostEvent { ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: c, t_ns: 0 } }
+
+priv fn type_in(mut ws: Workspace, text: str, link: view Mutex<Hub>, mut sh: ui.Window) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    for ch in text.chars() {
+        let c: u32 = ch
+        ws.on_event(if c == ' ' { key(' ', 0) } else { letter(c.to_i32()) }, link, mut sh, 1)
+    }
+}
+
+priv fn shown(ws: Workspace) -> Vec<str> {
+    let out: Vec<str> = []
+    if ws.panel is .Some(p) { for k in p.hits { out.push(p.items[k].text.clone()) } }
+    out
+}
+
+test "history search starts from the typed line and puts the chosen command there without running it" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let home = std.r#test.TempDir.with_prefix("term-history")?
+        defer std.r#test.TempDir.close_quiet(move home)
+        let file = home.join("h")?
+        std.sys.write_text(file, "git push\nmake\ngit pull\necho a\\\nb\n")?
+        let ws = typing_ws(link, mut sh, file)?
+        assert ws.shortcut(key('r', CMD), link, mut sh, 1)
+        assert shown(ws) == ["echo a\nb", "git pull", "make", "git push"]
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 1)
+        assert ws.panel is .None && accepted(mut ws, 1) == "iecho a%0Ab"
+        say(mut ws, "git", 2)
+        ws.on_event(key('r', CMD), link, mut sh, 2)
+        assert shown(ws) == ["git pull", "git push"]
+        type_in(mut ws, "sh pu", link, mut sh)
+        assert shown(ws) == ["git push"]
+        type_in(mut ws, "zz", link, mut sh)
+        assert shown(ws).is_empty()
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 2)
+        assert ws.panel is .Some(_) && ws.panes[0].outbox.is_empty()
+        ws.on_event(key(ui.engine.HOST_KEY_BACKSPACE, OPT), link, mut sh, 2)
+        ws.on_event(key(ui.engine.HOST_KEY_BACKSPACE, CMD), link, mut sh, 2)
+        type_in(mut ws, "psh", link, mut sh)
+        assert shown(ws) == ["git push"]
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, CMD), link, mut sh, 3)
+        assert accepted(mut ws, 3) == "rgit push"
+        ws.destroy(mut sh)
+    }
+}
+
+test "only the shell's own editor gets a command, a busy pane and forged prompts get nothing" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        let id = ws.panes[0].id
+        assert ws.can_fill(id)
+        learned(mut ws, "${hello("", "0")}$ENTERED\x1b]3008;start=$SIGNAL;save=1;cmdline=vim\x07$RUN_C", 2)
+        learned(mut ws, "\x1b]3008;start=$SIGNAL;save=0;cmdline=secret\x07\x1b]3008;start=term-x;save=1;cmdline=evil\x07", 2)
+        learned(mut ws, "$PROMPT_A\x1b[?2004h\x1b]3008;start=term-x;edit=1\x07", 2)
+        assert !ws.can_fill(id) && ws.panes[0].typed_line() == ""
+        ws.on_event(key('r', CMD), link, mut sh, 3)
+        assert shown(ws) == ["vim"]
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, CMD), link, mut sh, 3)
+        assert copied(ws) == "vim" && sent(ws.panes[0].outbox) == ""
+        learned(mut ws, EDITS, 4)
+        assert ws.can_fill(id)
+        ws.panes[0].outbox.clear()
+        ws.on_event(key('r', CMD), link, mut sh, 5)
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, CMD), link, mut sh, 5)
+        assert accepted(mut ws, 5) == "rvim" && !ws.can_fill(id)
+        ws.destroy(mut sh)
+    }
+}
+
+test "a command that zsh does not take in time is copied, never typed into another program" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        let ends = ["$ENTERED", "\x1b]3008;start=$SIGNAL;save=0;cmdline=vim\x07", "\x1b]3008;start=term-x;fill=0;fill=1;fill=2\x07"]
+        for end in ends {
+            learned(mut ws, EDITS, 1)
+            ws.panes[0].outbox.clear()
+            ws.panes[0].offer("rm it", .Run, 1)
+            ws.panes[0].tick(true, ASK_WAIT_NS)
+            ws.prepare(mut sh)
+            ws.panes[0].tick(true, ASK_WAIT_NS)
+            assert sent(ws.panes[0].outbox) == asking(waiting(ws)) && ws.next_deadline(ASK_WAIT_NS) == .Some(1 + ASK_WAIT_NS)
+            let n = waiting(ws)
+            learned(mut ws, end, 2)
+            ws.panes[0].tick(false, ASK_WAIT_NS)
+            assert (copied(ws) == "rm it") == (end != ends[2]) && sent(ws.panes[0].outbox) == ""
+            ws.panes[0].tick(false, 1 + ASK_WAIT_NS)
+            assert copied(ws) == "rm it" && sent(ws.panes[0].outbox) == ""
+            ws.panes[0].outbox.clear()
+            learned(mut ws, takes(n), 3)
+            assert framed(ws, n) == ""
+        }
+        learned(mut ws, EDITS, 4)
+        ws.panes[0].outbox.clear()
+        let huge = ""
+        for _ in 0..70_000 { huge.push("x") }
+        ws.panes[0].offer(huge, .Run, 4)
+        assert copied(ws) == huge && sent(ws.panes[0].outbox) == ""
+        ws.panes[0].offer("late", .Insert, 4)
+        ws.panes[0].finish(4)
+        assert copied(ws) == "late"
+        ws.destroy(mut sh)
+    }
+}
+
+test "a key held down in the panel never reaches the shell after it closes" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        ws.recall("one")
+        ws.panes[0].history = HistorySource {}
+        let again = ui.engine.MOD_REPEAT
+        ws.on_event(key('r', CMD), link, mut sh, 1)
+        ws.on_event(key('r', CMD | again), link, mut sh, 1)
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, again), link, mut sh, 1)
+        assert ws.panel is .Some(_)
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 1)
+        ws.panes[0].outbox.clear()
+        for _ in 0..3 { ws.on_event(key(ui.engine.HOST_KEY_ENTER, again), link, mut sh, 1) }
+        assert ws.panel is .None && sent(ws.panes[0].outbox) == ""
+        say(mut ws, "\x1b[>11u", 1)
+        ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_KEY_UP, mods: 0, a: ui.engine.HOST_KEY_ENTER, b: 0, t_ns: 0 }, link, mut sh, 1)
+        assert sent(ws.panes[0].outbox) == ""
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 1)
+        ws.on_event(key('p', CMD), link, mut sh, 1)
+        ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_KEY_UP, mods: 0, a: ui.engine.HOST_KEY_ENTER, b: 0, t_ns: 0 }, link, mut sh, 1)
+        assert sent(ws.panes[0].outbox) == ""
+        let n = waiting(ws)
+        learned(mut ws, takes(n), 1)
+        assert framed(ws, n) == "ione"
+        ws.panes[0].outbox.clear()
+        while ws.panes[0].replay(1) {}
+        assert sent(ws.panes[0].outbox) == "\x1b[13u"
+        learned(mut ws, EDITS, 1)
+        while ws.panes[0].replay(1) {}
+        assert sent(ws.panes[0].outbox) == "\x1b[13;1:3u"
+        type_in(mut ws, "zoom", link, mut sh)
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 1)
+        ws.panes[0].outbox.clear()
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, again), link, mut sh, 1)
+        assert ws.panel is .None && sent(ws.panes[0].outbox) == ""
+        ws.destroy(mut sh)
+    }
+}
+
+test "only plain keys and known shortcuts act while the panel is open" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        ws.recall("one")
+        ws.panes[0].history = HistorySource {}
+        say(mut ws, "\x1b[>11u", 1)
+        ws.panes[0].outbox.clear()
+        ws.on_event(key('r', CMD), link, mut sh, 1)
+        for ev in [key('a', CMD), key(ui.engine.HOST_KEY_LEFT, CMD), key(ui.engine.HOST_KEY_SPACE, CMD), key(ui.engine.HOST_KEY_SPACE, CTRL), key(ui.engine.HOST_KEY_ENTER, CTRL), key(ui.engine.HOST_KEY_ENTER, SHIFT)] {
+            ws.on_event(ev, link, mut sh, 1)
+            ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_KEY_UP, mods: 0, a: ev.a, b: 0, t_ns: 0 }, link, mut sh, 1)
+        }
+        assert ws.panel is .Some(p) && p.query == ""
+        assert sent(ws.panes[0].outbox) == ""
+        type_in(mut ws, "z", link, mut sh)
+        ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_KEY_UP, mods: 0, a: 'z', b: 0, t_ns: 0 }, link, mut sh, 1)
+        assert sent(ws.panes[0].outbox) == ""
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, CMD | SHIFT), link, mut sh, 1)
+        assert ws.panel is .None && sent(ws.panes[0].outbox) == ""
+        ws.on_event(key('p', CMD), link, mut sh, 1)
+        type_in(mut ws, "copy last command", link, mut sh)
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 1)
+        assert ws.panel is .None && sent(ws.panes[0].outbox) == ""
+        ws.on_event(key('r', CMD), link, mut sh, 1)
+        ws.on_event(key('t', CMD), link, mut sh, 1)
+        assert ws.panel is .None && ws.tabs.len() == 2
+        ws.destroy(mut sh)
+    }
+}
+
+test "the panel moves, erases, copies and closes with the keys people know from a shell" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        for i in 0..30 { ws.recall("run $i") }
+        ws.panes[0].history = HistorySource {}
+        ws.on_event(key('r', CMD), link, mut sh, 1)
+        let moves: Vec<(i32, u32, u64)> = [('n', CTRL, 1), ('j', CTRL, 2), ('p', CTRL, 1), ('k', CTRL, 0), (ui.engine.HOST_KEY_DOWN, CMD, 29), (ui.engine.HOST_KEY_UP, CMD, 0)]
+        for (code, mods, at) in moves {
+            ws.on_event(key(code, mods), link, mut sh, 1)
+            assert ws.panel is .Some(p) && p.at == at
+        }
+        type_in(mut ws, "run two", link, mut sh)
+        ws.on_event(key('w', CTRL), link, mut sh, 1)
+        assert ws.panel is .Some(p) && p.query == "run "
+        ws.on_event(key('h', CTRL), link, mut sh, 1)
+        assert ws.panel is .Some(p) && p.query == "run"
+        ws.on_event(key('u', CTRL), link, mut sh, 1)
+        assert ws.panel is .Some(p) && p.query == ""
+        let ends: Vec<i32> = ['c', 'g']
+        for code in ends {
+            ws.panes[0].outbox.clear()
+            ws.on_event(key(code, CTRL), link, mut sh, 1)
+            assert ws.panel is .None && ws.panes[0].outbox.is_empty()
+            ws.on_event(key('r', CMD), link, mut sh, 1)
+        }
+        ws.on_event(key('c', CMD), link, mut sh, 1)
+        assert ws.panel is .None && copied(ws) == "run 29" && ws.panes[0].notice.starts_with("Copied")
+        ws.panes[0].outbox.clear()
+        ws.on_event(key('r', CMD), link, mut sh, 1)
+        let r = if ws.panel is .Some(p) { ws.panel_rect(p) } else { PanelRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0, rows: 0 } }
+        ws.on_event(ui.engine.HostEvent { mods: CMD, ..pointer(ui.engine.EV_DOWN, r.x + 30.0, r.y + PANEL_HEAD_H + 5.0) }, link, mut sh, 1)
+        assert accepted(mut ws, 1) == "rrun 29"
+        ws.destroy(mut sh)
+    }
+}
+
+test "a command too long for its row is shown in full before it runs" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        let long = "rm -rf"
+        for i in 0..20 { long.push(" folder-$i") }
+        let many = "for i in 1; do"
+        for i in 0..30 { many.push("\n\techo $i\r") }
+        for text in [many, long.clone(), "ls"] { ws.recall(text) }
+        ws.panes[0].history = HistorySource {}
+        ws.on_event(key('r', CMD), link, mut sh, 1)
+        assert ws.panel is .Some(p) && ws.preview(p, ws.panel_rect(p)).is_empty()
+        ws.on_event(key('n', CTRL), link, mut sh, 1)
+        let shown = if ws.panel is .Some(p) { ws.preview(p, ws.panel_rect(p)) } else { [] }
+        assert shown.len() > 1 && std.text.join(shown, " ").replace("  ", " ") == long
+        let r = if ws.panel is .Some(p) { ws.panel_rect(p) } else { PanelRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0, rows: 0 } }
+        ws.on_event(pointer(ui.engine.EV_DOWN, r.x + 20.0, r.y + r.h + 20.0), link, mut sh, 1)
+        assert ws.panel is .Some(_)
+        type_in(mut ws, "for", link, mut sh)
+        let cut = if ws.panel is .Some(p) { ws.preview(p, ws.panel_rect(p)) } else { [] }
+        assert cut.len() == 10 && cut[1] == "    echo 0^M" && cut[9] == "    echo 8^M …"
+        ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0, a: 480 * 16, b: 200 * 16, t_ns: 0 }, link, mut sh, 1)
+        assert ws.panel is .Some(p) && ws.preview(p, ws.panel_rect(p)).is_empty()
+        for i in 0..20 { ws.recall("ls $i") }
+        ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, 1)
+        ws.recall("one\ntwo")
+        ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0, a: 700 * 16, b: 600 * 16, t_ns: 0 }, link, mut sh, 1)
+        ws.on_event(key('r', CMD), link, mut sh, 1)
+        type_in(mut ws, "two", link, mut sh)
+        let lines: Vec<str> = ["one", "two"]
+        assert ws.panel is .Some(p) && ws.preview(p, ws.panel_rect(p)) == lines
+        ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, 1)
+        for h in 200..900 {
+            ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0, a: 700 * 16, b: h.to_i32() * 16, t_ns: 0 }, link, mut sh, 1)
+            if ws.panel is .None { ws.on_event(key('r', CMD), link, mut sh, 1) }
+            ws.on_event(key(ui.engine.HOST_KEY_DOWN, CMD), link, mut sh, 1)
+            let part = if ws.panel is .Some(p) { ws.preview(p, ws.panel_rect(p)) } else { [] }
+            assert part.is_empty() || part[0].starts_with("for i in 1; do")
+            assert h < 500 || part.len() >= 3
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "a running command counts its seconds and wakes the window only once a second" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        let t0: u64 = 10 * SECOND_NS
+        say(mut ws, "make$RUN_C\x1b[?25l", t0)
+        ws.panes[0].tick(true, t0 + SECOND_NS - 3)
+        ws.prepare(mut sh)
+        ws.panes[0].tick(true, t0 + SECOND_NS - 2)
+        assert ws.panes[0].block_note(ws.panes[0].blocks[0]) == "" && !ws.wants_frame(sh)
+        assert ws.next_deadline(t0 + SECOND_NS - 2) == .Some(t0 + SECOND_NS)
+        ws.panes[0].tick(true, t0 + 65 * SECOND_NS)
+        assert ws.wants_frame(sh) && ws.panes[0].block_note(ws.panes[0].blocks[0]) == "1m 5s"
+        say(mut ws, "\x1b[?1049h", t0 + 66 * SECOND_NS)
+        ws.prepare(mut sh)
+        assert ws.panes[0].timed() is .None
+        say(mut ws, "\x1b[?1049l$END_OK$PROMPT_A", t0 + 70 * SECOND_NS)
+        ws.prepare(mut sh)
+        assert ws.panes[0].timed() is .None && ws.panes[0].block_note(ws.panes[0].blocks[0]) == "1m 10s"
+        say(mut ws, "sleep$RUN_C", t0 + 80 * SECOND_NS)
+        assert ws.panes[0].timed() is .Some(_)
+        assert ws.shortcut(key('t', CMD), link, mut sh, t0 + 81 * SECOND_NS)
+        assert ws.panes[0].timed() is .None
+        ws.select_tab(0, t0 + 82 * SECOND_NS)
+        ws.panes[0].finish(t0 + 83 * SECOND_NS)
+        ws.panes[0].track(t0 + 90 * SECOND_NS)
+        assert ws.panes[0].timed() is .None && ws.panes[0].block_note(ws.panes[0].blocks[1]) == "3.0s"
+        ws.destroy(mut sh)
+    }
+}
+
+test "failed commands are one key away and any command can be run again" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        learned(mut ws, "false\x1b]3008;start=$SIGNAL;save=0;cmdline=false\x07$RUN_C$END_BAD${PROMPT_A}", 1)
+        learned(mut ws, "echo hi${RUN_C}hi\r\n$END_OK${PROMPT_A}make$RUN_C$END_BAD${PROMPT_A}ls$RUN_C$END_OK$PROMPT_A$EDITS", 1)
+        ws.prepare(mut sh)
+        let ids = ws.panes[0].blocks.map { b => b.id }
+        assert ids.len() == 4
+        let (up, down) = (key(ui.engine.HOST_KEY_UP, CMD | SHIFT), key(ui.engine.HOST_KEY_DOWN, CMD | SHIFT))
+        let steps: Vec<(ui.engine.HostEvent, u64)> = [(up, 2), (up, 0), (up, 0), (down, 2), (down, 2)]
+        for (ev, want) in steps {
+            assert ws.shortcut(ev, link, mut sh, 1) && ws.panes[0].picked == .Some(ids[want])
+        }
+        assert ws.panes[0].notice.starts_with("No failed")
+        ws.panes[0].tick(true, 5)
+        ws.panes[0].tick(true, 2_450_000_000)
+        ws.prepare(mut sh)
+        assert ws.next_deadline(2_450_000_000) == .Some(2_500_000_005)
+        ws.panes[0].tick(false, 4 * SECOND_NS)
+        assert ws.panes[0].notice == "" && ws.panes[0].notice_until == 0
+        ws.panes[0].outbox.clear()
+        assert ws.shortcut(key('r', CMD | SHIFT), link, mut sh, 1) && accepted(mut ws, 1) == "imake"
+        ws.panes[0].picked = .Some(ids[0])
+        assert ws.shortcut(key('r', CMD | SHIFT), link, mut sh, 1) && accepted(mut ws, 1) == "afalse"
+        assert ws.shortcut(key('r', CMD | SHIFT), link, mut sh, 1)
+        assert copied(ws) == "false" && sent(ws.panes[0].outbox) == "" && ws.panes[0].notice.contains("clipboard")
+        learned(mut ws, EDITS, 2)
+        ws.panes[0].outbox.clear()
+        let y = TAB_BAR_H + ws.metrics.pad_y + 0.5 * ws.metrics.cell_h
+        ws.on_event(pointer(ui.engine.EV_DOWN, ws.win_w - 270.0, y), link, mut sh, 3)
+        ws.on_event(pointer(ui.engine.EV_UP, ws.win_w - 270.0, y), link, mut sh, 3)
+        assert ws.panes[0].hovered == .Some(ids[0]) && sent(ws.panes[0].outbox) == ""
+        ws.presented()
+        ws.on_event(pointer(ui.engine.EV_DOWN, ws.win_w - 270.0, y), link, mut sh, 4)
+        assert accepted(mut ws, 4) == "afalse"
+        learned(mut ws, EDITS, 5)
+        ws.panes[0].outbox.clear()
+        assert ws.shortcut(key('r', CMD | SHIFT | ui.engine.MOD_REPEAT), link, mut sh, 5) && sent(ws.panes[0].outbox) == ""
+        ws.destroy(mut sh)
+    }
+}
+
+test "a restarted pane forgets the screen modes the old program left" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.terminal.KittyTransferSys, ui.desktop.Host.Memory, HostWake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = new_workspace(LaunchConfig { hold: true }, ("/bin/sh", ["-c", "printf '\\033[>11u\\033[?1000h\\033[?1049h\\033[>11u'"]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
+        let opened = try { ws.open_tab(link, 1)? }
+        assert opened is .Ok(_)
+        scope {
+            let reader = fork { read_loop(0, link) }
+            while ws.panes[0].exit_status is .None { settle(mut ws, link, mut sh, 1) }
+            assert ws.panes[0].state.term.modes().screen is .Alternate
+            ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 1)
+            let modes = ws.panes[0].state.term.modes()
+            assert ws.panes[0].exit_status is .None && modes.screen is .Primary && modes.mouse_tracking is .None && ws.panes[0].state.term.kitty_flags().is_empty()
+            link.with { mut h =>
+                h.stop = true
+                h.waker.wake()
+            }
+            std.tasks.Task.join_ok(move reader)
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "a command is run again only when it is surely the one on the screen" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        let told = "\x1b]3008;start=$SIGNAL;save=0;cmdline="
+        learned(mut ws, "clear${told}clear\x07$RUN_C\x1b[H\x1b[2J$END_OK$PROMPT_A$EDITS", 1)
+        learned(mut ws, "echo clear${told}echo%20clear\x07$RUN_C$END_OK$PROMPT_A$EDITS", 2)
+        assert ws.panes[0].run_again(.None, 2) && accepted(mut ws, 2) == "aecho clear"
+        learned(mut ws, "ls${told}ls\x07$RUN_C\x1b[H\x1b[2J$END_OK$PROMPT_A$EDITS", 3)
+        learned(mut ws, "ls -la${told}\x07$RUN_C$END_OK$PROMPT_A$EDITS", 3)
+        assert ws.panes[0].run_again(.None, 3) && accepted(mut ws, 3) == "ils -la"
+        learned(mut ws, "ls foo\\             right prompt${told}ls%20foo%5C%20\x07$RUN_C$END_OK$PROMPT_A$EDITS", 4)
+        assert ws.panes[0].run_again(.None, 4) && accepted(mut ws, 4) == "als foo\\ "
+        learned(mut ws, "ls${told}ls\x07$RUN_C\x1b[H\x1b[2J$END_OK$PROMPT_A$EDITS", 5)
+        learned(mut ws, "ls  -la${told}ls%20%20-la\x07$RUN_C$END_OK$PROMPT_A$EDITS", 5)
+        assert ws.panes[0].run_again(.None, 5) && accepted(mut ws, 5) == "als  -la"
+        learned(mut ws, "ls${told}ls\x07$RUN_C\x1b[H\x1b[2J$END_OK$PROMPT_A$EDITS", 6)
+        learned(mut ws, "ls  -x${told}\x07$RUN_C$END_OK$PROMPT_A$EDITS", 6)
+        assert ws.panes[0].run_again(.None, 6) && accepted(mut ws, 6) == "ils  -x"
+        learned(mut ws, "ls${told}ls\x07$RUN_C\x1b[H\x1b[2J$END_OK$PROMPT_A$EDITS", 7)
+        learned(mut ws, "ls -y$RUN_C$END_OK$PROMPT_A$EDITS", 7)
+        assert ws.panes[0].run_again(.None, 7) && accepted(mut ws, 7) == "ils -y"
+        learned(mut ws, "ls${told}ls\x07$RUN_C$END_OK$PROMPT_A$EDITS", 8)
+        learned(mut ws, "ls  -z$RUN_C$END_OK$PROMPT_A$EDITS", 8)
+        assert ws.panes[0].run_again(.None, 8) && accepted(mut ws, 8) == "ils  -z"
+        ws.destroy(mut sh)
+    }
+}
+
+test "two commands asked for at once both reach zsh in order and a late answer runs nothing" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        ws.panes[0].outbox.clear()
+        ws.panes[0].offer("one", .Insert, 1)
+        ws.panes[0].offer("two", .Again, 2)
+        assert accepted(mut ws, 3) == "ione"
+        assert ws.panes[0].replay(3) && accepted(mut ws, 3) == "atwo" && !ws.panes[0].replay(3)
+        learned(mut ws, EDITS, 4)
+        ws.panes[0].outbox.clear()
+        ws.panes[0].offer("late", .Run, 4)
+        ws.panes[0].outbox.clear()
+        learned(mut ws, takes(2), 4 + ASK_WAIT_NS)
+        assert framed(ws, 2) == "" && copied(ws) == "late"
+        ws.destroy(mut sh)
+    }
+}
+
+test "a match past the edge of a row is scrolled into view" {
+    let label = "ssh host 'a very long remote command' && make e\u{301}clair"
+    let on: Vec<bool> = Vec.filled(label.len(), false)
+    assert first_shown(label, on.view_of(), 20) == 0
+    on[1] = true
+    assert first_shown(label, on.view_of(), 20) == 0
+    on[1] = false
+    let at = label.find("make")?
+    for k in at..at + 4 { on[k] = true }
+    let from = first_shown(label, on.view_of(), 20)
+    assert from == at - 10 && label[from..].starts_with("mmand' && make")
+    assert first_shown(label, on.view_of(), 80) == 0
+    on[8] = true
+    assert first_shown(label, on.view_of(), 20) == 0
+}
+
+test "the panel belongs to one pane and keeps its choice in sight when the window shrinks" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        for i in 0..40 { ws.recall("run $i") }
+        ws.panes[0].history = HistorySource {}
+        assert ws.shortcut(key('t', CMD), link, mut sh, 1)
+        ws.panes[1].editing = true
+        ws.on_event(key('r', CMD), link, mut sh, 1)
+        for _ in 0..10 { ws.on_event(key(ui.engine.HOST_KEY_DOWN, 0), link, mut sh, 1) }
+        ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0, a: 480 * 16, b: 240 * 16, t_ns: 0 }, link, mut sh, 1)
+        assert ws.panel is .Some(p) && p.at == 10 && ws.panel_rect(p).rows == 2 && p.top == 9
+        type_in(mut ws, "a long query that does not fit into a window of this size at all, not even nearly so", link, mut sh)
+        assert ws.panel is .Some(p) && ws.shown_query(p, ws.panel_rect(p)).ends_with("nearly so")
+        assert ws.panel is .Some(p) && ws.shown_query(p, ws.panel_rect(p)).len().to_f32() * ws.metrics.cell_w * QUERY_PT / ws.font_size_pt < ws.panel_rect(p).w
+        ws.close_pane(link, ws.panes[1].id, mut sh, 1)
+        assert ws.panel is .None
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, CMD), link, mut sh, 1)
+        assert !sent(ws.panes[0].outbox).contains("[777")
+        ws.grabbed_pane = .Some(ws.panes[0].id)
+        ws.on_event(key('r', CMD), link, mut sh, 1)
+        assert ws.panel is .None
+        ws.destroy(mut sh)
+    }
+}
+
+test "every palette action works from the palette and shows its own shortcut" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        ws.guest_key = "key"
+        for choice in actions(Setup {}) {
+            if choice.act is .Key { code, mods } && choice.label != "Find in scrollback" && choice.label != "Paste" && !choice.label.starts_with("Quit") && !choice.label.starts_with("Close") && !choice.label.starts_with("Full") {
+                say(mut ws, "ls$RUN_C$END_OK$PROMPT_A", 1)
+                ws.select_tab(0, 1)
+                ws.focus_pane(ws.panes[0].id, 1)
+                assert ws.shortcut(key(code, mods), link, mut sh, 1) || ws.panes[0].edit_key(key(code, mods), "", 1)
+                ws.panel = .None
+            }
+        }
+        assert key_label('d', CMD | SHIFT) == "⇧⌘D" && key_label('f', CMD | CTRL) == "⌃⌘F" && key_label(']', CMD) == "⌘]"
+        let tabs = ws.tabs.len()
+        ws.on_event(key('p', CMD), link, mut sh, 1)
+        type_in(mut ws, "new t", link, mut sh)
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 1)
+        assert ws.tabs.len() == tabs + 1 && ws.panel is .None
+        ws.on_event(key('p', CMD), link, mut sh, 1)
+        type_in(mut ws, "tokyo", link, mut sh)
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 1)
+        assert ws.theme.key == "tokyo-night"
+        ws.on_event(key('p', CMD), link, mut sh, 1)
+        ws.on_event(key('r', CMD), link, mut sh, 1)
+        assert ws.panel is .Some(p) && p.kind == .History
+        ws.on_event(key('r', CMD), link, mut sh, 1)
+        assert ws.panel is .None
+        ws.on_event(key('p', CMD), link, mut sh, 1)
+        ws.on_event(key('t', CMD), link, mut sh, 1)
+        assert ws.panel is .None && ws.tabs.len() == tabs + 2
+        ws.on_event(key('p', CMD | SHIFT), link, mut sh, 1)
+        assert ws.panel is .Some(_)
+        ws.on_event(key('p', CMD | SHIFT), link, mut sh, 1)
+        assert ws.panel is .None
+        ws.destroy(mut sh)
+    }
+}
+
+test "the mouse picks what is drawn in the panel and never reaches the terminal under it" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        for i in 0..40 { ws.recall("run $i") }
+        ws.panes[0].history = HistorySource { file: "", live: false }
+        ws.on_event(key('r', CMD), link, mut sh, 1)
+        assert ws.panel is .Some(_)
+        let r = if ws.panel is .Some(p) { ws.panel_rect(p) } else { PanelRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0, rows: 0 } }
+        assert r.rows == 9
+        let row3 = r.y + PANEL_HEAD_H + 3.5 * PANEL_ROW_H
+        ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: (-PANEL_ROW_H * 16.0 * 5.0).to_i32(), t_ns: 0 }, link, mut sh, 1)
+        ws.on_event(pointer(ui.engine.EV_DOWN, r.x + r.w - 5.0, r.y + 5.0), link, mut sh, 1)
+        assert ws.panel is .Some(p) && p.top == 5
+        ws.on_event(pointer(ui.engine.EV_DOWN, r.x + 30.0, row3), link, mut sh, 1)
+        assert ws.panel is .None && accepted(mut ws, 1) == "irun 31"
+        for _ in 0..13 {
+            if ws.panel is .None { ws.on_event(key('r', CMD), link, mut sh, 1) }
+            ws.on_event(key(ui.engine.HOST_KEY_DOWN, 0), link, mut sh, 1)
+        }
+        assert ws.panel is .Some(p) && p.at == 13 && p.top == 5
+        ws.on_event(pointer(ui.engine.EV_DOWN, 5.0, ws.win_h - 5.0), link, mut sh, 1)
+        assert ws.panel is .None && ws.grabbed_pane is .None && ws.panes[0].outbox.is_empty()
+        ws.destroy(mut sh)
+    }
+}
+
+test "an app opened from Finder starts in the home folder with a UTF-8 locale" {
+    let bare: std.sys.EnvMap = std.sys.EnvMap.from([("HOME", "/Users/me"), ("LANG", "")])?
+    provide { std.sys.Env.Fixed(move bare) } {
+        assert home_for_finder() == "/Users/me" && locale_env() == [("LANG", "en_US.UTF-8")]
+    }
+    let empty: std.sys.EnvMap = std.sys.EnvMap.from([("HOME", "/Users/me"), ("PWD", "")])?
+    provide { std.sys.Env.Fixed(move empty) } { assert home_for_finder() == "/Users/me" }
+    let full: std.sys.EnvMap = std.sys.EnvMap.from([("HOME", "/Users/me"), ("PWD", "/"), ("LC_CTYPE", "ru_RU.UTF-8")])?
+    provide { std.sys.Env.Fixed(move full) } {
+        assert home_for_finder() == "" && locale_env().is_empty()
+    }
+}

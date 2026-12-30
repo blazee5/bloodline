@@ -1,0 +1,553 @@
+namespace term
+
+priv const HOME: str = "/home/me/.config/term/settings.toml"
+
+priv fn read(text: str) -> Settings {
+    let setup = parse_settings(HOME, text) catch { CliError { message } => return Settings { font: message.clone() } }
+    setup.settings
+}
+
+priv fn wrong(text: str) -> str {
+    let _ = parse_settings(HOME, text) catch { CliError { message } => return message.clone() }
+    ""
+}
+
+priv fn opened(text: str) -> str {
+    let out = ""
+    for line in text.lines() {
+        let bare = if line.starts_with("# ") { line["# ".len()..line.len()].clone() } else { line.clone() }
+        out.push(if bare.starts_with("[[") || bare.contains(" = ") { "$bare\n" } else { "$line\n" })
+    }
+    out
+}
+
+priv fn on_disk() -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(HOME) catch {
+        std.sys.IoError { kind, .. } => std.text.show(kind)
+        std.Malformed { .. } => "not text"
+    }
+}
+
+priv fn save(text: str) needs { std.sys.Fs } {
+    let done = try {
+        std.sys.Fs.make_dir_all("/home/me/.config/term")?
+        std.sys.write_text(HOME, text)?
+    }
+    assert done is .Ok(_)
+}
+
+priv fn come_back(mut ws: Workspace, link: view Mutex<Hub>, mut sh: ui.Window) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_BLUR, mods: 0, a: 0, b: 0, t_ns: 0 }, link, mut sh, 1)
+    ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_FOCUS, mods: 0, a: 0, b: 0, t_ns: 0 }, link, mut sh, 1)
+}
+
+priv fn starts(mut ws: Workspace, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs } {
+    let setup = read_setup(HOME)
+    let theme = find_theme(setup.themes.view_of(), setup.settings.theme) ?? setup.themes[0].clone()
+    let pt = setup.settings.font_size ?? DEFAULT_FONT_PT
+    ws.start_with(move setup, theme, pt)
+    ws.set_theme(theme, mut sh)
+    ws.set_font_size(pt, sh, 1)
+}
+
+priv fn drawn(ws: Workspace) -> bool { ws.panes[0].state.font_size_pt == ws.font_size_pt && ws.panes[0].state.theme == ws.theme.terminal }
+
+priv layer Meanwhile(text: str): std.sys.Fs needs { std.sys.Fs } {
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } {
+        let was = std.sys.Fs.read_text(path)?
+        std.sys.write_text(path, text)?
+        was
+    }
+    ..
+}
+
+test "the file made for the user says what it does and every line of it works" {
+    let text = settings_template()
+    assert read(text) == Settings {} && read("") == Settings {}
+    let all = read(opened(text))
+    assert all.theme == "blood-dark" && all.font == "SF Mono" && all.font_size == .Some(DEFAULT_FONT_PT) && all.restore_tabs && all.notify_after == Settings {}.notify_after
+    assert all.commands == [SavedCommand { name: "Disk usage", run: "du -sh *" }]
+    assert all.font == DEFAULT_FONT && all.themes.len() == 1 && all.themes[0].name == "Paper" && all.themes[0].accent == "#c2410c"
+    for theme in builtin_themes() { assert text.contains(theme.key) }
+    assert SavedCommand { name: "a\nb", run: "ls" }.label() == SavedCommand { name: "a ↵ b", run: "ls" }.label()
+}
+
+test "a mistake in the settings is named" {
+    let cases: Vec<(str, str)> = [
+        ("theme = ", "line 1"),
+        ("\n\nfont-size = 13\nfont-size = 14", "line 4"),
+        ("colour = 1", "colour"),
+        ("theme = 7", "theme: expected"),
+        ("theme = \"neon\"", "unknown theme 'neon' (try: blood-dark, catppuccin-mocha, tokyo-night, gruvbox-dark, light)"),
+        ("font-size = 8.9", "font-size: expected 9 to 32"),
+        ("font-size = 33", "font-size: expected 9 to 32"),
+        ("font-size = nan", "font-size"),
+        ("notify-after = -1", "notify-after: expected"),
+        ("restore-tabs = \"no\"", "restore-tabs: expected"),
+        ("[[commands]]\nname = \"x\"", "run"),
+        ("[[themes]]\nname = \"a\"\nbackground = \"#000\"", "foreground"),
+        ("[[themes]]\nname = \"a\"\nbackground = \"black-ish\"\nforeground = \"#fff\"", "theme 'a': background: 'black-ish' is not a color"),
+        ("[[themes]]\nname = \"a\"\nbackground = \"#000\"\nforeground = \"#fff\"\nansi = [\"#fff\"]", "theme 'a': ansi: expected 16 colors, found 1"),
+        ("[[themes]]\nname = \"Mocha\"\nbackground = \"#000\"\nforeground = \"#fff\"", "the name 'Mocha' is empty or taken"),
+        ("[[commands]]\nrun = 2026-12-30", "dates, nan and inf have to be in quotes"),
+        ("[[commands]]\nrun = \" \"", "commands: run is empty"),
+        ("[[commands]]\nrun = nan", "dates, nan and inf have to be in quotes"),
+        ("[[themes]]\nname = \" \"\nbackground = \"#000\"\nforeground = \"#fff\"", "empty or taken"),
+        ("[[themes]]\nname = \"a\"\nbackground = \"#000\"\nforeground = \"#fff\"\n[[themes]]\nname = \"A\"\nbackground = \"#000\"\nforeground = \"#fff\"", "the name 'A' is empty or taken"),
+    ]
+    let unclear: Vec<str> = []
+    for case in cases {
+        if !wrong(case.0).contains(case.1) { unclear.push("${case.0} gave ${wrong(case.0)}") }
+    }
+    assert unclear == []
+}
+
+test "an own theme uses the given colors and derives the rest from them" {
+    let ansi: Vec<str> = []
+    for i in 0..16 { ansi.push("\"#0000${i / 10}${i % 10}\"") }
+    let text = """
+    theme = "my paper"
+    [[themes]]
+    name = "My Paper"
+    background = "#fbf7ef"
+    foreground = "#3b3a36"
+    cursor = "#ffeb3b"
+    selection = "#445566"
+    accent = "#c2410c"
+    ansi = [${std.text.join(ansi, ",")}]
+    [[themes]]
+    name = " Night "
+    background = "#101010"
+    foreground = "#f0f0f0"
+    """
+    let setup = parse_settings(HOME, text)?
+    assert setup.themes.len() == THEMES.len() + 2
+    let paper = find_theme(setup.themes.view_of(), setup.settings.theme) ?? setup.themes[0].clone()
+    let t = paper.terminal
+    assert paper.label == "My Paper" && t.bg == vt.Rgb { r: 0xfb, g: 0xf7, b: 0xef } && t.fg == vt.Rgb { r: 0x3b, g: 0x3a, b: 0x36 }
+    assert t.cursor == vt.Rgb { r: 0xff, g: 0xeb, b: 0x3b } && t.cursor_text == t.fg && t.selection_bg == vt.Rgb { r: 0x44, g: 0x55, b: 0x66 }
+    assert t.ansi[15] == vt.Rgb { r: 0, g: 0, b: 0x15 } && t.link_color == t.ansi[4] && paper.chrome.accent == vt.Rgb { r: 0xc2, g: 0x41, b: 0x0c }
+    assert paper.chrome.is_light && paper.window_theme() is .Light && paper.chrome.tab_text == t.fg
+    let gray = parse_settings(HOME, "[[themes]]\nname = 'Gray'\nbackground = '#777777'\nforeground = '#000000'")?.themes[THEMES.len()].chrome
+    assert ui.terminal.srgb_contrast_ratio(gray.accent, gray.tab_active_bg) > 3.0
+    let night = find_theme(setup.themes.view_of(), "night") ?? setup.themes[0].clone()
+    assert !night.chrome.is_light && night.terminal.cursor == night.terminal.fg && night.terminal.cursor_text == night.terminal.bg && night.chrome.accent == night.terminal.ansi[4]
+    assert night.terminal.ansi == ThemePreset.BloodDark.terminal_theme().ansi
+}
+
+test "quiet labels of an own theme stay readable" {
+    let colors: Vec<vt.Rgb> = [vt.Rgb { r: 0, g: 0, b: 0 }, vt.Rgb { r: 255, g: 255, b: 255 }, vt.Rgb { r: 251, g: 247, b: 239 }, vt.Rgb { r: 40, g: 44, b: 52 }, vt.Rgb { r: 0, g: 43, b: 54 }, vt.Rgb { r: 59, g: 58, b: 54 }, vt.Rgb { r: 131, g: 148, b: 150 }]
+    let seen: u64 = 0
+    for bg in colors {
+        for fg in colors {
+            let c = chrome_from(bg, fg, fg, ThemePreset.BloodDark.chrome())
+            let best = ui.terminal.srgb_contrast_ratio(fg, c.pill_hover_bg)
+            let quiet = ui.terminal.srgb_contrast_ratio(c.tab_muted, c.pill_hover_bg)
+            assert quiet >= 4.5 || c.tab_muted == fg
+            assert ui.terminal.srgb_contrast_ratio(readable(vt.Rgb { r: 106, g: 173, b: 247 }, fg, c.tab_active_bg), c.tab_active_bg) >= std.f32.min(4.5, ui.terminal.srgb_contrast_ratio(fg, c.tab_active_bg))
+            if best > 7.0 {
+                assert c.tab_muted != fg && ui.terminal.srgb_contrast_ratio(c.tab_muted, c.bar_bg) >= 4.5
+                seen += 1
+            }
+        }
+    }
+    assert seen > 10
+}
+
+test "a file that cannot be used leaves the defaults and says why" {
+    provide { std.sys.MemFs } {
+        assert read_setup("").trouble.is_empty() && read_setup(HOME).trouble.is_empty() && read_setup(HOME).file == HOME
+        save("font-size = 99")
+        let bad = read_setup(HOME)
+        assert bad.trouble == "settings.toml: font-size: expected 9 to 32" && bad.settings == Settings {} && bad.text == "font-size = 99"
+        std.sys.Fs.write(HOME, [255u8, 254])?
+        assert read_setup(HOME).trouble == "settings.toml is not text"
+        std.sys.Fs.remove(HOME)?
+        std.sys.Fs.make_dir_all(HOME)?
+        assert read_setup(HOME).trouble.starts_with("settings.toml: ")
+    }
+}
+
+test "changes in the file apply when the window comes back, and only what changed" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        provide { std.sys.MemFs } {
+            save("theme = \"tokyo-night\"\nfont-size = 15\n")
+            starts(mut ws, mut sh)
+            assert ws.theme.key == "tokyo-night" && ws.font_size_pt == 15.0 && drawn(ws)
+            ws.on_event(key('=', CMD), link, mut sh, 1)
+            let zoomed = ws.font_size_pt
+            ws.set_theme(ws.setup.themes[3].clone(), mut sh)
+            come_back(mut ws, link, mut sh)
+            assert zoomed > 15.0 && ws.font_size_pt == zoomed && ws.theme.key == "gruvbox-dark"
+            save("theme = \"tokyo-night\"\nfont-size = 15\nnotify-after = 3\n")
+            come_back(mut ws, link, mut sh)
+            assert ws.setup.settings.notify_after == 3 && ws.font_size_pt == zoomed && ws.theme.key == "gruvbox-dark" && ws.panes[0].notice.is_empty()
+            save("theme = \"light\"\nfont-size = 20\n")
+            come_back(mut ws, link, mut sh)
+            assert ws.theme.key == "light" && ws.font_size_pt == 20.0 && ws.setup.settings.notify_after == Settings {}.notify_after && drawn(ws)
+            ws.on_event(key('=', CMD), link, mut sh, 1)
+            ws.on_event(key('0', CMD), link, mut sh, 1)
+            assert ws.font_size_pt == 20.0
+            save("theme = \"light\"\nfont-size = 200\n")
+            come_back(mut ws, link, mut sh)
+            assert ws.theme.key == "light" && ws.font_size_pt == 20.0 && ws.panes[0].notice == "settings.toml: font-size: expected 9 to 32"
+            ws.panes[0].notice = ""
+            come_back(mut ws, link, mut sh)
+            assert ws.panes[0].notice.is_empty()
+            save("font = \"$DEFAULT_FONT\"\n")
+            ws.panes[0].notice = ""
+            come_back(mut ws, link, mut sh)
+            assert ws.setup.settings.font == DEFAULT_FONT && ws.panes[0].notice.is_empty()
+            save("font = \"No Such Font\"\n")
+            come_back(mut ws, link, mut sh)
+            assert ws.font_size_pt == DEFAULT_FONT_PT && ws.panes[0].notice == "The font 'No Such Font' is not installed" && ws.theme.key == "blood-dark"
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "an own theme edited in the file is drawn at once and a removed one gives way to the first" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        provide { std.sys.MemFs } {
+            let own = "theme = \"Mine\"\n[[themes]]\nname = \"Mine\"\nforeground = \"#ffffff\"\nbackground = "
+            save("$own\"#000000\"\n")
+            starts(mut ws, mut sh)
+            ws.on_event(key('p', CMD), link, mut sh, 1)
+            save("$own\"#200000\"\n")
+            come_back(mut ws, link, mut sh)
+            assert ws.panel is .None && ws.theme.terminal.bg == vt.Rgb { r: 0x20, g: 0, b: 0 } && drawn(ws)
+            save("theme = \"Mine\"\n")
+            come_back(mut ws, link, mut sh)
+            assert ws.theme.key == "Mine" && ws.panes[0].notice.starts_with("settings.toml: unknown theme 'Mine'")
+            save("theme = \"light\"\n[[themes]]\nname = \"Mine\"\nforeground = \"#ffffff\"\nbackground = \"#000000\"\n")
+            come_back(mut ws, link, mut sh)
+            save("theme = \"light\"\n")
+            ws.on_event(key('t', CMD | SHIFT), link, mut sh, 1)
+            assert ws.theme.key == "light" && ws.panes[0].notice == "The theme 'Mine' is not in settings.toml any more" && ws.setup.themes.len() == THEMES.len() && on_disk() == "theme = \"light\"\n"
+            save("")
+            come_back(mut ws, link, mut sh)
+            assert ws.theme.key == "blood-dark"
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "a theme picked in the window is written to the file and nothing else in it changes" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        provide { std.sys.MemFs } {
+            starts(mut ws, mut sh)
+            ws.setup.file = HOME
+            ws.on_event(key('t', CMD | SHIFT), link, mut sh, 1)
+            assert ws.theme.key == "catppuccin-mocha" && read(on_disk()) == Settings { theme: "catppuccin-mocha" } && on_disk().contains("# Settings of term")
+            save("# mine\nfont-size = 14 # big\n\n[[commands]]\nrun = \"ls\" # list\n")
+            come_back(mut ws, link, mut sh)
+            ws.on_event(key('p', CMD), link, mut sh, 1)
+            type_in(mut ws, "gruv", link, mut sh)
+            ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 1)
+            assert ws.theme.key == "gruvbox-dark" && ws.font_size_pt == 14.0
+            assert read(on_disk()) == Settings { theme: "gruvbox-dark", font_size: .Some(14.0), commands: [SavedCommand { run: "ls" }] }
+            assert on_disk().starts_with("# mine\nfont-size = 14 # big\n") && on_disk().ends_with("[[commands]]\nrun = \"ls\" # list\n")
+            save("theme = 5\n")
+            ws.on_event(key('t', CMD | SHIFT), link, mut sh, 1)
+            assert ws.theme.key == "light" && on_disk() == "theme = 5\n" && ws.panes[0].notice.starts_with("Not saved. settings.toml: theme: expected")
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "without a home folder themes still change and saving says why it cannot" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        ws.on_event(key('t', CMD | SHIFT), link, mut sh, 1)
+        assert ws.theme.key == "catppuccin-mocha" && ws.panes[0].notice == "There is no home folder to keep settings in"
+        ws.panes[0].notice = ""
+        ws.on_event(key(',', CMD), link, mut sh, 1)
+        assert !ws.edit_settings && ws.panes[0].notice == "There is no home folder to keep settings in"
+        ws.destroy(mut sh)
+    }
+}
+
+test "a command is saved once, with its own text, and waits in the palette" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        provide { std.sys.MemFs } {
+            ws.setup.file = HOME
+            ws.on_event(key('s', CMD), link, mut sh, 1)
+            assert on_disk() == std.text.show(std.sys.IoKind.NotFound)
+            let text = "echo \"a\\b\" 'c' $$HOME"
+            say(mut ws, "$text$RUN_C$END_OK$PROMPT_A", 1)
+            ws.on_event(key('s', CMD), link, mut sh, 1)
+            assert ws.panes[0].notice == "Saved, Cmd+P lists it" && read(on_disk()).commands == [SavedCommand { run: text.clone() }]
+            ws.on_event(key('s', CMD | ui.engine.MOD_REPEAT), link, mut sh, 1)
+            assert ws.panes[0].notice == "Saved, Cmd+P lists it"
+            let once = on_disk()
+            ws.on_event(key('s', CMD), link, mut sh, 1)
+            assert ws.panes[0].notice == "Already saved, Cmd+P lists it" && on_disk() == once
+            save("${once}name = \"Say\"\n")
+            come_back(mut ws, link, mut sh)
+            say(mut ws, "make$RUN_C$END_OK$PROMPT_A", 1)
+            ws.on_event(key('s', CMD), link, mut sh, 1)
+            assert read(on_disk()).commands == [SavedCommand { name: "Say", run: text.clone() }, SavedCommand { run: "make" }]
+            ws.panes[0].outbox.clear()
+            ws.on_event(key('p', CMD), link, mut sh, 1)
+            assert ws.panel is .Some(p) && p.items[0].label == "Say: $text" && p.items[1].label == "make" && p.at == 0
+            ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 1)
+            assert ws.panel is .None && accepted(mut ws, 1) == "i$text"
+            ws.on_event(key('p', CMD), link, mut sh, 1)
+            type_in(mut ws, "say", link, mut sh)
+            ws.on_event(key(ui.engine.HOST_KEY_ENTER, CMD), link, mut sh, 1)
+            assert ws.panel is .None && accepted(mut ws, 1) == "r$text"
+            ws.on_event(key('p', CMD), link, mut sh, 1)
+            ws.on_event(key('c', CMD), link, mut sh, 1)
+            assert copied(ws) == text
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "the settings file is made on demand and a broken one is opened as it is" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        provide { std.sys.MemFs } {
+            ws.setup.file = HOME
+            ws.on_event(key(',', CMD), link, mut sh, 1)
+            assert ws.edit_settings && on_disk() == settings_template()
+            ws.edit_settings = false
+            for text in ["theme = \n", ""] {
+                save(text)
+                ws.edit_settings = false
+                ws.on_event(key(',', CMD), link, mut sh, 1)
+                assert ws.edit_settings && on_disk() == text
+            }
+            let gone = try { std.sys.Fs.remove(HOME)? }
+            ws.on_event(key(',', CMD), link, mut sh, 1)
+            assert gone is .Ok(_) && on_disk() == settings_template()
+            save("theme = \n")
+            starts(mut ws, mut sh)
+            ws.edit_settings = false
+            ws.on_event(key(',', CMD), link, mut sh, 1)
+            assert ws.edit_settings && on_disk() == "theme = \n"
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "saving keeps a linked file linked and its rights as they were" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let home = std.r#test.TempDir.with_prefix("term-settings")?
+        defer std.r#test.TempDir.close_quiet(move home)
+        let real = home.join("dotfiles.toml")?
+        let file = home.join("settings.toml")?
+        let deep = home.join("a/b/settings.toml")?
+        std.sys.write_text(real, "# mine\n")?
+        let link_up = std.sys.command("/bin/ln")
+        link_up.args = ["-s", real.clone(), file.clone()]
+        let _ = std.sys.Process.run(link_up)?
+        let lock_up = std.sys.command("/bin/chmod")
+        lock_up.args = ["640", real.clone()]
+        let _ = std.sys.Process.run(lock_up)?
+        let ws = typing_ws(link, mut sh, "")?
+        ws.setup.file = file.clone()
+        ws.on_event(key('t', CMD | SHIFT), link, mut sh, 1)
+        let linked = std.sys.Fs.read_link(file) catch { std.sys.IoError { kind, .. } => std.text.show(kind) }
+        let text = std.sys.Fs.read_text(real) catch {
+            std.sys.IoError { kind, .. } => std.text.show(kind)
+            std.Malformed { .. } => "not text"
+        }
+        let stat = try { std.sys.Fs.stat(real)? }
+        assert stat is .Ok(s) && s.mode % 0o1000 == 0o640
+        assert linked == real && text.contains("# mine\n") && read(text).theme == "catppuccin-mocha"
+        ws.setup.file = deep.clone()
+        ws.on_event(key('t', CMD | SHIFT), link, mut sh, 1)
+        assert read_setup(ws.setup.file).settings.theme == "tokyo-night"
+        ws.destroy(mut sh)
+    }
+}
+
+test "the settings say how long a command runs before it is announced" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.desktop.Host.Memory } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        ws.focused = false
+        ws.setup.settings.notify_after = 3
+        long_run(mut ws, "ls", END_OK, 1, 2_999_999_999)
+        long_run(mut ws, "make", END_OK, 10_000_000_000, 3_000_000_000)
+        assert ui.desktop.MemoryDesktopCtrl.notifications().len() == 1
+        ws.setup.settings.notify_after = 0
+        long_run(mut ws, "make", END_OK, 20_000_000_000, 90_000_000_000)
+        ws.setup.settings.notify_after = std.u64.MAX
+        long_run(mut ws, "make", END_OK, 200_000_000_000, 90_000_000_000)
+        assert ui.desktop.MemoryDesktopCtrl.notifications().len() == 1
+        ws.destroy(mut sh)
+    }
+}
+
+test "a long notice stays long enough to read it" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        let shown_for: Vec<u64> = []
+        for text in ["Saved", "x".repeat(100)] {
+            ws.panes[0].tell(text)
+            ws.panes[0].tick_notice(1)
+            shown_for.push(ws.panes[0].notice_until - 1)
+        }
+        assert shown_for == [2_500_000_000, 7_000_000_000]
+        ws.destroy(mut sh)
+    }
+}
+
+test "what an editor saves at the same moment is never overwritten" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        say(mut ws, "ls$RUN_C$END_OK$PROMPT_A", 1)
+        provide { std.sys.MemFs } {
+            ws.setup.file = HOME
+            let keys: Vec<(i32, u32)> = [('t', CMD | SHIFT), ('s', CMD)]
+            for case in keys {
+                save("font-size = 12\n")
+                provide { Meanwhile("font-size = 22\n") } { ws.on_event(key(case.0, case.1), link, mut sh, 1) }
+                assert on_disk() == "font-size = 22\n" && ws.panes[0].notice == "Not saved. settings.toml has just been changed, try again"
+            }
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "a command is added to the file as it is now, in its own style" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        say(mut ws, "make$RUN_C$END_OK$PROMPT_A", 1)
+        provide { std.sys.MemFs } {
+            ws.setup.file = HOME
+            let cases: Vec<(str, str)> = [
+                ("commands = []\nfont-size = 12\n", "font-size = 12\n\n[[commands]]\nrun = \"make\"\n"),
+                ("# mine  \r\n\r\n", "# mine  \r\n\r\n[[commands]]\r\nrun = \"make\"\r\n"),
+                ("# no end", "# no end\n\n[[commands]]\nrun = \"make\"\n"),
+                ("[[commands]]\nrun = \"make\"\n", "[[commands]]\nrun = \"make\"\n"),
+                ("commands = [{run = \"ls\"}]\n", "commands = [{run = \"ls\"}]\n"),
+            ]
+            for case in cases {
+                save(case.0)
+                ws.on_event(key('s', CMD), link, mut sh, 1)
+                assert on_disk() == case.1
+            }
+            assert ws.panes[0].notice == "Not saved. The commands in settings.toml have to be written as [[commands]]"
+            save("")
+            ws.on_event(key('s', CMD), link, mut sh, 1)
+            assert read(on_disk()).commands == [SavedCommand { run: "make" }] && on_disk().starts_with(settings_template().trim_end())
+            save("[[commands]]\nrun = \"make\"\n")
+            ws.on_event(key('s', CMD), link, mut sh, 1)
+            assert ws.panes[0].notice == "Already saved, Cmd+P lists it" && ws.setup.text == on_disk()
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "options given at the start stay in charge until the user picks something else" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        provide { std.sys.MemFs } {
+            let mine = "[[themes]]\nname = \"Mine\"\nbackground = \"#000\"\nforeground = \"#fff\"\n"
+            save("theme = \"light\"\nfont-size = 12\n$mine")
+            starts(mut ws, mut sh)
+            ws.given = Given { theme: true, font: true, size: true }
+            ws.set_theme(ws.setup.themes[THEMES.len()].clone(), mut sh)
+            save("theme = \"tokyo\"\nfont-size = 16\nfont = \"No Such Font\"\n$mine")
+            come_back(mut ws, link, mut sh)
+            assert ws.theme.key == "Mine" && ws.font_size_pt == 12.0 && ws.base_pt == 12.0 && ws.panes[0].notice.is_empty()
+            save("theme = \"tokyo\"\n")
+            come_back(mut ws, link, mut sh)
+            assert ws.theme.key == "tokyo-night"
+            ws.on_event(key('t', CMD | SHIFT), link, mut sh, 1)
+            assert ws.theme.key == "gruvbox-dark" && read(on_disk()).theme == "gruvbox-dark"
+        }
+        ws.destroy(mut sh)
+        let cfg = parse_args(["--theme", "light", "--font-size", "19"])?
+        let other = new_workspace(cfg, ("/bin/sh", []), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
+        assert other.given.theme && other.given.size && !other.given.font
+        other.destroy(mut sh)
+    }
+}
+
+test "a changed comment leaves the palette open, and tabs are not kept once that is off" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        provide { std.sys.MemFs } {
+            save("# one\n")
+            starts(mut ws, mut sh)
+            ws.on_event(key('p', CMD), link, mut sh, 1)
+            save("# two\n")
+            come_back(mut ws, link, mut sh)
+            assert ws.panel is .Some(_) && ws.setup.text == "# two\n"
+            ws.session = "/home/me/session.json"
+            save("restore-tabs = false\n")
+            come_back(mut ws, link, mut sh)
+            ws.dirty = true
+            ws.keep(1)
+            ws.save_session()
+            assert ws.keep_at == 0 && !(std.sys.Fs.exists(ws.session) catch { std.sys.IoError { .. } => true })
+            save("")
+            come_back(mut ws, link, mut sh)
+            ws.save_session()
+            assert std.sys.Fs.exists(ws.session) catch { std.sys.IoError { .. } => false }
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "a long saved command is shown whole before it can be run" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        provide { std.sys.MemFs } {
+            save("[[commands]]\nrun = \"echo ${"x".repeat(100)}\\necho last\"\n")
+            starts(mut ws, mut sh)
+            ws.on_event(key('p', CMD), link, mut sh, 1)
+            assert ws.panel is .Some(p) && ws.preview(p, ws.panel_rect(p)).contains("echo last")
+        }
+        ws.destroy(mut sh)
+    }
+}

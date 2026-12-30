@@ -1,0 +1,200 @@
+namespace term
+
+pub const VERSION: str = "0.10.0"
+pub const DEFAULT_FONT: str = "SF Mono"
+pub const DEFAULT_FONT_PT: f32 = 13.0
+pub const MIN_FONT_PT: f32 = 9.0
+pub const MAX_FONT_PT: f32 = 32.0
+
+@derive(Eq, Show)
+pub struct CliError {
+    pub message: str
+}
+
+@derive(Eq, Show)
+pub struct LaunchConfig {
+    pub program: Option<str> = .None
+    pub args: Vec<str> = []
+    pub cwd: str = ""
+    pub theme: str = ""
+    pub font_pt: Option<f32> = .None
+    pub font_family: str = ""
+    pub title: str = "term"
+    pub demo: bool = false
+    pub hold: bool = false
+    pub blocks: bool = true
+    pub fresh: bool = false
+    pub screenshot: Option<str> = .None
+    pub width_pt: Option<f32> = .None
+    pub height_pt: Option<f32> = .None
+    pub help: bool = false
+    pub version: bool = false
+}
+
+pub fn parse_args(argv: [str]) -> LaunchConfig fails { CliError } {
+    let cfg = LaunchConfig {}
+    let i: u64 = 0
+    while i < argv.len() {
+        let arg = argv[i]
+        i += 1
+        if arg == "--" || !arg.starts_with("-") {
+            if arg == "--" { i += 1 }
+            if i <= argv.len() { cfg.program = .Some(argv[i - 1].clone()) }
+            while i < argv.len() {
+                cfg.args.push(argv[i].clone())
+                i += 1
+            }
+            break
+        }
+        if arg == "-h" || arg == "--help" {
+            cfg.help = true
+        } else if arg == "-V" || arg == "--version" {
+            cfg.version = true
+        } else if arg == "--demo" {
+            cfg.demo = true
+        } else if arg == "--hold" {
+            cfg.hold = true
+        } else if arg == "--no-blocks" {
+            cfg.blocks = false
+        } else if arg == "--fresh" {
+            cfg.fresh = true
+        } else {
+            set_option(mut cfg, arg, if i < argv.len() { .Some(argv[i].clone()) } else { .None })?
+            i += 1
+        }
+    }
+    cfg
+}
+
+priv fn set_option(mut cfg: LaunchConfig, flag: str, given: Option<str>) fails { CliError } {
+    let known: Vec<str> = ["-d", "--cwd", "-t", "--theme", "--font", "--font-size", "--title", "--width", "--height", "--headless-screenshot"]
+    if !known.contains(flag) { fail CliError { message: "unknown option '$flag' (run with --help)" } }
+    let .Some(value) = given else { fail CliError { message: "missing value for $flag" } }
+    if value.is_empty() { fail CliError { message: "empty value for $flag" } }
+    if flag == "-d" || flag == "--cwd" {
+        cfg.cwd = value.clone()
+    } else if flag == "-t" || flag == "--theme" {
+        cfg.theme = value.clone()
+    } else if flag == "--font" {
+        cfg.font_family = value.clone()
+    } else if flag == "--font-size" {
+        cfg.font_pt = .Some(parse_points(flag, value, MIN_FONT_PT, MAX_FONT_PT)?)
+    } else if flag == "--title" {
+        cfg.title = value.clone()
+    } else if flag == "--width" {
+        cfg.width_pt = .Some(parse_points(flag, value, MIN_WIN_W, 8192.0)?)
+    } else if flag == "--height" {
+        cfg.height_pt = .Some(parse_points(flag, value, MIN_WIN_H, 8192.0)?)
+    } else {
+        cfg.screenshot = .Some(value.clone())
+    }
+}
+
+priv fn parse_points(flag: str, value: str, lo: f32, hi: f32) -> f32 fails { CliError } {
+    let pt: f32 = (std.num.parse_f64(value) catch { std.Malformed { .. } => -1.0 }).to_f32()
+    if !(pt >= lo && pt <= hi) {
+        fail CliError { message: "$flag must be a number between ${lo.to_u64()} and ${hi.to_u64()}, got '$value'" }
+    }
+    pt
+}
+
+pub fn resolve_shell() -> (str, Vec<str>) needs { std.sys.Env } {
+    let shell = std.sys.Env.var("SHELL") ?? ""
+    if shell.is_empty() { shell = "/bin/zsh" }
+    (shell, ["-l"])
+}
+
+pub fn home_for_finder() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("PWD") is .Some(_) { "" } else { std.sys.Env.var("HOME") ?? "" }
+}
+
+pub fn locale_env() -> Vec<(str, str)> needs { std.sys.Env } {
+    for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
+        if std.sys.Env.var_non_empty(name) is .Some(_) { return [] }
+    }
+    [("LANG", "en_US.UTF-8")]
+}
+
+pub fn usage_text() -> str {
+    """
+    term $VERSION, a fast native terminal written in Blood
+
+    USAGE:
+      term [OPTIONS] [[--] COMMAND [ARGS...]]
+
+    OPTIONS:
+      -d, --cwd <DIR>                  Initial working directory
+      -t, --theme <NAME>               blood-dark | catppuccin-mocha | tokyo-night | gruvbox-dark | light
+                                       or one of your own from the settings file
+          --font <FAMILY>              Monospace font family (default: SF Mono)
+          --font-size <PT>             Font size in points, 9..32 (default: 13)
+          --title <TEXT>               Window title until the shell sets one
+          --width <PT>                 Initial window width in points
+          --height <PT>                Initial window height in points
+          --demo                       Open a static color and box-drawing sample
+          --hold                       Keep a pane open after its process exits (Enter restarts it)
+          --fresh                      Start with one new tab, not with the tabs from last time
+          --no-blocks                  Start the shell without hooks (no blocks, no command line editing)
+          --headless-screenshot <PNG>  Render offscreen, write a PNG, and exit
+      -V, --version                    Show version
+      -h, --help                       Show this help
+
+    SHORTCUTS:
+      Cmd+T                  New tab
+      Cmd+W                  Close split or tab
+      Cmd+Shift+W            Close window
+      Cmd+D / Cmd+Shift+D    Split right / down
+      Cmd+[ / Cmd+]          Previous / next split
+      Cmd+Opt+Arrows         Focus split in that direction
+      Cmd+Shift+Enter        Zoom the active split
+      Cmd+1..8 / Cmd+9       Go to tab 1..8 / last tab
+      Cmd+Shift+[ / ]        Previous / next tab
+      Cmd+P, Cmd+Shift+P     Command palette, saved commands come first
+      Cmd+R                  Search command history
+      Cmd+F                  Find in scrollback
+      Cmd+C / Cmd+V          Copy the selection or the selected block / paste
+      Cmd+K                  Clear scrollback
+      Cmd+= / Cmd+- / Cmd+0  Font size up / down / reset
+      Cmd+Shift+T            Next color theme
+      Cmd+,                  Open the settings file
+      Cmd+Up / Cmd+Down      Select previous / next command block
+      Cmd+Shift+Up / Down    Select previous / next failed command
+      Cmd+B / Cmd+Shift+B    Bookmark the selected or last command / go to the previous bookmark
+      Cmd+Shift+F            Filter the output of the selected or last command, Enter goes to
+                             the line, Cmd+C copies all lines found
+      Cmd+Shift+E            Turn on blocks in a shell opened inside: ssh, docker, su, bash, fish
+      Cmd+S                  Save the selected or last command for the palette
+      Cmd+Shift+R            Run the selected or last command again
+      Cmd+Shift+C            Copy the command of the selected or last block
+      Cmd+Opt+Shift+C        Copy the output of the selected or last block
+      Click                  Put the cursor there in the zsh command line
+      Shift+Arrows, Shift+Click
+                             Select in the command line, typing replaces it,
+                             with Opt or Cmd by words or to the end
+      Shift+Enter            Add a line to the command
+      Opt+Left / Opt+Right   Move by one word
+      Cmd+Left / Cmd+Right   Go to the start / end of the line, also Home / End
+      Opt/Cmd+Backspace      Erase to the start of the word or line
+      Opt/Cmd+Delete         Erase to the end of the word or line
+      Cmd+A / Cmd+X          Select the whole command line / cut
+      Cmd+Z / Cmd+Shift+Z    Undo / redo in the command line
+      Cmd+Ctrl+F             Full screen
+      Cmd+Q                  Quit
+
+    NOTES:
+      Settings are in ~/.config/term/settings.toml: theme, font, font size, saved commands,
+      your own themes. A saved change applies when you come back to the window. Options
+      given to term go before the file.
+      Blocks work in zsh, bash and fish. In a shell opened inside another one, on another
+      machine too, press Cmd+Shift+E at its prompt: term types one line there and sends
+      the hooks. No files are made on that side, only its zsh may keep the line in its
+      history. If blocks are on there already, a second press sends the hooks again.
+      The mouse and Mac keys in the command line work in zsh only.
+      A notification comes when a command of 10 seconds or more (notify-after) ends while the
+      window is not in front. That needs Term.app, the plain binary marks its Dock icon.
+      The command stays at the top while its output is scrolled, click it to go there.
+      Tabs, splits, their folders and the window size come back at the next start. Closing
+      the last tab clears them. A second window, --cwd and COMMAND leave them alone,
+      restore-tabs = false turns this off.
+    """
+}

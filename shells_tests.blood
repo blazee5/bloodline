@@ -1,0 +1,454 @@
+namespace term
+
+priv const GUEST: str = "guest-1"
+priv const PLAIN: str = "\x1b]3008;start=$GUEST;edit=2\x07"
+
+priv fn boots(versions: str) -> str { "\x1b]3008;start=$GUEST;boot=$versions\x07" }
+
+priv fn guest_ws(link: view Mutex<Hub>, mut sh: ui.Window) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let ws = typing_ws(link, mut sh, "/home/me/.zsh_history")?
+    ws.guest_key = "key"
+    learned(mut ws, "ssh box$ENTERED${RUN_C}box$$ ", 1)
+    ws.panes[0].guests = [GUEST]
+    ws.prepare(mut sh)
+    ws.panes[0].outbox.clear()
+    ws
+}
+
+priv fn hooks_sent(ws: Workspace) -> str {
+    let lines = sent(ws.panes[0].outbox).split("\n")
+    let coded = ""
+    let n = lines.len()
+    if n < 3 || lines[n - 1] != "" { return "not ended" }
+    for line in lines[0..n - 2] {
+        if line.len() > 1000 || !line.starts_with(" : ") { return "bad line" }
+        coded.push(line[3..])
+    }
+    if lines[n - 2] != " : .${coded.len()}" { return "wrong length" }
+    let raw = std.enc.base64_decode_vec(coded, .Standard) catch { std.Malformed { .. } => return "not coded" }
+    std.text.from_utf8(raw) catch { std.Malformed { .. } => "not text" }
+}
+
+priv const NEAR: str = "\x1b]3008;start=$SIGNAL;edit=2\x07"
+
+priv fn asks(mut ws: Workspace) -> bool {
+    let id = if ws.panes[0].waking is .Some(wake) { wake.id.clone() } else { "" }
+    let right = id.len() == 32 && sent(ws.panes[0].outbox) == "\x05\x15${wake_line(id)}\r"
+    ws.panes[0].outbox.clear()
+    if std.mem.replace(mut ws.panes[0].waking, .None) is .Some(wake) { ws.panes[0].waking = .Some(Wake { id: GUEST, ..wake }) }
+    right
+}
+
+test "only shells started for typing get the hooks" {
+    assert known_shell("/bin/zsh", ["-l"]) is .Some(.Zsh) && known_shell("zsh", []) is .Some(.Zsh)
+    assert known_shell("/opt/homebrew/bin/bash", ["-l", "-i"]) is .Some(.Bash) && known_shell("fish", ["--login"]) is .Some(.Fish)
+    assert known_shell("/bin/zsh", ["-f"]) is .None && known_shell("/bin/bash", ["-c", "ls"]) is .None && known_shell("/bin/sh", []) is .None && known_shell("", []) is .None
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs } {
+            let home = std.sys.Env.var("HOME") ?? ""
+            let (args, env) = shell_setup("/bin/bash", ["-l"], SIGNAL)
+            let file = "$home/Library/Caches/term/bash/startup.bash"
+            assert args == ["--rcfile", file.clone(), "-i"] && env == [("TERM_SIGNAL_ID", SIGNAL), ("TERM_LOGIN", "1")]
+            let startup = std.sys.Fs.read_text(file)?
+            assert startup.contains("133;A") && startup.starts_with(BASH_HEAD)
+            let (_, plain) = shell_setup("/bin/bash", ["-i"], SIGNAL)
+            assert plain == [("TERM_SIGNAL_ID", SIGNAL)]
+            let (fish, none) = shell_setup("fish", ["-l"], SIGNAL)
+            assert fish.len() == 3 && fish[1] == "-C" && fish[2].contains("set -g __term_id $SIGNAL\n") && none.is_empty()
+            let (same, also_none) = shell_setup("/bin/sh", ["-l"], SIGNAL)
+            assert same == ["-l"] && also_none.is_empty()
+            let (off, no_env) = shell_setup("/bin/bash", ["-l"], "")
+            assert off == ["-l"] && no_env.is_empty()
+        }
+    }
+}
+
+test "a shell on the other side gets the hooks for its kind, once, and only when asked" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = guest_ws(link, mut sh)?
+        learned(mut ws, boots("bash"), 1)
+        assert sent(ws.panes[0].outbox).is_empty()
+        for case in [("bash%0A", "PROMPT_COMMAND"), ("-zsh", "add-zsh-hook"), ("/opt/bin/fish", "fish_prompt")] {
+            assert ws.shortcut(key('e', CMD | SHIFT), link, mut sh, 1)
+            assert asks(mut ws)
+            assert ws.shortcut(key('e', CMD | SHIFT), link, mut sh, WAKE_NS) && ws.panes[0].outbox.is_empty()
+            learned(mut ws, "\x1b]3008;start=someone;boot=${case.0}\x07", 1)
+            assert ws.panes[0].outbox.is_empty()
+            learned(mut ws, boots(case.0), 1)
+            assert hooks_sent(ws).contains(case.1) && hooks_sent(ws).contains(GUEST)
+            ws.panes[0].outbox.clear()
+            learned(mut ws, boots(case.0), 1)
+            assert ws.panes[0].outbox.is_empty() && ws.panes[0].notice == "Command blocks are on in this shell"
+        }
+        assert ws.shortcut(key('e', CMD | SHIFT), link, mut sh, 1) && asks(mut ws)
+        learned(mut ws, boots("ash"), 1)
+        assert sent(ws.panes[0].outbox) == " : .0\n" && ws.panes[0].notice == "Command blocks need bash, zsh or fish"
+        ws.panes[0].outbox.clear()
+        assert ws.shortcut(key('e', CMD | SHIFT | ui.engine.MOD_REPEAT), link, mut sh, 1) && ws.shortcut(key('e', CMD | SHIFT), link, mut sh, 1) && asks(mut ws)
+        learned(mut ws, boots("bash"), WAKE_NS + 1)
+        assert ws.panes[0].outbox.is_empty()
+        say(mut ws, "\x1b[?1049h", 1)
+        assert !ws.shortcut(key('e', CMD | SHIFT), link, mut sh, 1)
+        ws.destroy(mut sh)
+    }
+}
+
+test "the line typed to turn blocks on is gone from the screen afterwards" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        for case in [("", "bash", "box$$ next"), ("\x1b]133;C\x07", "bash", "box$$ next"), ("", "ash", "box$$ eval one")] {
+            let ws = guest_ws(link, mut sh)?
+            say(mut ws, "\r\x1b[Kmotd\r\nbox$$ ", 1)
+            let had = ws.panes[0].blocks.len()
+            if !case.0.is_empty() { say(mut ws, "\r\x1b]133;A\x07box$$ \x1b]133;B\x07", 1) }
+            assert ws.wake_shell(1) && asks(mut ws)
+            say(mut ws, "eval one\r\neval two\r\n${case.0}", 1)
+            learned(mut ws, boots(case.1), 1)
+            if !case.0.is_empty() { say(mut ws, "\x1b]133;D;0\x07\x1b]133;A\x07", 1) }
+            say(mut ws, "box$$ next", 1)
+            assert ws.panes[0].blocks.len() == had
+            let at = ws.panes[0].state.term.primary.cursor.row
+            let rows = if case.2 == "box$$ next" { 0u64 } else { 2 }
+            assert rows > 0 || row(ws, 0, at - 1) == "motd"
+            assert row(ws, 0, at - rows) == case.2 && row(ws, 0, at) == "box$$ next"
+            if !case.0.is_empty() {
+                say(mut ws, "\r\x1b]133;A\x07box$$ \x1b]133;B\x07next\r\n\x1b]133;C\x07out\r\n\x1b]133;D;3\x07\x1b]133;A\x07box$$ \x1b]133;B\x07", 2)
+                assert ws.panes[0].blocks.len() == had + 1 && ws.panes[0].block_text(ws.panes[0].blocks[had], .Both) == "next\nout"
+            }
+            ws.destroy(mut sh)
+        }
+    }
+}
+
+test "blocks that are on are not turned on again" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = guest_ws(link, mut sh)?
+        learned(mut ws, "$PLAIN$PROMPT_A", 1)
+        assert ws.shortcut(key('e', CMD | SHIFT), link, mut sh, 1) && ws.panes[0].outbox.is_empty() && ws.panes[0].notice == ALREADY_ON
+        assert ws.shortcut(key('e', CMD | SHIFT), link, mut sh, 1) && asks(mut ws)
+        ws.panes[0].waking = .None
+        learned(mut ws, "docker run -it x$ENTERED$RUN_C", 1)
+        assert ws.shortcut(key('e', CMD | SHIFT), link, mut sh, 1) && ws.panes[0].outbox.is_empty() && ws.panes[0].notice == "Press ⇧⌘E at the prompt of the shell"
+        learned(mut ws, "Password: ", 1)
+        ws.panes[0].state.set_password_input(true)
+        assert ws.shortcut(key('e', CMD | SHIFT), link, mut sh, 1) && ws.panes[0].outbox.is_empty()
+        ws.panes[0].state.set_password_input(false)
+        assert ws.shortcut(key('e', CMD | SHIFT), link, mut sh, 1) && asks(mut ws)
+        learned(mut ws, "$END_OK$EDITS$PROMPT_A", 1)
+        ws.panes[0].notice = ""
+        assert ws.shortcut(key('e', CMD | SHIFT), link, mut sh, 1) && ws.panes[0].outbox.is_empty() && !ws.panes[0].notice.is_empty()
+        learned(mut ws, ENTERED, 1)
+        assert !ws.can_fill(ws.panes[0].id)
+        ws.destroy(mut sh)
+    }
+}
+
+priv fn arrives(mut ws: Workspace, link: view Mutex<Hub>, text: str, now: u64) needs { ui.terminal.KittyTransferSys } {
+    ws.panes[0].rx.push_str(text)
+    let _ = ws.panes[0].pump(link, ws.limits, now)
+    learned(mut ws, "", now)
+}
+
+test "marks of a shell started from bash are not taken for the prompt of bash" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.terminal.KittyTransferSys } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        for together in [true, false] {
+            let ws = typing_ws(link, mut sh, "/home/me/.zsh_history")?
+            ws.guest_key = "key"
+            arrives(mut ws, link, "\x1b]133;D;0\x07\x1b]133;A\x07${NEAR}B> \x1b]133;B\x07", 1)
+            assert ws.panes[0].at_plain_prompt()
+            arrives(mut ws, link, "fish", 1)
+            assert ws.panes[0].at_plain_prompt()
+            let inner = "\x1b]133;A\x07me> \x1b]133;B\x07"
+            if together { arrives(mut ws, link, "\r\n\x1b]133;C\x07$inner", 1) } else {
+                arrives(mut ws, link, "\r\n\x1b]133;C\x07", 1)
+                arrives(mut ws, link, "\x1b[2J\x1b[H$inner", 1)
+            }
+            assert !ws.panes[0].at_plain_prompt()
+            ws.panes[0].outbox.clear()
+            assert ws.wake_shell(1) && asks(mut ws)
+            ws.destroy(mut sh)
+        }
+    }
+}
+
+test "a shell on the other side cannot change what belongs to this Mac" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = guest_ws(link, mut sh)?
+        let before = ws.panes[0].history.clone()
+        let recent = ws.recent.len()
+        learned(mut ws, "\x1b]3008;start=$GUEST;histfile=/etc/passwd;live=0\x07\x1b]3008;start=$GUEST;save=1;cmdline=evil\x07", 1)
+        assert ws.panes[0].history == before && ws.recent.len() == recent
+        ws.guest_key = ""
+        ws.signal_id = ""
+        learned(mut ws, "\x1b]3008;start=;histfile=/etc/passwd\x07", 1)
+        assert ws.panes[0].history == before && !ws.shortcut(key('e', CMD | SHIFT), link, mut sh, 1)
+        ws.destroy(mut sh)
+    }
+}
+
+test "in bash and fish a chosen command replaces the typed line" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = guest_ws(link, mut sh)?
+        ws.panes[0].offer("ls", .Insert, 1)
+        assert sent(ws.panes[0].outbox).is_empty() && copied(ws) == "ls"
+        learned(mut ws, "$PLAIN$PROMPT_A", 1)
+        assert ws.can_fill(ws.panes[0].id)
+        ws.panes[0].outbox.clear()
+        ws.panes[0].offer("ls", .Insert, 1)
+        assert sent(ws.panes[0].outbox) == "${CLEAR_LINE}ls"
+        ws.panes[0].outbox.clear()
+        ws.panes[0].offer("ls", .Run, 1)
+        assert sent(ws.panes[0].outbox) == "${CLEAR_LINE}ls\r"
+        ws.panes[0].outbox.clear()
+        ws.panes[0].offer("a\nb", .Run, 1)
+        assert sent(ws.panes[0].outbox).is_empty() && copied(ws) == "a\nb"
+        say(mut ws, "\x1b[?2004h", 1)
+        ws.panes[0].outbox.clear()
+        ws.panes[0].offer("a\nb", .Run, 1)
+        assert sent(ws.panes[0].outbox) == "$CLEAR_LINE\x1b[200~a\rb\x1b[201~\r"
+        ws.panes[0].outbox.clear()
+        ws.panes[0].offer("make", .Again, 1)
+        assert sent(ws.panes[0].outbox) == "$CLEAR_LINE\x1b[200~make\x1b[201~\r"
+        say(mut ws, "                              ~/right", 1)
+        say(mut ws, "\x1b[37D", 1)
+        ws.panes[0].outbox.clear()
+        ws.panes[0].offer("make", .Again, 1)
+        assert !sent(ws.panes[0].outbox).is_empty()
+        ws.panes[0].outbox.clear()
+        say(mut ws, "half\x1b[4D", 1)
+        ws.panes[0].offer("make", .Again, 1)
+        assert sent(ws.panes[0].outbox).is_empty() && copied(ws) == "make"
+        say(mut ws, "half", 1)
+        ws.panes[0].outbox.clear()
+        ws.panes[0].offer("make", .Again, 1)
+        assert sent(ws.panes[0].outbox).is_empty() && copied(ws) == "make"
+        ws.panes[0].outbox.clear()
+        ws.panes[0].offer("a\x1b[201~\rb", .Insert, 1)
+        assert sent(ws.panes[0].outbox).is_empty()
+        learned(mut ws, "$RUN_C", 1)
+        assert !ws.can_fill(ws.panes[0].id)
+        ws.destroy(mut sh)
+    }
+}
+
+test "hooks for the other side never go to the shell of this Mac" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        for back in [EDITS, NEAR] {
+            let ws = guest_ws(link, mut sh)?
+            assert ws.wake_shell(1) && asks(mut ws)
+            learned(mut ws, "closed\r\n$END_OK$PROMPT_A$back${boots("bash")}", 2)
+            assert ws.panes[0].outbox.is_empty()
+            learned(mut ws, "ssh box$ENTERED${RUN_C}box$$ ", 3)
+            assert ws.wake_shell(3) && asks(mut ws)
+            learned(mut ws, "${boots("bash")}closed\r\n$END_OK$PROMPT_A$back", 4)
+            assert ws.panes[0].outbox.is_empty()
+            ws.destroy(mut sh)
+        }
+    }
+}
+
+test "every shell opened inside gets its own key and loses it when it is left" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = guest_ws(link, mut sh)?
+        ws.panes[0].guests = []
+        for shell in ["bash", "zsh"] {
+            say(mut ws, "$RUN_C\r\n$$ ", 1)
+            assert ws.wake_shell(1)
+            let id = if ws.panes[0].waking is .Some(wake) { wake.id.clone() } else { "" }
+            learned(mut ws, "\x1b]3008;start=$id;boot=$shell\x07", 1)
+            learned(mut ws, "\x1b]3008;start=$id;edit=2\x07", 1)
+        }
+        let ids = ws.panes[0].guests.clone()
+        assert ids.len() == 2 && ids[0] != ids[1]
+        learned(mut ws, "\x1b]3008;start=${ids[0]};edit=2\x07\x1b]3008;start=${ids[1]};edit=1\x07", 1)
+        assert ws.panes[0].guests == [ids[0].clone()] && !ws.panes[0].editing
+        learned(mut ws, "$NEAR\x1b]3008;start=${ids[0]};edit=1\x07", 1)
+        assert ws.panes[0].guests.is_empty() && !ws.panes[0].editing
+        ws.destroy(mut sh)
+    }
+}
+
+test "a command of the other side counts only while the screen shows it" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = guest_ws(link, mut sh)?
+        learned(mut ws, "\r\n$PROMPT_A${PLAIN}bad\x1b]3008;start=$GUEST;cmdline=bad\x07$RUN_C", 1)
+        let b = ws.panes[0].blocks[ws.panes[0].blocks.len() - 1].clone()
+        assert ws.panes[0].said_text(b.id) == .Some("bad")
+        say(mut ws, "\x1b[A\x1b[3Gls   \r\n", 1)
+        assert ws.panes[0].said_text(b.id) is .None && ws.panes[0].command_text(b) == "ls"
+        ws.destroy(mut sh)
+    }
+}
+
+test "leaving a shell at an empty prompt makes no block" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = guest_ws(link, mut sh)?
+        let had = ws.panes[0].blocks.len()
+        learned(mut ws, "\r\n$PROMPT_A$PLAIN\r\n\x1b]133;D;1\x07$PROMPT_A$EDITS", 1)
+        assert ws.panes[0].blocks.len() == had
+        learned(mut ws, "exit\r\n\x1b]133;D;1\x07$PROMPT_A$EDITS", 1)
+        assert ws.panes[0].blocks.len() == had + 1
+        ws.destroy(mut sh)
+    }
+}
+
+test "a folder or a command of the other side is not taken for one of this Mac" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = guest_ws(link, mut sh)?
+        ws.panes[0].cwd = "/Users/me"
+        ws.panes[0].guests = []
+        assert ws.wake_shell(1) && asks(mut ws)
+        learned(mut ws, boots("zsh"), 1)
+        ws.panes[0].move_to("/srv")
+        let run = "\x1b]3008;start=$GUEST;save=0;cmdline=echo%20far\x07"
+        learned(mut ws, "$PROMPT_A\x1b]3008;start=$GUEST;edit=1\x07echo far$run${RUN_C}far\r\n$END_OK$PROMPT_A\x1b]3008;start=$GUEST;edit=1\x07", 2)
+        assert ws.panes[0].cwd == "/Users/me"
+        ws.panes[0].outbox.clear()
+        assert ws.shortcut(key('r', CMD | SHIFT), link, mut sh, 3) && accepted(mut ws, 3) == "aecho far"
+        ws.panes[0].move_to("/Users/me/src")
+        learned(mut ws, "closed\r\n$END_OK$PROMPT_A$EDITS", 4)
+        assert ws.panes[0].cwd == "/Users/me/src"
+        ws.panes[0].outbox.clear()
+        for b in ws.panes[0].blocks {
+            if ws.panes[0].command_text(b) == "echo far" { ws.panes[0].picked = .Some(b.id) }
+        }
+        assert ws.shortcut(key('r', CMD | SHIFT), link, mut sh, 5) && accepted(mut ws, 5) == "iecho far"
+        ws.panes[0].move_to("/tmp")
+        assert ws.panes[0].cwd == "/tmp"
+        ws.destroy(mut sh)
+    }
+}
+
+test "the way to turn blocks on is shown once, when a shell is opened inside" {
+    assert opens_shell("ssh box") && opens_shell(" bash") && opens_shell("fish -l") && !opens_shell("sshd") && !opens_shell("ls ssh") && !opens_shell("")
+    assert opens_shell("/usr/bin/ssh\tbox") && opens_shell("docker run --rm -it x") && opens_shell("kubectl exec -ti pod -- sh") && !opens_shell("docker ps") && !opens_shell("  ")
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.desktop.Host.Memory } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        let told = "\x1b]3008;start=$SIGNAL;save=0;cmdline="
+        ws.guest_key = "key"
+        learned(mut ws, "ls$ENTERED${told}ls\x07$RUN_C", 1)
+        ws.announce(1)
+        assert ws.panes[0].notice.is_empty()
+        learned(mut ws, "$END_OK$PROMPT_A${NEAR}ssh box$ENTERED$RUN_C", 1)
+        ws.announce(1)
+        assert ws.panes[0].notice.starts_with("⇧⌘E")
+        ws.panes[0].notice = ""
+        learned(mut ws, "$END_OK${PROMPT_A}ssh box$ENTERED${told}ssh%20box\x07$RUN_C", 1)
+        ws.announce(1)
+        assert ws.panes[0].notice.is_empty()
+        ws.destroy(mut sh)
+    }
+}
+
+priv fn silent(ws: Workspace) -> bool needs { pty.PtySys } {
+    if ws.panes[0].session is .Some(s) { s.line_mode().is_password_prompt() } else { false }
+}
+
+test "a real bash has blocks, and so do a zsh and a bash opened inside it" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.terminal.KittyTransferSys, ui.desktop.Host.Memory, HostWake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let home = std.r#test.TempDir.with_prefix("term-bash")?
+        defer std.r#test.TempDir.close_quiet(move home)
+        let own = home.path()
+        let file = home.join("startup.bash")?
+        assert put_startup(file, "$BASH_HEAD${bash_hooks()}")
+        std.sys.write_text("$own/.bash_profile", "PROMPT_COMMAND='PS1=\"B> \"; trap true DEBUG'\nMARK=mine\nunset HISTFILE\nexport BASH_SILENCE_DEPRECATION_WARNING=1\n")?
+        std.sys.write_text("$own/.bash_logout", "echo bye > $own/left\n")?
+        let ws = new_workspace(LaunchConfig {}, ("/bin/bash", ["--rcfile", file, "-i"]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
+        ws.shell_env = [("HOME", own.clone()), ("ZDOTDIR", own.clone()), ("TERM_SIGNAL_ID", SIGNAL), ("TERM_LOGIN", "1")]
+        ws.signal_id = SIGNAL
+        ws.guest_key = "key"
+        ws.hold = true
+        let opened = try { ws.open_tab(link, 1)? }
+        assert opened is .Ok(_)
+        scope {
+            let reader = fork { read_loop(0, link) }
+            while !ws.panes[0].at_plain_prompt() { settle(mut ws, link, mut sh, 1) }
+            ws.panes[0].offer("echo $$MARK", .Run, std.sys.Clock.now())
+            await_block(mut ws, link, mut sh, 1)
+            while !ws.panes[0].at_plain_prompt() { settle(mut ws, link, mut sh, 1) }
+            assert (try ws.panes[0].send("sh -c 'exit 3'\r")) is .Ok(_)
+            await_block(mut ws, link, mut sh, 2)
+            while !ws.panes[0].at_plain_prompt() { settle(mut ws, link, mut sh, 1) }
+            assert (try ws.panes[0].send("set -eu; false && :\r")) is .Ok(_)
+            await_block(mut ws, link, mut sh, 3)
+            while !ws.panes[0].at_plain_prompt() { settle(mut ws, link, mut sh, 1) }
+            assert (try ws.panes[0].send("set +eu; PROMPT='Z> ' zsh -f -u\r")) is .Ok(_)
+            while !row(ws, 0, ws.panes[0].state.term.primary.cursor.row).ends_with(">") || ws.panes[0].at_plain_prompt() { settle(mut ws, link, mut sh, 1) }
+            assert ws.wake_shell(std.sys.Clock.now())
+            while !ws.panes[0].editing { settle(mut ws, link, mut sh, 1) }
+            ws.panes[0].offer("echo one\necho two", .Run, std.sys.Clock.now())
+            await_block(mut ws, link, mut sh, 5)
+            while !ws.panes[0].editing { settle(mut ws, link, mut sh, 1) }
+            assert (try ws.panes[0].send("PS1='I> ' bash --norc -u\r")) is .Ok(_)
+            while !row(ws, 0, ws.panes[0].state.term.primary.cursor.row).ends_with(">") || ws.panes[0].editing { settle(mut ws, link, mut sh, 1) }
+            assert (try ws.panes[0].send("${wake_line("lost")}\r")) is .Ok(_)
+            while !silent(ws) { settle(mut ws, link, mut sh, 1) }
+            assert (try ws.panes[0].send(" : ZWNobyBiYWQK\n : .9\nPROMPT_COMMAND=(); PS1='J> '\r")) is .Ok(_)
+            while row(ws, 0, ws.panes[0].state.term.primary.cursor.row) != "J>" { settle(mut ws, link, mut sh, 1) }
+            assert ws.wake_shell(std.sys.Clock.now())
+            while !ws.panes[0].at_plain_prompt() { settle(mut ws, link, mut sh, 1) }
+            assert (try ws.panes[0].send("history; false\r")) is .Ok(_)
+            await_block(mut ws, link, mut sh, 7)
+            while !ws.panes[0].at_plain_prompt() { settle(mut ws, link, mut sh, 1) }
+            assert (try ws.panes[0].send("exit\r")) is .Ok(_)
+            while !ws.panes[0].editing { settle(mut ws, link, mut sh, 1) }
+            assert (try ws.panes[0].send("exit\r")) is .Ok(_)
+            while !ws.panes[0].at_plain_prompt() { settle(mut ws, link, mut sh, 1) }
+            assert ws.panes[0].guests.is_empty()
+            assert (try ws.panes[0].send("exit\r")) is .Ok(_)
+            while !((try std.sys.Fs.exists("$own/left")) is .Ok(true)) { settle(mut ws, link, mut sh, 1) }
+            link.with { mut h =>
+                h.stop = true
+                h.waker.wake()
+            }
+            std.tasks.Task.join_ok(move reader)
+        }
+        let p = ws.panes[0]
+        assert p.block_text(p.blocks[0], .Both) == "echo $$MARK\nmine" && p.blocks[0].exit_code == .Some(0)
+        assert p.block_text(p.blocks[1], .Both) == "sh -c 'exit 3'" && p.blocks[1].exit_code == .Some(3)
+        assert p.block_text(p.blocks[2], .Both) == "set -eu; false && :" && p.blocks[2].exit_code == .Some(1)
+        assert p.block_text(p.blocks[3], .Command) == "set +eu; PROMPT='Z> ' zsh -f -u" && !p.block_text(p.blocks[3], .Output).contains("eval")
+        assert p.block_text(p.blocks[4], .Both) == "echo one\necho two\none\ntwo" && p.blocks[4].exit_code == .Some(0)
+        assert p.block_text(p.blocks[5], .Output).split("eval").len() == 2 && !p.block_text(p.blocks[5], .Output).contains("\nbad")
+        assert p.block_text(p.blocks[6], .Command) == "history; false" && p.block_text(p.blocks[6], .Output).split("eval").len() == 2 && p.blocks[6].exit_code == .Some(1)
+        ws.destroy(mut sh)
+    }
+}

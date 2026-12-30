@@ -1,0 +1,334 @@
+namespace term
+
+pub const SPLIT_DIVIDER_PT: f32 = 1.0
+pub const SPLIT_HIT_SLOP_PT: f32 = 4.0
+pub const MIN_SPLIT_RATIO: f32 = 0.15
+pub const MAX_SPLIT_RATIO: f32 = 0.85
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum SplitDir {
+    Horizontal,
+    Vertical,
+}
+
+@derive(Eq, Show, std.Json)
+pub enum SplitNode {
+    Leaf { pane_id: u64 },
+    Split {
+        id: u64,
+        dir: SplitDir,
+        ratio: f32,
+        first: SplitNode,
+        second: SplitNode,
+    },
+}
+
+@derive(Copy, Eq, Show)
+pub struct PaneRect {
+    pub pane_id: u64,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+@derive(Copy, Eq, Show)
+pub struct DividerRect {
+    pub split_id: u64,
+    pub dir: SplitDir,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub area_x: f32,
+    pub area_y: f32,
+    pub area_w: f32,
+    pub area_h: f32,
+}
+
+pub fn clamp_ratio(r: f32) -> f32 {
+    if !std.f32.is_finite(r) {
+        0.5
+    } else if r < MIN_SPLIT_RATIO {
+        MIN_SPLIT_RATIO
+    } else if r > MAX_SPLIT_RATIO {
+        MAX_SPLIT_RATIO
+    } else {
+        r
+    }
+}
+
+pub fn rect_contains(x: f32, y: f32, w: f32, h: f32, px: f32, py: f32) -> bool {
+    px >= x && py >= y && px < x + w && py < y + h
+}
+
+pub fn SplitNode.split_pane(
+    move node: SplitNode,
+    target_pane_id: u64,
+    new_pane_id: u64,
+    new_split_id: u64,
+    dir: SplitDir,
+) -> (SplitNode, bool) {
+    match move node {
+        .Leaf { pane_id } => {
+            if pane_id == target_pane_id {
+                let next = SplitNode.Split {
+                    id: new_split_id,
+                    dir,
+                    ratio: 0.5,
+                    first: SplitNode.Leaf { pane_id },
+                    second: SplitNode.Leaf { pane_id: new_pane_id },
+                }
+                (move next, true)
+            } else {
+                (SplitNode.Leaf { pane_id }, false)
+            }
+        }
+        .Split { id, dir: cur_dir, ratio, first, second } => {
+            let (next_first, found_first) = first.split_pane(target_pane_id, new_pane_id, new_split_id, dir)
+            if found_first {
+                (SplitNode.Split { id, dir: cur_dir, ratio, first: move next_first, second: move second }, true)
+            } else {
+                let (next_second, found_second) = second.split_pane(target_pane_id, new_pane_id, new_split_id, dir)
+                (SplitNode.Split { id, dir: cur_dir, ratio, first: move next_first, second: move next_second }, found_second)
+            }
+        }
+    }
+}
+
+pub fn SplitNode.remove_pane(move node: SplitNode, target_pane_id: u64) -> Option<SplitNode> {
+    match move node {
+        .Leaf { pane_id } => {
+            if pane_id == target_pane_id {
+                .None
+            } else {
+                .Some(SplitNode.Leaf { pane_id })
+            }
+        }
+        .Split { id, dir, ratio, first, second } => {
+            match first.remove_pane(target_pane_id) {
+                .None => .Some(move second),
+                .Some(kept_first) => {
+                    match second.remove_pane(target_pane_id) {
+                        .None => .Some(move kept_first),
+                        .Some(kept_second) => .Some(SplitNode.Split {
+                            id,
+                            dir,
+                            ratio,
+                            first: move kept_first,
+                            second: move kept_second,
+                        }),
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn SplitNode.set_ratio(move node: SplitNode, split_id: u64, new_ratio: f32) -> (SplitNode, bool) {
+    match move node {
+        .Leaf { pane_id } => (SplitNode.Leaf { pane_id }, false),
+        .Split { id, dir, ratio, first, second } => {
+            if id == split_id {
+                (SplitNode.Split { id, dir, ratio: clamp_ratio(new_ratio), first: move first, second: move second }, true)
+            } else {
+                let (f2, ok1) = first.set_ratio(split_id, new_ratio)
+                if ok1 {
+                    (SplitNode.Split { id, dir, ratio, first: move f2, second: move second }, true)
+                } else {
+                    let (s2, ok2) = second.set_ratio(split_id, new_ratio)
+                    (SplitNode.Split { id, dir, ratio, first: move f2, second: move s2 }, ok2)
+                }
+            }
+        }
+    }
+}
+
+pub fn SplitNode.first_leaf(node: SplitNode) -> u64 {
+    match node {
+        .Leaf { pane_id } => pane_id,
+        .Split { first, .. } => first.first_leaf(),
+    }
+}
+
+pub fn SplitNode.pane_count(node: SplitNode) -> u64 {
+    match node {
+        .Leaf { .. } => 1,
+        .Split { first, second, .. } => first.pane_count() + second.pane_count(),
+    }
+}
+
+pub fn SplitNode.collect_pane_ids(node: SplitNode, mut out: Vec<u64>) {
+    match node {
+        .Leaf { pane_id } => out.push(pane_id),
+        .Split { first, second, .. } => {
+            first.collect_pane_ids(mut out)
+            second.collect_pane_ids(mut out)
+        }
+    }
+}
+
+pub fn split_child_sizes(total: f32, ratio: f32) -> (f32, f32) {
+    let usable = std.f32.max(0.0, total - SPLIT_DIVIDER_PT)
+    let clamped = clamp_ratio(ratio)
+    let first_sz = std.f32.floor(usable * clamped)
+    let second_sz = std.f32.max(0.0, usable - first_sz)
+    (first_sz, second_sz)
+}
+
+pub fn SplitNode.collect_rects(
+    node: SplitNode,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    mut panes: Vec<PaneRect>,
+    mut dividers: Vec<DividerRect>,
+) {
+    let safe_w = std.f32.max(1.0, w)
+    let safe_h = std.f32.max(1.0, h)
+    match node {
+        .Leaf { pane_id } => {
+            panes.push(PaneRect { pane_id, x, y, w: safe_w, h: safe_h })
+        }
+        .Split { id, dir, ratio, first, second } => {
+            match dir {
+                .Horizontal => {
+                    let (w1, w2) = split_child_sizes(safe_w, ratio)
+                    let div_x = x + w1
+                    dividers.push(DividerRect {
+                        split_id: id,
+                        dir: .Horizontal,
+                        x: div_x,
+                        y,
+                        w: SPLIT_DIVIDER_PT,
+                        h: safe_h,
+                        area_x: x,
+                        area_y: y,
+                        area_w: safe_w,
+                        area_h: safe_h,
+                    })
+                    first.collect_rects(x, y, w1, safe_h, mut panes, mut dividers)
+                    second.collect_rects(div_x + SPLIT_DIVIDER_PT, y, w2, safe_h, mut panes, mut dividers)
+                }
+                .Vertical => {
+                    let (h1, h2) = split_child_sizes(safe_h, ratio)
+                    let div_y = y + h1
+                    dividers.push(DividerRect {
+                        split_id: id,
+                        dir: .Vertical,
+                        x,
+                        y: div_y,
+                        w: safe_w,
+                        h: SPLIT_DIVIDER_PT,
+                        area_x: x,
+                        area_y: y,
+                        area_w: safe_w,
+                        area_h: safe_h,
+                    })
+                    first.collect_rects(x, y, safe_w, h1, mut panes, mut dividers)
+                    second.collect_rects(x, div_y + SPLIT_DIVIDER_PT, safe_w, h2, mut panes, mut dividers)
+                }
+            }
+        }
+    }
+}
+
+pub fn hit_divider(dividers: [DividerRect], px: f32, py: f32) -> Option<DividerRect> {
+    for d in dividers {
+        match d.dir {
+            .Horizontal => {
+                if px >= d.x - SPLIT_HIT_SLOP_PT
+                    && px <= d.x + d.w + SPLIT_HIT_SLOP_PT
+                    && py >= d.y
+                    && py <= d.y + d.h
+                {
+                    return .Some(d)
+                }
+            }
+            .Vertical => {
+                if py >= d.y - SPLIT_HIT_SLOP_PT
+                    && py <= d.y + d.h + SPLIT_HIT_SLOP_PT
+                    && px >= d.x
+                    && px <= d.x + d.w
+                {
+                    return .Some(d)
+                }
+            }
+        }
+    }
+    .None
+}
+
+pub fn hit_pane(panes: [PaneRect], px: f32, py: f32) -> Option<PaneRect> {
+    for p in panes {
+        if rect_contains(p.x, p.y, p.w, p.h, px, py) {
+            return .Some(p)
+        }
+    }
+    .None
+}
+
+pub fn cycle_pane_id(ids: [u64], current_id: u64, delta: i64) -> Option<u64> {
+    let n = ids.len()
+    if n <= 1 {
+        return .None
+    }
+    let found_idx: Option<u64> = for i in 0..n {
+        if ids[i] == current_id {
+            break .Some(i)
+        }
+    } else {
+        .None
+    }
+    let .Some(idx) = found_idx else {
+        return .Some(ids[0])
+    }
+    let next_idx = if delta >= 0 {
+        (idx + 1) % n
+    } else if idx == 0 {
+        n - 1
+    } else {
+        idx - 1
+    }
+    .Some(ids[next_idx])
+}
+
+pub fn directional_pane_id(panes: [PaneRect], current_id: u64, dx: i32, dy: i32) -> Option<u64> {
+    let cur_opt: Option<PaneRect> = .None
+    for p in panes {
+        if p.pane_id == current_id {
+            cur_opt = .Some(p)
+            break
+        }
+    }
+    let .Some(cur) = cur_opt else { return .None }
+    let cx = cur.x + cur.w * 0.5
+    let cy = cur.y + cur.h * 0.5
+    let best_id: Option<u64> = .None
+    let best_score = 1.0e30
+    for cand in panes {
+        if cand.pane_id == current_id { continue }
+        let px = cand.x + cand.w * 0.5
+        let py = cand.y + cand.h * 0.5
+        let vx = px - cx
+        let vy = py - cy
+        let primary = if dx < 0 {
+            -vx
+        } else if dx > 0 {
+            vx
+        } else if dy < 0 {
+            -vy
+        } else {
+            vy
+        }
+        if primary <= 1.0 { continue }
+        let secondary = if dx != 0 { vy.abs() } else { vx.abs() }
+        let score = primary + secondary * 2.5
+        if score < best_score {
+            best_score = score
+            best_id = .Some(cand.pane_id)
+        }
+    }
+    best_id
+}

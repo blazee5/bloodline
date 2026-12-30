@@ -1,0 +1,320 @@
+namespace term
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "kebab-case", deny_unknown_fields)
+pub struct SavedCommand {
+    pub name: str = ""
+    pub run: str
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "kebab-case", deny_unknown_fields)
+pub struct OwnTheme {
+    pub name: str
+    pub background: str
+    pub foreground: str
+    pub cursor: str = ""
+    pub selection: str = ""
+    pub accent: str = ""
+    pub ansi: Vec<str> = []
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "kebab-case", deny_unknown_fields)
+pub struct Settings {
+    pub theme: str = ""
+    pub font: str = ""
+    pub font_size: Option<f32> = .None
+    pub restore_tabs: bool = true
+    pub notify_after: u64 = 10
+    pub commands: Vec<SavedCommand> = []
+    pub themes: Vec<OwnTheme> = []
+}
+
+@derive(Copy)
+pub struct Given {
+    pub theme: bool = false
+    pub font: bool = false
+    pub size: bool = false
+}
+
+pub struct Setup {
+    pub file: str = ""
+    pub text: str = ""
+    pub settings: Settings = Settings {}
+    pub themes: Vec<Theme> = builtin_themes()
+    pub trouble: str = ""
+}
+
+pub fn settings_template() -> str {
+    """
+    # Settings of term. Changes apply as soon as you come back to its window.
+    # Take the "#" away from a line to use it.
+
+    # theme = "blood-dark"    # blood-dark, catppuccin-mocha, tokyo-night, gruvbox-dark, light or your own
+    # font = "SF Mono"
+    # font-size = 13
+    # restore-tabs = true
+    # notify-after = 10       # seconds a command has to run, 0 is never
+
+    # Commands listed in the palette (Cmd+P). Cmd+S adds the last command here.
+    # [[commands]]
+    # name = "Disk usage"
+    # run = "du -sh *"
+
+    # Colors are "#rrggbb". Only name, background and foreground are required.
+    # [[themes]]
+    # name = "Paper"
+    # background = "#fbf7ef"
+    # foreground = "#3b3a36"
+    # cursor = "#c2410c"
+    # selection = "#e7dcc6"
+    # accent = "#c2410c"
+    # ansi = []               # 16 colors: black, red, green, yellow, blue, magenta, cyan, white, then bright
+
+    """
+}
+
+pub fn settings_file() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { "" } else { "$home/.config/term/settings.toml" }
+}
+
+pub fn parse_settings(file: str, text: str) -> Setup fails { CliError } {
+    let json = std.bytes.Bytes.new()
+    toml.json_into(text, mut json) catch { e => fail CliError { message: "line ${e.line}: ${e.msg}" } }
+    let plain = json.to_str() catch { std.Malformed { .. } => fail CliError { message: "not text" } }
+    let settings = std.json.decode<Settings>(plain) catch {
+        e => fail CliError { message: if e.path() is .Some(field) { "$field: expected ${e.expected}" } else { e.format() } }
+    }
+    if settings.font_size is .Some(pt) && !(pt >= MIN_FONT_PT && pt <= MAX_FONT_PT) {
+        fail CliError { message: "font-size: expected ${MIN_FONT_PT.to_u64()} to ${MAX_FONT_PT.to_u64()}" }
+    }
+    let whole = toml.parse(text) catch { e => fail CliError { message: "line ${e.line}: ${e.msg}" } }
+    if !is_plain(whole) { fail CliError { message: "dates, nan and inf have to be in quotes" } }
+    for c in settings.commands {
+        if c.run.trim().is_empty() { fail CliError { message: "commands: run is empty" } }
+    }
+    let themes = builtin_themes()
+    for own in settings.themes {
+        if own.name.trim().is_empty() || find_theme(themes.view_of(), own.name) is .Some(_) { fail CliError { message: "themes: the name '${own.name}' is empty or taken" } }
+        themes.push(own.build()?)
+    }
+    if !settings.theme.is_empty() && find_theme(themes.view_of(), settings.theme) is .None { fail CliError { message: unknown_theme(settings.theme, themes.view_of()) } }
+    Setup { file: file.clone(), text: text.clone(), settings, themes }
+}
+
+priv fn is_plain(value: toml.Value) -> bool {
+    match value {
+        .DateTime { .. } => return false
+        .Float { v } => return v.is_finite()
+        .Array { items } => for item in items { if !is_plain(item) { return false } }
+        .Table { entries } => for entry in entries { if !is_plain(entry.value) { return false } }
+        _ => {}
+    }
+    true
+}
+
+pub fn unknown_theme(name: str, themes: [Theme]) -> str {
+    let names: Vec<str> = []
+    for theme in themes { names.push(theme.key.clone()) }
+    "unknown theme '$name' (try: ${std.text.join(names, ", ")})"
+}
+
+priv fn OwnTheme.color(own: OwnTheme, field: str, text: str) -> vt.Rgb fails { CliError } {
+    vt.osc_ext_parse_color(text) ?? fail CliError { message: "theme '${own.name}': $field: '$text' is not a color like #1e1e2e" }
+}
+
+priv fn OwnTheme.build(own: OwnTheme) -> Theme fails { CliError } {
+    let bg = own.color("background", own.background)?
+    let fg = own.color("foreground", own.foreground)?
+    let base = if is_light(bg) { ThemePreset.BloodLight } else { ThemePreset.BloodDark }
+    let terminal = base.terminal_theme()
+    if !own.ansi.is_empty() {
+        if own.ansi.len() != terminal.ansi.len() { fail CliError { message: "theme '${own.name}': ansi: expected ${terminal.ansi.len()} colors, found ${own.ansi.len()}" } }
+        for i in 0..own.ansi.len() { terminal.ansi[i] = own.color("ansi", own.ansi[i])? }
+        terminal.link_color = terminal.ansi[4]
+    }
+    let cursor = if own.cursor.is_empty() { fg } else { own.color("cursor", own.cursor)? }
+    let accent = if own.accent.is_empty() { readable(terminal.ansi[4], fg, mix(bg, fg, CHOSEN_PART)) } else { own.color("accent", own.accent)? }
+    let cursor_text = if ui.terminal.srgb_contrast_ratio(bg, cursor) >= ui.terminal.srgb_contrast_ratio(fg, cursor) { bg } else { fg }
+    let selection_bg = if own.selection.is_empty() { mix(bg, accent, 0.5) } else { own.color("selection", own.selection)? }
+    Theme {
+        key: own.name.trim().clone()
+        label: own.name.trim().clone()
+        terminal: ui.terminal.Theme { fg, bg, cursor, cursor_text, selection_bg, ..terminal }
+        chrome: chrome_from(bg, fg, accent, base.chrome())
+    }
+}
+
+pub fn read_setup(file: str) -> Setup needs { std.sys.Fs } {
+    let empty = Setup { file: file.clone() }
+    if file.is_empty() { return empty }
+    let text = std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { kind, .. } => return if kind is .NotFound { empty } else { Setup { trouble: "settings.toml: ${std.text.show(kind)}", ..empty } }
+        std.Malformed { .. } => return Setup { trouble: "settings.toml is not text", ..empty }
+    }
+    parse_settings(file, text) catch { CliError { message } => Setup { text: text.clone(), trouble: "settings.toml: $message", ..empty } }
+}
+
+pub fn Workspace.start_with(mut ws: Workspace, move setup: Setup, theme: Theme, pt: f32) {
+    ws.setup = setup
+    ws.theme = theme.clone()
+    ws.base_pt = pt
+    ws.font_size_pt = pt
+}
+
+pub fn Workspace.tell(mut ws: Workspace, text: str) {
+    if ws.active_index() is .Some(i) { ws.panes[i].tell(text) }
+    ws.dirty = true
+}
+
+pub fn Workspace.reload_settings(mut ws: Workspace, mut sh: ui.Window, now: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    let next = read_setup(ws.setup.file)
+    if next.text == ws.setup.text && next.trouble == ws.setup.trouble { return }
+    if next.trouble.is_empty() {
+        ws.adopt(next, mut sh, now)
+        return
+    }
+    ws.tell(next.trouble)
+    ws.setup.text = next.text.clone()
+    ws.setup.trouble = next.trouble.clone()
+}
+
+priv fn Workspace.adopt(mut ws: Workspace, next: Setup, mut sh: ui.Window, now: u64) needs { ui.WindowHost, std.sys.Stdio } {
+    let old = std.mem.replace(mut ws.setup, next.clone()).settings
+    let new = next.settings
+    if new == old { return }
+    ws.panel = .None
+    let key = if new.theme != old.theme && !ws.given.theme { new.theme.clone() } else { ws.theme.key.clone() }
+    let theme = find_theme(next.themes.view_of(), key) ?? find_theme(next.themes.view_of(), new.theme) ?? next.themes[0].clone()
+    if theme != ws.theme { ws.set_theme(theme, mut sh) }
+    if new.font != old.font && !ws.given.font { ws.set_font(new.font, mut sh, now) }
+    if new.font_size != old.font_size && !ws.given.size {
+        ws.base_pt = new.font_size ?? DEFAULT_FONT_PT
+        ws.set_font_size(ws.base_pt, sh, now)
+    }
+    ws.dirty = true
+}
+
+pub fn Workspace.check_font(mut ws: Workspace, family: str) {
+    if !family.is_empty() && family != DEFAULT_FONT && ws.faces.regular == ui.FACE_MONO { ws.tell("The font '$family' is not installed") }
+}
+
+priv fn Workspace.set_font(mut ws: Workspace, family: str, mut sh: ui.Window, now: u64) needs { ui.WindowHost, std.sys.Stdio } {
+    ws.faces = bind_faces(mut sh, family)
+    ws.check_font(family)
+    let faces = ws.faces
+    each_pane(mut ws.panes) { mut p => use_faces(mut p.state, faces) }
+    ws.set_font_size(ws.font_size_pt, sh, now)
+}
+
+priv fn Workspace.source(mut ws: Workspace) -> Option<Setup> needs { std.sys.Fs } {
+    if ws.setup.file.is_empty() {
+        ws.tell("There is no home folder to keep settings in")
+        return .None
+    }
+    let on_disk = read_setup(ws.setup.file)
+    if !on_disk.trouble.is_empty() {
+        ws.tell("Not saved. ${on_disk.trouble}")
+        return .None
+    }
+    .Some(on_disk)
+}
+
+priv fn Workspace.store(mut ws: Workspace, was: Setup, text: str, mut sh: ui.Window, now: u64) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    let next = parse_settings(ws.setup.file, text) catch {
+        CliError { message } => {
+            ws.tell("Not saved. $message")
+            return false
+        }
+    }
+    if read_setup(ws.setup.file).text != was.text {
+        ws.tell("Not saved. settings.toml has just been changed, try again")
+        return false
+    }
+    write_settings(ws.setup.file, text) catch {
+        std.sys.IoError { path, kind } => {
+            ws.tell("Not saved. $path: ${std.text.show(kind)}")
+            return false
+        }
+    }
+    ws.adopt(next, mut sh, now)
+    true
+}
+
+priv fn write_settings(file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let real = std.sys.Fs.resolve(file)?
+    std.sys.Fs.make_dir_all(std.path.parent(real) catch { std.NotFound {} => "/" })?
+    std.sys.write_text(real, text)?
+}
+
+pub fn Workspace.pick_theme(mut ws: Workspace, theme: Theme, mut sh: ui.Window, now: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    let source = ws.source()
+    if source is .Some(now_in) && find_theme(now_in.themes.view_of(), theme.key) is .None {
+        ws.adopt(now_in, mut sh, now)
+        ws.tell("The theme '${theme.key}' is not in settings.toml any more")
+        return
+    }
+    ws.set_theme(theme, mut sh)
+    let .Some(was) = source else { return }
+    let next = toml.set_string_with(if was.text.is_empty() { settings_template() } else { was.text.clone() }, "theme", theme.key, .V1_1) catch {
+        e => {
+            ws.tell("Not saved. $e")
+            return
+        }
+    }
+    let _ = ws.store(was, next, mut sh, now)
+}
+
+pub fn Workspace.next_theme(ws: Workspace) -> Theme {
+    let themes = ws.setup.themes
+    for i in 0..themes.len() {
+        if themes[i].key == ws.theme.key { return themes[(i + 1) % themes.len()].clone() }
+    }
+    themes[0].clone()
+}
+
+pub fn Workspace.save_command(mut ws: Workspace, mut sh: ui.Window, now: u64) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    let .Some(i) = ws.active_index() else { return false }
+    let .Some(b) = ws.panes[i].chosen_block() else { return false }
+    let run = ws.panes[i].command_text(b)
+    if run.is_empty() { return false }
+    let .Some(was) = ws.source() else { return true }
+    let saved = was.settings.commands.map { c => c.run.clone() }
+    if saved.contains(run) {
+        ws.adopt(was, mut sh, now)
+        ws.tell("Already saved, Cmd+P lists it")
+        return true
+    }
+    let text = with_command(was, run) catch {
+        e => {
+            ws.tell("Not saved. $e")
+            return true
+        }
+    }
+    if !saved.is_empty() && (try { let _ = parse_settings(was.file, text)? }) is .Err(_) {
+        ws.tell("Not saved. The commands in settings.toml have to be written as [[commands]]")
+    } else if ws.store(was, text, mut sh, now) {
+        ws.tell("Saved, Cmd+P lists it")
+    }
+    true
+}
+
+priv fn with_command(was: Setup, run: str) -> str fails { toml.EditError } {
+    let text = if was.text.is_empty() { settings_template() } else { was.text.clone() }
+    if was.settings.commands.is_empty() { text = toml.delete_path_with(text, "commands", true, .V1_1)? }
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" }
+    if !text.is_empty() && !text.ends_with("\n") { text.push(nl) }
+    if !text.ends_with("$nl$nl") { text.push(nl) }
+    "$text[[commands]]${nl}run = ${toml.format_toml_string(run)}$nl"
+}
+
+pub fn Workspace.open_settings(mut ws: Workspace, mut sh: ui.Window, now: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    let there = std.sys.Fs.exists(ws.setup.file) catch { std.sys.IoError { .. } => false }
+    if !there {
+        let .Some(was) = ws.source() else { return }
+        if !ws.store(was, settings_template(), mut sh, now) { return }
+    }
+    ws.edit_settings = true
+}

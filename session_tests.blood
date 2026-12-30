@@ -1,0 +1,211 @@
+namespace term
+
+priv const FILE: str = "/home/term/session.json"
+
+priv fn kept() -> bool needs { std.sys.Fs } { std.sys.Fs.exists(FILE) catch { std.sys.IoError { .. } => false } }
+
+priv fn two_tabs(link: view Mutex<Hub>, mut sh: ui.Window) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let ws = open_ws(link, "pwd; sleep 60", mut sh)?
+    let split = try { ws.split_active(link, .Vertical, 1)? }
+    let tab = try { ws.open_tab(link, 1)? }
+    assert split is .Ok(_) && tab is .Ok(_)
+    let (root, _) = ws.tabs[0].root.clone().set_ratio(3, 0.3)
+    ws.tabs[0].root = move root
+    ws.panes[0].cwd = "/usr/share"
+    ws.panes[1].cwd = "/gone"
+    ws.select_tab(0, 1)
+    ws
+}
+
+test "tabs, splits, folders and the zoom come back" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.terminal.KittyTransferSys, ui.desktop.Host.Memory, HostWake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let link2 = open_hub()?
+        defer close_hub(move link2)
+        let old = two_tabs(link, mut sh)?
+        old.toggle_zoom(1)
+        let saved = std.json.decode<Saved>(std.json.encode(old.snapshot())) catch { std.json.Bad { .. } => Saved {} }
+        assert saved == old.snapshot() && saved.tabs.len() == 2 && saved.tabs[0].zoomed && saved.active_tab == 0
+        let ws = new_workspace(LaunchConfig {}, ("/bin/sh", ["-c", "pwd; sleep 60"]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
+        ws.cwd = "/private"
+        ws.restore(link2, saved, 1)
+        assert ws.snapshot().tabs == saved.tabs && ws.active_tab == 0 && ws.tabs[0].active_pane == old.tabs[0].active_pane
+        assert ws.panes.len() == 3 && ws.panes[1].visible && !ws.panes[0].visible
+        ws.toggle_zoom(1)
+        old.toggle_zoom(1)
+        assert ws.tabs[0].panes == old.tabs[0].panes && ws.tabs[0].panes[0].h < ws.tabs[0].panes[1].h * 0.5
+        assert ws.panes[0].state.term.size() == ws.metrics.grid_for(ws.tabs[0].panes[0].w, ws.tabs[0].panes[0].h)
+        let more = try { ws.split_active(link2, .Horizontal, 1)? }
+        assert more is .Ok(_) && ws.tabs[0].root.pane_count() == 3 && ws.next_id > 6
+        scope {
+            let reader = fork { read_loop(0, link2) }
+            for i in 0..3 {
+                while row(ws, i, 0).is_empty() { settle(mut ws, link2, mut sh, 1) }
+            }
+            link2.with { mut h =>
+                h.stop = true
+                h.waker.wake()
+            }
+            std.tasks.Task.join_ok(move reader)
+        }
+        assert row(ws, 0, 0) == "/usr/share" && row(ws, 1, 0) == "/private" && row(ws, 2, 0) == "/private"
+        ws.destroy(mut sh)
+        old.destroy(mut sh)
+    }
+}
+
+test "a tab that lost a split or its last pane is put together from what is left" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let old = two_tabs(link, mut sh)?
+        old.toggle_zoom(1)
+        let saved = old.snapshot()
+        old.destroy(mut sh)
+        let link2 = open_hub()?
+        defer close_hub(move link2)
+        let ws = new_workspace(LaunchConfig {}, ("/bin/sh", ["-c", "sleep 60"]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
+        ws.cwd = "/gone/too"
+        ws.restore(link2, Saved { active_tab: 1, ..saved }, 1)
+        assert ws.panes.len() == 1 && ws.active_tab == 0
+        assert ws.tabs.len() == 1 && ws.tabs[0].root == SplitNode.Leaf { pane_id: 1 } && ws.tabs[0].active_pane == 1 && !ws.tabs[0].zoomed
+        ws.destroy(mut sh)
+    }
+}
+
+test "damaged tabs are not opened" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        for ids in [(1u64, 1u64, 3u64), (1, 2, 2), (0, 1, 2), (1, 2, std.u64.MAX)] {
+            let root = SplitNode.Split { id: ids.2, dir: .Vertical, ratio: 0.5, first: .Leaf { pane_id: ids.0 }, second: .Leaf { pane_id: ids.1 } }
+            let ws = new_workspace(LaunchConfig {}, ("/bin/sh", ["-c", "sleep 60"]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
+            ws.restore(link, Saved { tabs: [SavedTab { root, active_pane: 1 }] }, 1)
+            assert ws.tabs.is_empty() && ws.panes.len() == 0
+            ws.destroy(mut sh)
+        }
+        let ws = new_workspace(LaunchConfig {}, ("/bin/sh", ["-c", "sleep 60"]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
+        ws.restore(link, Saved { tabs: [SavedTab { root: .Split { id: 9, dir: .Vertical, ratio: 0.5, first: .Leaf { pane_id: 7 }, second: .Leaf { pane_id: 2 } }, active_pane: 1 }, SavedTab { root: .Leaf { pane_id: 3 }, active_pane: 3 }], active_tab: 1 }, 1)
+        assert ws.next_id == 10 && ws.tabs[0].active_pane == 7 && ws.active_tab == 1
+        ws.destroy(mut sh)
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/home/term")?
+            assert read_session(FILE) == Saved {}
+            for text in ["", "{", "[]", "{\"tabs\":[{\"root\":7}]}", "{\"tabs\":1}"] {
+                std.sys.write_text(FILE, text)?
+                assert read_session(FILE) == Saved {}
+            }
+            std.sys.Fs.write(FILE, [255u8, 254])?
+            assert read_session(FILE) == Saved {}
+            std.sys.write_text(FILE, "{\"width\":900,\"later\":true}")?
+            assert read_session(FILE) == Saved { width: .Some(900.0) }
+        }
+    }
+    assert saved_size(.Some(MIN_WIN_W), MIN_WIN_W, .None) == .Some(MIN_WIN_W) && saved_size(.Some(MIN_WIN_W - 1.0), MIN_WIN_W, .None) is .None
+    assert saved_size(.Some(MAX_WIN + 1.0), MIN_WIN_W, .None) is .None && saved_size(.None, MIN_WIN_W, .None) is .None
+    assert saved_size(.Some(3000.0), MIN_WIN_W, .Some(1440.0)) == .Some(1440.0) && saved_size(.Some(900.0), MIN_WIN_W, .Some(1440.0)) == .Some(900.0) && saved_size(.Some(900.0), MIN_WIN_W, .Some(1.0)) == .Some(MIN_WIN_W)
+}
+
+test "tabs are saved a second after a change and only when something changed" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.desktop.Host.Memory } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = two_tabs(link, mut sh)?
+        provide { std.sys.MemFs } {
+            let made = try { std.sys.Fs.make_dir_all("/home/term")? }
+            ws.keep(5)
+            assert made is .Ok(_) && ws.keep_at == 0
+            ws.session = FILE
+            ws.keep(10)
+            assert ws.keep_at == 10 + KEEP_NS
+            ws.keep_at = 5
+            assert ws.next_deadline(10) == .Some(5)
+            ws.keep_at = 10 + KEEP_NS
+            ws.prepare(mut sh)
+            ws.keep(9 + KEEP_NS)
+            assert !kept()
+            ws.keep(10 + KEEP_NS)
+            ws.keep(11 + KEEP_NS)
+            assert read_session(FILE) == ws.snapshot() && ws.keep_at == 0
+            let gone = try { std.sys.Fs.remove(FILE)? }
+            assert gone is .Ok(_)
+            ws.dirty = true
+            ws.save_session()
+            assert !kept()
+            say(mut ws, "\x1b]7;file:///tmp\x07", 1)
+            ws.dispatch(sh, 1)
+            ws.keep(1)
+            ws.keep(1 + KEEP_NS)
+            assert read_session(FILE).panes[0] == SavedPane { id: 1, cwd: "/tmp" }
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "only the first window keeps the tabs, and a window opened for one thing never does" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("term-session")?
+        defer std.r#test.TempDir.close_quiet(move home)
+        let file = home.join("a/b/session.json")?
+        let first = hold_session(file)
+        let second = hold_session(file)
+        assert first is .Some(_) && second is .None
+        if move first is .Some(lock) { lock.release() }
+        let third = hold_session(file)
+        assert third is .Some(_)
+        if move second is .Some(lock) { lock.release() }
+        if move third is .Some(lock) { lock.release() }
+        let none = hold_session("")
+        assert none is .None
+        if move none is .Some(lock) { lock.release() }
+    }
+    let env: std.sys.EnvMap = std.sys.EnvMap.from([("HOME", "/Users/me")])?
+    let bare: std.sys.EnvMap = std.sys.EnvMap.from([("PWD", "/")])?
+    provide { std.sys.Env.Fixed(move env) } {
+        assert session_file(LaunchConfig {}) == "/Users/me/Library/Application Support/term/session.json"
+        let one_off: Vec<Vec<str>> = [["-d", "/tmp"], ["ls"], ["--demo"], ["--headless-screenshot", "a.png"]]
+        for argv in one_off { assert session_file(parse_args(argv.view_of())?).is_empty() }
+        assert !session_file(parse_args(["--fresh", "--hold"])?).is_empty() && parse_args(["--fresh"])?.fresh
+    }
+    provide { std.sys.Env.Fixed(move bare) } { assert session_file(LaunchConfig {}).is_empty() }
+}
+
+test "a failed save is tried again, and a tab that cannot start does not move the choice" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = new_workspace(LaunchConfig { cwd: "/nonexistent" }, ("/bin/sh", ["-c", "sleep 60"]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
+        let tabs: Vec<SavedTab> = []
+        for id in 1u64..4 { tabs.push(SavedTab { root: .Leaf { pane_id: id }, active_pane: id }) }
+        ws.restore(link, Saved { active_tab: 1, tabs, panes: [SavedPane { id: 2, cwd: "/private" }, SavedPane { id: 3, cwd: "/usr" }] }, 1)
+        assert ws.tabs.len() == 2 && ws.tabs[ws.active_tab].active_pane == 2
+        provide { std.sys.MemFs } {
+            ws.session = "/missing/session.json"
+            ws.save_session()
+            let made = try { std.sys.Fs.make_dir_all("/missing")? }
+            ws.save_session()
+            assert made is .Ok(_) && read_session(ws.session).tabs.len() == 2
+        }
+        ws.cwd = "/private"
+        ws.panes[0].cwd = "/gone"
+        assert ws.shortcut(key('t', CMD), link, mut sh, 1) && ws.panes[2].cwd == "/private"
+        ws.panes[2].cwd = "/gone"
+        assert ws.shortcut(key('d', CMD), link, mut sh, 1) && ws.panes[3].cwd == "/private" && ws.snapshot().panes[3].cwd == "/private"
+        for _ in 0..12 { assert ws.shortcut(key('d', CMD), link, mut sh, 1) }
+        let widths = ws.tabs[ws.active_tab].panes.map { r => r.w }
+        assert ws.panes.len() < 9 && !ws.panes[ws.active_index() ?? 0].notice.is_empty()
+        for w in widths { assert w >= MIN_SPLIT - SPLIT_DIVIDER_PT }
+        let n = ws.panes.len()
+        for _ in 0..12 { assert ws.shortcut(key('d', CMD | SHIFT), link, mut sh, 1) }
+        assert ws.panes.len() > n && ws.panes.len() < n + 6
+        ws.panes[0].cwd = "/gone"
+        assert (try { ws.restart(link, 0, 1)? }) is .Ok(_) && ws.panes[0].cwd == "/private"
+        ws.destroy(mut sh)
+    }
+}

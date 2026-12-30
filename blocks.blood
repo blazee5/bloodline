@@ -1,0 +1,735 @@
+namespace term
+
+pub const TOOL_H: f32 = 28.0
+pub const PIN_H: f32 = 30.0
+priv const PIN_PT: f32 = 16.0
+priv const SCROLLBAR_W: f32 = 14.0
+priv const TOOL_AGAIN_W: f32 = 82.0
+priv const TOOL_COMMAND_W: f32 = 118.0
+priv const TOOL_OUTPUT_W: f32 = 102.0
+priv const TOOL_PAD: f32 = 3.0
+priv const TOOL_RIGHT: f32 = 14.0
+priv const NOTE_W: f32 = 180.0
+priv const NOTE_MIN_NS: u64 = 100_000_000
+priv const NOTICE_NS: u64 = 2_500_000_000
+priv const NOTICE_BYTE_NS: u64 = 70_000_000
+pub const SECOND_NS: u64 = 1_000_000_000
+priv const TYPED_MAX: u64 = 16
+
+@derive(Copy, Eq, Show)
+pub enum BlockPart {
+    Command
+    Output
+    Both
+}
+
+@derive(Copy, Eq, Show)
+pub enum Tool {
+    Again
+    Copy(BlockPart)
+}
+
+@derive(Eq, Show)
+pub struct Block {
+    pub id: u64
+    pub start: u64
+    pub end: u64
+    pub input: Option<vt.AbsPoint> = .None
+    pub output: Option<u64> = .None
+    pub stop: Option<vt.AbsPoint> = .None
+    pub exit_code: Option<i32> = .None
+    pub done: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct LinesSeen {
+    pub cols: u64 = 0
+    pub end: u64 = 0
+    pub turn: u64 = 0
+}
+
+@derive(Copy)
+pub struct Run {
+    pub id: u64
+    pub ns: u64
+}
+
+pub struct Said {
+    pub id: u64
+    pub text: str
+    pub abroad: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct Press {
+    pub x: f32
+    pub y: f32
+    pub clean: bool = true
+    pub shift: bool = false
+}
+
+pub fn collect_blocks(screen: vt.Screen, cut: Option<u64>, mut out: Vec<Block>) -> u64 {
+    out.clear()
+    let marks = screen.marks.len()
+    let newest: u64 = 0
+    let known: Option<i32> = .None
+    let open: Option<Block> = if cut is .Some(id) { .Some(Block { id, start: 0, end: 0, output: .Some(0) }) } else { .None }
+    for i in 0..marks {
+        let .Some(mark) = screen.marks.get(i) else { break }
+        let seq = screen.marks.sequence_at(i) ?? 0
+        if i > 0 && seq < newest { continue }
+        let foreign = seq > newest + 3 && emitted_between(screen.marks, i, newest, seq)
+        newest = seq
+        let fresh = Block { id: seq, start: mark.abs_row, end: mark.abs_row }
+        match mark.phase {
+            .Prompt => {
+                close_block(settled(open, known), mark.abs_row, true, mut out)
+                known = screen.marks.exit_code_at(i)
+                open = .Some(fresh)
+            }
+            .Input => {
+                let at: Option<vt.AbsPoint> = .Some(vt.AbsPoint { abs_row: mark.abs_row, col: mark.col })
+                if open is .Some(b) && b.output is .None {
+                    open = .Some(Block { id: seq, input: at, ..b })
+                } else {
+                    close_block(settled(open, known), mark.abs_row, true, mut out)
+                    known = .None
+                    open = .Some(Block { input: at, ..fresh })
+                }
+            }
+            .Output { exit_code } => {
+                let .Some(b) = open else { continue }
+                let here = vt.AbsPoint { abs_row: mark.abs_row, col: mark.col }
+                if b.output is .None {
+                    let ended = exit_code is .Some(_)
+                    if ended && b.input is .Some(at) && nothing_typed(screen, at, here) {
+                        open = .None
+                        continue
+                    }
+                    open = .Some(Block { output: .Some(mark.abs_row), stop: if ended { .Some(here) } else { .None }, exit_code, done: ended, ..b })
+                } else {
+                    if exit_code is .None && seq == b.id + 1 { continue }
+                    let code = if foreign { known } else if exit_code is .Some(_) { exit_code } else { b.exit_code }
+                    open = .Some(Block { stop: .Some(b.stop ?? here), exit_code: code, done: true, ..b })
+                }
+            }
+        }
+    }
+    let cursor = screen.cursor
+    let at = screen.live_abs_row(cursor.row)
+    let written = cursor.col > 0 || (open is .Some(b) && b.output is .Some(_) && !row_text(screen, at, 0, screen.cols - 1).is_empty())
+    close_block(open, at + (if written { 1 } else { 0 }), false, mut out)
+    newest
+}
+
+priv fn nothing_typed(screen: vt.Screen, from: vt.AbsPoint, to: vt.AbsPoint) -> bool {
+    to.abs_row <= from.abs_row + 1 && row_text(screen, from.abs_row, from.col, screen.cols - 1).is_empty()
+}
+
+priv fn row_text(screen: vt.Screen, row: u64, from: u64, to: u64) -> str {
+    let sel = vt.Selection { anchor: vt.AbsPoint { abs_row: row, col: from }, focus: vt.AbsPoint { abs_row: row, col: to }, kind: .Char }
+    vt.selection_extract_text(screen, sel).trim().clone()
+}
+
+priv fn close_block(open: Option<Block>, end: u64, followed: bool, mut out: Vec<Block>) {
+    let .Some(b) = open else { return }
+    let .Some(output) = b.output else { return }
+    let last = std.num.max(end, output)
+    if last > b.start { out.push(Block { end: last, done: b.done || followed, ..b }) }
+}
+
+priv fn settled(open: Option<Block>, known: Option<i32>) -> Option<Block> {
+    let .Some(b) = open else { return .None }
+    if b.exit_code is .Some(_) { return .Some(b) }
+    .Some(Block { exit_code: known, ..b })
+}
+
+priv fn emitted_between(marks: vt.PromptMarks, i: u64, from: u64, to: u64) -> bool {
+    for j in i + 1..marks.len() {
+        let seq = marks.sequence_at(j) ?? 0
+        if seq > from && seq < to { return true }
+    }
+    false
+}
+
+pub fn TermPane.track(mut p: TermPane, now: u64) {
+    if p.state.term.modes().sync_output { return }
+    let newest = collect_blocks(p.state.term.primary, p.cut, mut p.blocks)
+    if newest > 0 && newest < p.newest {
+        p.forget_blocks()
+        let _ = collect_blocks(p.state.term.primary, .None, mut p.blocks)
+    }
+    if newest > 0 { p.newest = newest }
+    if p.running is .Some(run) && p.block(run.id) is .None && (p.state.term.primary.marks.sequence_at(0) ?? std.u64.MAX) > run.id {
+        p.cut = .Some(run.id)
+        let _ = collect_blocks(p.state.term.primary, p.cut, mut p.blocks)
+    }
+    if p.cut is .Some(id) && p.block(id) is .None { p.cut = .None }
+    p.match_typed()
+    if p.running is .Some(run) && p.live() != .Some(run.id) { p.end_timer(now) }
+    p.start_timer(now)
+    if p.took.len() > p.blocks.len() + 64 {
+        let oldest = if p.blocks.is_empty() { std.u64.MAX } else { p.blocks[0].id }
+        p.took = p.took.filter { run => run.id >= oldest }
+        p.said = p.said.filter { said => said.id >= oldest }
+    }
+    if !p.marked.is_empty() {
+        let first = if p.blocks.is_empty() { std.u64.MAX } else { p.blocks[0].id }
+        p.marked = p.marked.filter { id => id >= first }
+    }
+    if p.picked is .Some(id) && p.block(id) is .None { p.picked = .None }
+    if p.hovered is .Some(id) && p.block(id) is .None { p.hovered = .None }
+}
+
+priv fn TermPane.live(p: TermPane) -> Option<u64> {
+    if p.blocks.is_empty() || p.exit_status is .Some(_) { return .None }
+    let last = p.blocks[p.blocks.len() - 1]
+    if last.done { .None } else { .Some(last.id) }
+}
+
+priv fn TermPane.start_timer(mut p: TermPane, now: u64) {
+    if p.live() is .Some(id) && p.running is .None {
+        p.running = .Some(Run { id, ns: now })
+        p.elapsed = 0
+    }
+}
+
+pub fn TermPane.see_start(mut p: TermPane, now: u64) {
+    if collect_blocks(p.state.term.primary, p.cut, mut p.blocks) >= p.newest { p.start_timer(now) }
+}
+
+pub fn TermPane.end_timer(mut p: TermPane, now: u64) {
+    let .Some(run) = std.mem.replace(mut p.running, .None) else { return }
+    let took = Run { id: run.id, ns: now.saturating_sub(run.ns) }
+    p.took.push(took)
+    p.ended = .Some(took)
+}
+
+priv fn TermPane.forget_blocks(mut p: TermPane) {
+    p.took = []
+    p.said = []
+    p.marked = []
+    p.matched = 0
+    p.cut = .None
+    p.running = .None
+    p.picked = .None
+    p.hovered = .None
+}
+
+pub fn TermPane.hear(mut p: TermPane, command: str, abroad: bool) {
+    if p.typed.len() >= TYPED_MAX { p.typed = p.typed[1..].to_vec() }
+    p.typed.push(Said { id: 0, text: command.clone(), abroad })
+}
+
+priv fn TermPane.match_typed(mut p: TermPane) {
+    let (i, k) = (p.blocks.len(), p.typed.len())
+    let newest = p.matched
+    while i > 0 && p.blocks[i - 1].id > p.matched {
+        i -= 1
+        newest = std.num.max(newest, p.blocks[i].id)
+        if k == 0 { continue }
+        k -= 1
+        if shows_all(p.shown_command(p.blocks[i]), p.typed[k].text, p.blocks[i].input is .Some(_)) { p.said.push(Said { id: p.blocks[i].id, ..p.typed[k].clone() }) }
+    }
+    if newest > p.matched { p.typed = [] }
+    p.matched = newest
+}
+
+pub fn shows_all(shown: str, typed: str, from_start: bool) -> bool {
+    let rows = shown.lines()
+    let lines = typed.trim().lines()
+    if typed.trim().is_empty() || lines.len() > rows.len() { return false }
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        let at = rows[i].find(line) catch { NotFound {} => return false }
+        let rest = rows[i][at + line.len()..]
+        if (from_start && i == 0 && at > 0) || !(rest.trim().is_empty() || rest.starts_with("  ")) { return false }
+    }
+    true
+}
+
+pub fn TermPane.block(p: TermPane, id: u64) -> Option<Block> {
+    for b in p.blocks {
+        if b.id == id { return .Some(b) }
+    }
+    .None
+}
+
+pub fn TermPane.duration(p: TermPane, id: u64) -> Option<u64> {
+    for run in p.took {
+        if run.id == id { return .Some(run.ns) }
+    }
+    .None
+}
+
+pub fn TermPane.top_row(p: TermPane) -> u64 {
+    p.state.snap.scroll.scrollback_len.saturating_sub(p.state.snap.scroll.viewport_offset)
+}
+
+pub fn TermPane.shows_blocks(p: TermPane) -> bool {
+    !p.blocks.is_empty() && p.state.snap.screen is .Primary
+}
+
+pub fn TermPane.takes_keys(p: TermPane) -> bool {
+    p.shows_blocks() && p.state.overlay is .None
+}
+
+pub fn TermPane.takes_clicks(p: TermPane) -> bool {
+    p.takes_keys() && p.state.term.modes().mouse_tracking is .None
+}
+
+pub fn TermPane.block_at(p: TermPane, y: f32) -> Option<Block> {
+    if y >= p.rect.y && y < p.rect.y + PIN_H && p.pinned() is .Some(pin) { return .Some(pin) }
+    let local = y - p.rect.y - p.state.metrics.pad_y
+    if !p.takes_clicks() || local < 0.0 { return .None }
+    let row = (local / p.state.metrics.cell_h).to_u64()
+    if row >= p.state.snap.size.rows { return .None }
+    let at = p.top_row() + row
+    for b in p.blocks {
+        if at >= b.start && at < b.end { return .Some(b) }
+    }
+    .None
+}
+
+pub fn TermPane.pinned(p: TermPane) -> Option<Block> {
+    if !p.takes_clicks() || p.state.snap.scroll.viewport_offset == 0 { return .None }
+    let top = p.top_row()
+    let m = p.state.metrics
+    let covered = top + ((PIN_H - m.pad_y) / m.cell_h).to_u64()
+    if p.state.selection is .Some(sel) && sel.ordered().0.abs_row <= covered && sel.ordered().1.abs_row >= top { return .None }
+    let i = std.slice.partition_point(p.blocks.view_of()) { b => b.start < top }
+    if i == 0 { return .None }
+    let b = p.blocks[i - 1]
+    if b.end > top && b.output is .Some(row) && row <= top && (p.cut != .Some(b.id) || p.said_text(b.id) is .Some(_)) { .Some(b) } else { .None }
+}
+
+pub fn TermPane.pin_at(p: TermPane, x: f32, y: f32) -> Option<Block> {
+    let local = y - p.rect.y
+    if local < 0.0 || local >= PIN_H || x >= p.rect.x + p.rect.w - SCROLLBAR_W || p.tool_at(x, y) is .Some(_) { return .None }
+    p.pinned()
+}
+
+pub fn TermPane.tools_y(p: TermPane, b: Block) -> f32 {
+    let m = p.state.metrics
+    let least = if p.pinned() is .Some(pin) {
+        if pin.id == b.id { return (PIN_H - TOOL_H) * 0.5 }
+        PIN_H
+    } else {
+        0.0
+    }
+    std.f32.max(least, m.pad_y + b.start.saturating_sub(p.top_row()).to_f32() * m.cell_h + (m.cell_h - TOOL_H) * 0.5)
+}
+
+pub fn TermPane.tool_at(p: TermPane, x: f32, y: f32) -> Option<Tool> {
+    if !p.takes_clicks() { return .None }
+    let .Some(id) = p.hovered else { return .None }
+    if p.shown_tools != p.hovered { return .None }
+    let .Some(b) = p.block(id) else { return .None }
+    if b.end <= p.top_row() || b.start >= p.top_row() + p.state.snap.size.rows { return .None }
+    let dy = y - p.rect.y - p.tools_y(b)
+    if dy < 0.0 || dy >= TOOL_H { return .None }
+    let from_right = p.rect.x + p.rect.w - TOOL_RIGHT - TOOL_PAD - x
+    if from_right < 0.0 { return .None }
+    if from_right < TOOL_OUTPUT_W { return .Some(.Copy(.Output)) }
+    if from_right < TOOL_OUTPUT_W + TOOL_COMMAND_W { return .Some(.Copy(.Command)) }
+    if from_right < TOOL_OUTPUT_W + TOOL_COMMAND_W + TOOL_AGAIN_W { return .Some(.Again) }
+    .None
+}
+
+pub fn TermPane.text_between(p: TermPane, from: vt.AbsPoint, to: vt.AbsPoint) -> str {
+    let sel = vt.Selection { anchor: from, focus: to, kind: .Char }
+    vt.selection_extract_text(p.state.term.primary, sel)
+}
+
+pub fn TermPane.said_text(p: TermPane, id: u64) -> Option<str> {
+    for said in p.said {
+        if said.id == id && !(said.abroad && p.block(id) is .Some(b) && !shows_all(p.shown_command(b), said.text, b.input is .Some(_))) { return .Some(said.text.clone()) }
+    }
+    .None
+}
+
+pub fn TermPane.command_text(p: TermPane, b: Block) -> str {
+    p.said_text(b.id) ?? p.shown_command(b)
+}
+
+pub fn TermPane.run_again(mut p: TermPane, id: Option<u64>, now: u64) -> bool {
+    if !p.takes_keys() { return false }
+    let .Some(b) = p.block(id ?? p.blocks[p.blocks.len() - 1].id) else { return false }
+    if p.said_text(b.id) is .Some(text) {
+        p.offer(text, if p.said.any({ said => said.id == b.id && said.abroad == p.guests.is_empty() }) { .Insert } else { .Again }, now)
+    } else if !p.shown_command(b).is_empty() {
+        p.offer(p.shown_command(b), .Insert, now)
+    }
+    true
+}
+
+priv fn TermPane.shown_command(p: TermPane, b: Block) -> str {
+    let output = b.output ?? b.end
+    let from = b.input ?? vt.AbsPoint { abs_row: b.start, col: 0 }
+    if output <= from.abs_row { return "" }
+    let last_col = p.state.term.cols().saturating_sub(1)
+    p.text_between(from, vt.AbsPoint { abs_row: output - 1, col: last_col }).trim().clone()
+}
+
+priv fn TermPane.output_text(p: TermPane, b: Block) -> str {
+    let output = b.output ?? b.end
+    let stop = b.stop ?? vt.AbsPoint { abs_row: b.end, col: 0 }
+    if stop.col == 0 && stop.abs_row <= output { return "" }
+    let last_col = p.state.term.cols().saturating_sub(1)
+    let edge = row_text(p.state.term.primary, stop.abs_row, last_col, last_col)
+    let to = if stop.col == last_col && edge != "%" && edge != "#" {
+        stop
+    } else if stop.col > 0 {
+        vt.AbsPoint { abs_row: stop.abs_row, col: stop.col - 1 }
+    } else {
+        vt.AbsPoint { abs_row: stop.abs_row.saturating_sub(1), col: last_col }
+    }
+    if to.abs_row < output { return "" }
+    let text = p.text_between(vt.AbsPoint { abs_row: output, col: 0 }, to)
+    let n = text.len()
+    while n > 0 && (text.byte(n - 1) == '\n' || text.byte(n - 1) == ' ') { n -= 1 }
+    text[0..n].clone()
+}
+
+pub fn TermPane.lines_seen(p: TermPane, id: u64) -> LinesSeen {
+    let term = p.state.term
+    let .Some(b) = p.block(id) else { return LinesSeen {} }
+    LinesSeen { cols: term.cols(), end: b.end, turn: if b.done { 0 } else { term.generation } }
+}
+
+pub fn TermPane.output_choices(mut p: TermPane, id: u64) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    let .Some(b) = p.block(id) else { return out }
+    if p.state.term.primary.pages.cold_count > 0 { p.state.term.decompress_all_scrollback() }
+    let gone = p.state.term.primary.evicted_rows
+    let row = b.output ?? b.end
+    for line in p.output_text(b).split("
+") {
+        if !line.trim().is_empty() { out.push(Choice { label: one_line(line), text: line.clone(), act: .Row { block: id, row: gone + row } }) }
+        row = p.line_end(row) + 1
+    }
+    out
+}
+
+priv fn TermPane.line_end(p: TermPane, row: u64) -> u64 {
+    let screen = p.state.term.primary
+    let last = screen.live_abs_row(p.state.term.rows() - 1)
+    let end = row
+    while end < last && screen.row_meta(end).is_wrapped() { end += 1 }
+    end
+}
+
+pub fn TermPane.show_line(mut p: TermPane, id: u64, at: u64) {
+    if !p.takes_keys() { return }
+    let gone = p.state.term.primary.evicted_rows
+    let row = at.saturating_sub(gone)
+    if at < gone || !(p.block(id) is .Some(b) && row < b.end) {
+        p.tell("This line is no longer there")
+        return
+    }
+    let last_col = p.state.term.cols().saturating_sub(1)
+    p.picked = .None
+    p.scroll_to(row.saturating_sub(p.state.term.rows() / 2))
+    p.set_selection(.Some(vt.Selection { anchor: vt.AbsPoint { abs_row: row, col: 0 }, focus: vt.AbsPoint { abs_row: p.line_end(row), col: last_col }, kind: .Line }))
+}
+
+pub fn TermPane.block_text(p: TermPane, b: Block, part: BlockPart) -> str {
+    match part {
+        .Command => p.command_text(b)
+        .Output => p.output_text(b)
+        .Both => {
+            let out = p.output_text(b)
+            let text = p.command_text(b)
+            if text.is_empty() { return out }
+            if !out.is_empty() { text.push("\n$out") }
+            text
+        }
+    }
+}
+
+pub fn TermPane.chosen_block(p: TermPane) -> Option<Block> {
+    if p.takes_keys() { p.block(p.picked ?? p.blocks[p.blocks.len() - 1].id) } else { .None }
+}
+
+pub fn TermPane.copy_block(mut p: TermPane, part: BlockPart) -> bool {
+    let .Some(found) = p.chosen_block() else { return false }
+    p.outbox.push(.CopyText(p.block_text(found, part)))
+    p.tell("Copied to the clipboard")
+    true
+}
+
+pub fn TermPane.press_tool(mut p: TermPane, tool: Tool, now: u64) {
+    let .Some(id) = p.hovered else { return }
+    let .Some(b) = p.block(id) else { return }
+    match tool {
+        .Again => { let _ = p.run_again(.Some(id), now) }
+        .Copy(part) => {
+            p.outbox.push(.CopyText(p.block_text(b, part)))
+            p.copied = .Some(part)
+        }
+    }
+}
+
+pub fn TermPane.hover_block(mut p: TermPane, at: Option<Press>) -> bool {
+    let (hovered, hot) = (p.hovered, p.hot)
+    p.hot = if at is .Some(here) { p.tool_at(here.x, here.y) } else { .None }
+    if p.hot is .None {
+        p.hovered = if at is .Some(here) && p.block_at(here.y) is .Some(b) { .Some(b.id) } else { .None }
+    }
+    if hovered != p.hovered { p.copied = .None }
+    hovered != p.hovered || hot != p.hot
+}
+
+pub fn TermPane.pick(mut p: TermPane, id: Option<u64>) {
+    p.picked = if p.picked == id { .None } else { id }
+}
+
+pub fn TermPane.step_block(mut p: TermPane, dir: i64) -> bool {
+    if !p.takes_keys() { return false }
+    p.state.term.clear_selection()
+    p.state.selection = .None
+    p.state.snap_dirty = true
+    let n = p.blocks.len()
+    let next: Option<u64> = match p.picked_index() {
+        .None => if dir < 0 { .Some(n - 1) } else { .None }
+        .Some(i) => if dir < 0 { .Some(i.saturating_sub(1)) } else if i + 1 < n { .Some(i + 1) } else { .None }
+    }
+    if next is .Some(i) {
+        p.picked = .Some(p.blocks[i].id)
+        p.reveal(p.blocks[i])
+    } else {
+        p.picked = .None
+        p.state.term.scroll(.Bottom)
+    }
+    true
+}
+
+priv fn TermPane.picked_index(p: TermPane) -> Option<u64> {
+    for i in 0..p.blocks.len() {
+        if p.picked == .Some(p.blocks[i].id) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn TermPane.go_to(mut p: TermPane, i: u64) {
+    p.state.term.clear_selection()
+    p.state.selection = .None
+    p.state.snap_dirty = true
+    p.picked = .Some(p.blocks[i].id)
+    p.reveal(p.blocks[i])
+}
+
+pub fn TermPane.mark(mut p: TermPane) -> bool {
+    if !p.takes_keys() { return false }
+    let id = p.picked ?? p.blocks[p.blocks.len() - 1].id
+    if p.marked.contains(id) { p.marked = p.marked.filter { other => other != id } } else { p.marked.push(id) }
+    true
+}
+
+pub fn TermPane.step_marked(mut p: TermPane) -> bool {
+    if !p.takes_keys() { return false }
+    let n = p.blocks.len()
+    let from = p.picked_index() ?? n
+    for back in 1..=n {
+        let i = (from + n - back) % n
+        if p.marked.contains(p.blocks[i].id) {
+            p.go_to(i)
+            return true
+        }
+    }
+    p.tell("No bookmarks, Cmd+B adds one")
+    true
+}
+
+pub fn TermPane.step_failed(mut p: TermPane, dir: i64) -> bool {
+    if !p.takes_keys() { return false }
+    let n = p.blocks.len()
+    let i = p.picked_index() ?? n
+    while if dir < 0 { i > 0 } else { i + 1 < n } {
+        i = if dir < 0 { i - 1 } else { i + 1 }
+        if p.blocks[i].failed() {
+            p.go_to(i)
+            return true
+        }
+    }
+    p.tell(if dir < 0 { "No failed commands above" } else { "No failed commands below" })
+    true
+}
+
+pub fn Block.failed(b: Block) -> bool {
+    b.exit_code is .Some(code) && code != 0
+}
+
+pub fn TermPane.tell(mut p: TermPane, text: str) {
+    p.notice = text.clone()
+    p.notice_until = 0
+    p.state.dirty = true
+}
+
+pub fn TermPane.tick_notice(mut p: TermPane, now: u64) {
+    if p.notice.is_empty() { return }
+    if p.notice_until == 0 {
+        p.notice_until = now + std.num.max(NOTICE_NS, p.notice.len() * NOTICE_BYTE_NS)
+    } else if now >= p.notice_until {
+        p.notice = ""
+        p.notice_until = 0
+        p.state.dirty = true
+    }
+}
+
+pub fn TermPane.timed(p: TermPane) -> Option<Run> {
+    if p.visible && p.takes_keys() { p.running } else { .None }
+}
+
+pub fn TermPane.tick_timer(mut p: TermPane, now: u64) {
+    let .Some(run) = p.timed() else { return }
+    let secs = now.saturating_sub(run.ns) / SECOND_NS
+    if secs == p.elapsed { return }
+    p.elapsed = secs
+    p.state.dirty = true
+}
+
+pub fn TermPane.reveal(mut p: TermPane, b: Block) {
+    let back = p.state.term.scrollback_len()
+    let top = back.saturating_sub(p.state.term.viewport_offset())
+    let rows = p.state.term.rows()
+    let want = if b.start < top { b.start } else if b.end > top + rows { std.num.min(b.start, b.end - rows) } else { return }
+    p.scroll_to(want)
+}
+
+priv fn TermPane.scroll_to(mut p: TermPane, top: u64) {
+    p.state.term.scroll(.Delta(p.state.term.scrollback_len().saturating_sub(top).to_i64() - p.state.term.viewport_offset().to_i64()))
+}
+
+pub fn format_duration(ns: u64) -> str {
+    let tenths = ns / 100_000_000
+    let secs = tenths / 10
+    if secs < 60 { return "$secs.${tenths % 10}s" }
+    if secs < 3600 { return "${secs / 60}m ${secs % 60}s" }
+    "${secs / 3600}h ${secs / 60 % 60}m"
+}
+
+pub fn TermPane.block_note(p: TermPane, b: Block) -> str {
+    if p.marked.contains(b.id) { "★ ${p.run_note(b)}".trim().clone() } else { p.run_note(b) }
+}
+
+priv fn TermPane.run_note(p: TermPane, b: Block) -> str {
+    if p.running is .Some(run) && run.id == b.id {
+        return if p.elapsed == 0 { "" } else if p.elapsed < 60 { "${p.elapsed}s" } else { format_duration(p.elapsed * SECOND_NS) }
+    }
+    let failed = b.failed()
+    let took = p.duration(b.id) ?? 0
+    let time = if took >= NOTE_MIN_NS { format_duration(took) } else { "" }
+    if !failed { return time }
+    let exit = "exit ${b.exit_code ?? 0}"
+    if time.is_empty() { exit } else { "$exit · $time" }
+}
+
+priv fn TermPane.row_end(p: TermPane, row: u64) -> u64 {
+    let end: u64 = 0
+    if row >= p.state.snap.rows.len() { return 0 }
+    for run in p.state.snap.rows[row].runs {
+        if !run.text.trim().is_empty() { end = std.num.max(end, run.end_col) }
+    }
+    end
+}
+
+pub fn draw_blocks(p: TermPane, ch: ChromePalette, w: f32, mut v: ui.View<u8>) {
+    if !p.takes_keys() { return }
+    let m = p.state.metrics
+    let top = p.top_row()
+    let bottom = top + p.state.snap.size.rows
+    v.col("blocks", ui.Box.fill()) { mut v =>
+        v.decorative()
+        for b in p.blocks {
+            if b.end <= top || b.start >= bottom { continue }
+            let y0 = m.pad_y + b.start.saturating_sub(top).to_f32() * m.cell_h
+            let y1 = m.pad_y + (std.num.min(b.end, bottom) - top).to_f32() * m.cell_h
+            let failed = b.failed()
+            let picked = p.picked == .Some(b.id)
+            let body = ui.Rect.new(0.0, y0, w, y1 - y0)
+            if picked {
+                let _ = v.paint_rect(ui.PaintRect { at: body, fill: c_ui(ch.tab_text, 0.014), border_w: 1.0, border_color: c_ui(ch.tab_text, 0.35) })
+            } else if failed {
+                let _ = v.paint_rect(ui.PaintRect { at: body, fill: c_ui(ch.danger, 0.018) })
+            }
+            let marked = p.marked.contains(b.id)
+            if marked || failed || !b.done {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y0, if marked { 3.0 } else { 2.0 }, y1 - y0), fill: c_ui(if marked { ch.bell } else if failed { ch.danger } else { ch.tab_muted }) })
+            }
+            if b.start > top && !picked { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y0, w, 1.0), fill: c_ui(ch.divider) }) }
+            if b.start >= top {
+                let note = p.block_note(b)
+                let free_from = m.pad_x + (p.row_end(b.start - top) + 2).to_f32() * m.cell_w
+                if !note.is_empty() && p.hovered != .Some(b.id) && free_from < w - TOOL_RIGHT - note.len().to_f32() * 7.5 {
+                    let _ = v.paint_text(note, ui.PaintText {
+                        at: ui.Rect.new(w - TOOL_RIGHT - NOTE_W, y0, NOTE_W, m.cell_h)
+                        color: c_ui(if failed { ch.danger } else { ch.tab_muted })
+                        font: ui.Font.aligned(12.0, ui.FACE_TABULAR_MONO, .Right)
+                    })
+                }
+            }
+        }
+    }
+    if p.pinned() is .Some(b) { draw_pinned(p, b, ch, w, mut v) }
+    if p.hovered is .Some(id) && p.takes_clicks() && p.block(id) is .Some(b) && b.end > top && b.start < bottom { draw_tools(p, b, ch, mut v) }
+}
+
+priv fn draw_pinned(p: TermPane, b: Block, ch: ChromePalette, w: f32, mut v: ui.View<u8>) {
+    let m = p.state.metrics
+    let note = if p.hovered == .Some(b.id) { "" } else { p.block_note(b) }
+    let color = c_ui(if b.failed() { ch.danger } else { ch.tab_muted })
+    let back = v.style(ui.Style { bg: .Some(c_ui(ch.bar_bg)), overlay: true, blocks_input: false, pad: ui.Insets { left: m.pad_x, top: 0.0, right: TOOL_RIGHT, bottom: 0.0 } })
+    let line = v.style(ui.Style { bg: .Some(c_ui(ch.bar_border)), overlay: true, blocks_input: false })
+    let pt = std.f32.min(p.state.font_size_pt, PIN_PT)
+    let room = w - m.pad_x * 2.0 - TOOL_RIGHT - (if note.is_empty() { 0.0 } else { NOTE_W })
+    let cols = (room * p.state.font_size_pt / (m.cell_w * pt)).to_u64()
+    v.col("pinned", ui.Box { w: .Fixed { pt: w - m.pad_x }, h: .Fill, gap: 0.0 }) { mut v =>
+        v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: PIN_H - 1.0 }, align: .Center, gap: 0.0, style: back }) { mut v =>
+            v.text("command", ui.tokens.fit(one_line(p.command_text(b)), std.num.max(cols, 1), .Right), v.style(ui.Style { color: .Some(c_ui(ch.tab_text)), font: ui.Font.sized(pt, p.state.mono_face) }))
+            v.spacer("gap", .Fill, .Hug)
+            if !note.is_empty() { v.text("note", note, v.style(ui.Style { color: .Some(color), font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO) })) }
+        }
+        v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line })
+    }
+}
+
+priv fn draw_tools(p: TermPane, b: Block, ch: ChromePalette, mut v: ui.View<u8>) {
+    let note = p.block_note(b)
+    let place = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: p.tools_y(b), right: TOOL_RIGHT, bottom: 0.0 } })
+    let pill = v.style(ui.Style {
+        bg: .Some(c_ui(ch.bar_bg))
+        border: .Some(c_ui(ch.bar_border))
+        border_w: 1.0
+        radius: 7.0
+        corners: .Squircle
+        pad: ui.Insets.xy(TOOL_PAD, 0.0)
+        overlay: true
+        blocks_input: false
+    })
+    let failed = b.failed()
+    let note_st = v.style(ui.Style {
+        color: .Some(c_ui(if failed { ch.danger } else { ch.tab_muted }))
+        font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO)
+        text_trim: .Cap
+        pad: ui.Insets.xy(6.0, 0.0)
+    })
+    v.col("block_tools", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .Start, style: place }) { mut v =>
+        v.row("pill", ui.Box { w: .Hug, h: .Fixed { pt: TOOL_H }, align: .Center, gap: 0.0, style: pill }) { mut v =>
+            if !note.is_empty() { v.text("note", note, note_st) }
+            draw_tool(mut v, "again", if p.said_text(b.id) is .Some(_) { "Run again" } else { "Insert" }, TOOL_AGAIN_W, p.hot == .Some(.Again), ch)
+            draw_tool(mut v, "command", if p.copied == .Some(.Command) { "Copied" } else { "Copy command" }, TOOL_COMMAND_W, p.hot == .Some(.Copy(.Command)), ch)
+            draw_tool(mut v, "output", if p.copied == .Some(.Output) { "Copied" } else { "Copy output" }, TOOL_OUTPUT_W, p.hot == .Some(.Copy(.Output)), ch)
+        }
+    }
+}
+
+priv fn draw_tool(mut v: ui.View<u8>, key: str, label: str, w: f32, hot: bool, ch: ChromePalette) {
+    let back = v.style(ui.Style { bg: if hot { .Some(c_ui(ch.pill_hover_bg)) } else { .None }, radius: 5.0, corners: .Squircle })
+    let st = v.style(ui.Style {
+        color: .Some(c_ui(ch.tab_text))
+        font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
+        text_trim: .Cap
+    })
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: TOOL_H - TOOL_PAD * 2.0 }, align: .Center, justify: .Center, style: back }) { mut v => v.text("t", label, st) }
+}

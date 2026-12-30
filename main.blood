@@ -1,0 +1,483 @@
+namespace term
+
+priv const FIRST_BYTES: u64 = 8_192
+priv const COLS: f32 = 100.0
+priv const ROWS: f32 = 30.0
+priv const FRAME_NS: u64 = 8_000_000
+priv const IDLE_MS: u64 = 60_000
+priv const EVENT_CAP: u64 = 32
+priv const CAPTURE_NS: u64 = 450_000_000
+
+priv fn on(mut _unit: u8, move _msg: u8, move cmds: ui.Cmds<u8>) -> ui.Cmds<u8> { cmds }
+
+priv fn open_target(target: ui.terminal.LinkTarget) needs { ui.desktop.Host, std.sys.Stdio } {
+    try {
+        match target {
+            .Url(url) => ui.desktop.open_url(url)?
+            .File { path, .. } => ui.desktop.reveal_file(path)?
+        }
+    } catch {
+        e => std.sys.Stdio.eprintln("term: cannot open link: $e")
+    }
+}
+
+priv fn open_text(file: str) needs { std.sys.Process, std.sys.Stdio } {
+    let command = std.sys.command("/usr/bin/open")
+    command.args = ["-t", file.clone()]
+    try { let _ = std.sys.Process.run(command)? } catch {
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("term: cannot open $file: ${std.text.show(kind)}")
+        std.sys.Nonzero { .. } => std.sys.Stdio.eprintln("term: cannot open $file")
+    }
+}
+
+pub fn TermPane.send(mut p: TermPane, bytes: [u8]) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let .Some(s) = std.mem.replace(mut p.session, .None) else { return }
+    let sent = try { let _ = s.send(bytes)? }
+    p.adopt(move s)
+    sent?
+}
+
+pub fn TermPane.flush_tx(mut p: TermPane) -> bool needs { pty.PtySys, std.os.Libc, std.sys.Stdio } {
+    let idle = if p.session is .Some(s) { !s.has_pending_tx() } else { true }
+    if idle { return false }
+    let .Some(s) = std.mem.replace(mut p.session, .None) else { return false }
+    try { let _ = s.flush_tx()? } catch {
+        std.sys.IoError { kind, .. } => {
+            report("pty write failed", kind)
+            s.clear_tx()
+        }
+    }
+    let pending = s.has_pending_tx()
+    p.adopt(move s)
+    pending
+}
+
+pub fn Workspace.dispatch(mut ws: Workspace, sh: ui.Window, now: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Stdio } {
+    for i in 0..ws.panes.len() {
+        while !ws.panes[i].outbox.is_empty() || ws.panes[i].replay(now) {
+            let batch = std.mem.replace(mut ws.panes[i].outbox, [])
+            for action in move batch {
+                ws.act(i, move action, sh, now) catch { std.sys.IoError { kind, .. } => report("pty write failed", kind) }
+            }
+            ws.panes[i].send_hooks()
+        }
+    }
+}
+
+priv fn Workspace.act(mut ws: Workspace, i: u64, move action: ui.terminal.PaneAction, sh: ui.Window, now: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Stdio } fails { std.sys.IoError } {
+    match move action {
+        .SendBytes(bytes) => ws.panes[i].send(bytes.view_of())?
+        .ResizePty { size, pixels } => {
+            if ws.panes[i].session is .Some(s) { s.resize(size, pixels)? }
+        }
+        .CopyText(text) => { let _ = sh.clipboard_write(text) }
+        .RequestPaste => {
+            if sh.clipboard_read() is .Some(clip) && !clip.is_empty() { ws.panes[i].put(clip, now) }
+        }
+        .OpenLink(target) => open_target(target)
+        .Bell => {
+            if ws.panes[i].visible { let _ = sh.haptic(ui.HAPTIC_GENERIC) } else {
+                ws.panes[i].bell = true
+                ws.dirty = true
+            }
+        }
+        .TitleChanged(title) => {
+            ws.panes[i].title = title
+            ws.dirty = true
+        }
+        .CwdChanged(cwd) => {
+            ws.panes[i].move_to(ui.terminal.strip_file_uri_cwd(cwd))
+            ws.dirty = true
+        }
+        .OscExt(ext) => { if ext is .ContextSignal(signal) { ws.learn(i, signal, now) } }
+        .TmuxControl(_) => {}
+    }
+}
+
+pub fn TermPane.paste(mut p: TermPane, clip: str, now: u64) {
+    p.state.handle_input(ui.terminal.PaneInput.Paste(clip.clone()), now, mut p.outbox)
+}
+
+pub fn TermPane.pump(mut p: TermPane, link: view Mutex<Hub>, limits: ui.terminal.KittyTransferLimits, now: u64) -> bool needs { ui.terminal.KittyTransferSys } {
+    let ended = p.rx.is_empty() && take(link, p.id, mut p.rx)
+    if p.rx.len() == 0 { return ended }
+    let from: u64 = 0
+    while p.newest > 0 && p.running is .None && from < p.rx.len() {
+        let to = std.num.min(from + FIRST_BYTES, p.rx.len())
+        p.state.feed_local_deferred(p.rx.view_of()[from..to], now, limits, mut p.outbox)
+        p.see_start(now)
+        from = to
+    }
+    if from == 0 {
+        p.state.feed_local_deferred(p.rx.view_of(), now, limits, mut p.outbox)
+        p.rx.clear()
+    } else {
+        let rest = p.rx.view_of()[from..].to_vec()
+        p.rx.clear()
+        p.rx.push_bytes(rest)
+    }
+    p.see_command()
+    false
+}
+
+pub fn Workspace.pump(mut ws: Workspace, link: view Mutex<Hub>, mut sh: ui.Window, now: u64) needs { ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
+    let ended: Vec<u64> = []
+    let i: u64 = 0
+    while i < ws.panes.len() {
+        if ws.panes[i].pump(link, ws.limits, now) { ended.push(ws.panes[i].id) }
+        if !ws.panes[i].rx.is_empty() {
+            ws.dispatch(sh, now)
+            ws.panes[i].track(now)
+            let _ = ws.panes[i].pump(link, ws.limits, now)
+        }
+        i += 1
+    }
+    ws.dispatch(sh, now)
+    for id in ended {
+        if !ws.hold {
+            ws.close_pane(link, id, mut sh, now)
+        } else if ws.pane_index(id) is .Some(i) {
+            detach(link, id)
+            ws.panes[i].finish(now)
+            ws.dirty = true
+        }
+    }
+}
+
+pub fn TermPane.finish(mut p: TermPane, now: u64) needs { pty.PtySys, std.os.Libc } {
+    p.stop_editing(now)
+    p.cross(0)
+    p.plain = .None
+    p.held = []
+    p.paused = 0
+    let .Some(s) = std.mem.replace(mut p.session, .None) else { return }
+    p.exit_status = .Some(match s.close() {
+        .Exited(code) => "Process exited (code $code)"
+        .Signaled(sig) => "Process terminated (signal $sig)"
+        .Unknown => "Process exited"
+    })
+    p.track(now)
+    p.end_timer(now)
+}
+
+pub fn TermPane.tick(mut p: TermPane, due: bool, now: u64) needs { pty.PtySys } {
+    let ready = if p.visible { due } else { now - p.ticked >= FRAME_NS }
+    if ready {
+        p.ticked = now
+        let secret = if p.session is .Some(s) { s.line_mode().is_password_prompt() } else { false }
+        if p.state.is_password_input() != secret { p.state.set_password_input(secret) }
+    }
+    if ready || !p.state.has_pending_snapshot() { p.state.tick(now, mut p.outbox) }
+    if ready { p.track(now) }
+    p.drop_late(now)
+    p.resume_editing(now)
+    p.tick_notice(now)
+    p.tick_timer(now)
+}
+
+pub fn TermPane.deadline(p: TermPane, now: u64) -> Option<u64> {
+    let next = p.next_late()
+    if p.paused > 0 { next = std.num.min(next, p.paused) }
+    if p.notice_until > 0 { next = std.num.min(next, p.notice_until) }
+    if p.timed() is .Some(run) { next = std.num.min(next, run.ns + (p.elapsed + 1) * SECOND_NS) }
+    if p.state.next_tick_deadline_ns(now) is .Some(at) { next = std.num.min(next, if p.visible { at } else { std.num.max(at, p.ticked + FRAME_NS) }) }
+    if next == std.u64.MAX { .None } else { .Some(next) }
+}
+
+pub fn Workspace.wants_frame(ws: Workspace, sh: ui.Window) -> bool {
+    if ws.dirty || sh.has_pending_submit() { return true }
+    for p in ws.panes {
+        if p.visible && (p.state.dirty || p.state.has_pending_snapshot()) { return true }
+    }
+    false
+}
+
+priv fn wait_ms(now: u64, deadline: Option<u64>) -> u64 {
+    let .Some(at) = deadline else { return IDLE_MS }
+    if at <= now { return 0 }
+    std.num.min((at - now + 999_999) / 1_000_000, IDLE_MS)
+}
+
+pub fn Workspace.next_deadline(ws: Workspace, now: u64) -> Option<u64> {
+    let best: Option<u64> = if ws.keep_at > 0 { .Some(ws.keep_at) } else { .None }
+    if ws.lines_due() is .Some(at) { best = .Some(std.num.min(at, best ?? at)) }
+    for p in ws.panes {
+        if p.deadline(now) is .Some(at) { best = .Some(std.num.min(at, best ?? at)) }
+    }
+    best
+}
+
+pub fn TermPane.prepare(mut p: TermPane, mut sh: ui.Window) needs { ui.WindowHost } {
+    if !p.visible { return }
+    p.state.flush_snapshot()
+    if p.state.has_pending_media_sync() { p.state.sync_gpu_media(mut sh) }
+    p.state.dirty = false
+}
+
+pub fn Workspace.prepare(mut ws: Workspace, mut sh: ui.Window) needs { ui.WindowHost } {
+    each_pane(mut ws.panes) { mut p => p.prepare(mut sh) }
+    ws.dirty = false
+}
+
+pub fn TermPane.presented(mut p: TermPane) {
+    if !p.visible { return }
+    p.state.mark_presented()
+    p.shown_tools = p.hovered
+}
+
+pub fn Workspace.presented(mut ws: Workspace) {
+    each_pane(mut ws.panes) { mut p => p.presented() }
+}
+
+pub fn Workspace.sync_window(mut ws: Workspace, mut sh: ui.Window) needs { ui.WindowHost } {
+    let .Some(i) = ws.active_index() else { return }
+    let title = if ws.panes[i].title.is_empty() { ws.pane_label(ws.panes[i].id) } else { ws.panes[i].title.clone() }
+    if title != ws.title {
+        let _ = sh.set_title(title)
+        ws.title = title
+    }
+    if ws.panel is .Some(p) {
+        let r = ws.panel_rect(p)
+        let typed = sh.measure_text(ws.shown_query(p, r), QUERY_PT, ws.faces.regular, "")
+        let _ = sh.set_ime_cursor(ui.ImeCursor.at(ui.Rect.new(r.x + PANEL_PAD + typed, r.y, 1.0, PANEL_HEAD_H), 0, 0))
+    } else if ws.panes[i].state.snap.cursor is .Visible { row, col, .. } {
+        let m = ws.metrics
+        let r = ws.panes[i].rect
+        let at = ui.Rect.new(r.x + m.pad_x + col.to_f32() * m.cell_w, r.y + m.pad_y + row.to_f32() * m.cell_h, m.cell_w, m.cell_h)
+        let _ = sh.set_ime_cursor(ui.ImeCursor.at(at, 0, 0))
+    }
+}
+
+pub fn Workspace.sync_cursor(mut ws: Workspace, mut sh: ui.Window) needs { ui.WindowHost } {
+    let want = ws.wanted_cursor()
+    if want != ws.cursor {
+        let _ = sh.set_cursor(want)
+        ws.cursor = want
+    }
+}
+
+pub fn Workspace.wanted_cursor(ws: Workspace) -> ui.PointerCursor {
+    if ws.active_tab >= ws.tabs.len() || ws.panel is .Some(_) { return .Default }
+    if ws.dragging_divider is .Some(d) { return divider_cursor(d.dir) }
+    if ws.y < TAB_BAR_H { return if ws.hovered_tab_hit is .None { .Default } else { .Pointer } }
+    let under = ws.pane_under_pointer()
+    if under is .Some(i) && ws.panes[i].tool_at(ws.x, ws.y) is .Some(_) { return .Pointer }
+    if hit_divider(ws.tabs[ws.active_tab].dividers.view_of(), ws.x, ws.y) is .Some(d) { return divider_cursor(d.dir) }
+    if under is .Some(i) && (ws.panes[i].pin_at(ws.x, ws.y) is .Some(_) || ws.panes[i].state.hover is .Some(_)) { return .Pointer }
+    .Text
+}
+
+priv fn divider_cursor(dir: SplitDir) -> ui.PointerCursor {
+    match dir {
+        .Horizontal => .ResizeEW
+        .Vertical => .ResizeNS
+    }
+}
+
+priv fn render(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace) needs { ui.WindowHost } {
+    ws.prepare(mut sh)
+    scene.invalidate()
+    let kind = scene.step_host_with(0, mut sh) { _u: u8, mut v => draw_workspace(ws, mut v) }
+    if !(kind is ui.engine.FrameKind.Idle) || sh.has_pending_submit() {
+        let active = scene.wants_frame()
+        let _ = sh.present(mut scene, kind, active)
+    }
+    ws.presented()
+    ws.sync_window(mut sh)
+    let _ = sh.flush_a11y()
+}
+
+priv fn ui_loop(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, link: view Mutex<Hub>) needs { ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let blank = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(EVENT_CAP, blank)
+    let last_frame: u64 = 0
+    let shown = false
+    loop {
+        let now = std.sys.Clock.now()
+        ws.pump(link, mut sh, now)
+        if ws.quit { return }
+        let due = now - last_frame >= FRAME_NS
+        each_pane(mut ws.panes) { mut p => p.tick(due, now) }
+        ws.refresh_lines(now)
+        ws.announce(now)
+        ws.dispatch(sh, now)
+        ws.keep(now)
+        if std.mem.replace(mut ws.edit_settings, false) { open_text(ws.setup.file) }
+        ws.sync_cursor(mut sh)
+        if due && ws.wants_frame(sh) {
+            render(mut sh, mut scene, mut ws)
+            last_frame = now
+            if !shown {
+                sh.set_visible(true)
+                shown = true
+            }
+        }
+        let wait = if arm(link) {
+            0
+        } else if ws.wants_frame(sh) {
+            wait_ms(now, .Some(last_frame + FRAME_NS))
+        } else {
+            wait_ms(now, ws.next_deadline(now))
+        }
+        each_pane(mut ws.panes) { mut p => if p.flush_tx() { wait = std.num.min(wait, 1) } }
+        let count: u64 = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, EVENT_CAP)
+            sh.poll_window(wait, mut into, mut scene, ui.OutlineText {})
+        }
+        for k in 0..count {
+            let ev = events.get(k)
+            if ev.kind == ui.engine.EV_QUIT { return }
+            let at = std.sys.Clock.now()
+            ws.on_event(ev, link, mut sh, at)
+            ws.dispatch(sh, at)
+            if ev.kind == ui.engine.EV_RESIZE {
+                let unit: u8 = 0
+                scene.input_with(mut unit, ui.Input.Resize { width: ws.win_w, height: ws.win_h }, { _u: u8, mut v => draw_workspace(ws, mut v) }, on)
+            }
+            if ws.quit { return }
+        }
+        if !sh.is_open() { return }
+    }
+}
+
+priv fn capture(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, link: view Mutex<Hub>, path: str) -> bool needs { ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
+    ws.hold = true
+    let end = std.sys.Clock.now() + CAPTURE_NS
+    while std.sys.Clock.now() < end {
+        let now = std.sys.Clock.now()
+        ws.pump(link, mut sh, now)
+        each_pane(mut ws.panes) { mut p => p.tick(true, now) }
+        ws.dispatch(sh, now)
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    for _ in 0..2 {
+        ws.prepare(mut sh)
+        scene.invalidate()
+        let kind = scene.step_host_with(0, mut sh) { _u: u8, mut v => draw_workspace(ws, mut v) }
+        let _ = sh.present_offscreen(mut scene, kind, false)
+        ws.presented()
+    }
+    sh.screenshot(path)
+}
+
+priv fn run(cfg: LaunchConfig) -> u8 needs { ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, HostWake, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, CliError } {
+    let setup = read_setup(settings_file())
+    if !setup.trouble.is_empty() { std.sys.Stdio.eprintln("term: ${setup.trouble}") }
+    let name = if cfg.theme.is_empty() { setup.settings.theme.clone() } else { cfg.theme.clone() }
+    let theme = if name.is_empty() { setup.themes[0].clone() } else { find_theme(setup.themes.view_of(), name) ?? fail CliError { message: unknown_theme(name, setup.themes.view_of()) } }
+    let pt = cfg.font_pt ?? setup.settings.font_size ?? DEFAULT_FONT_PT
+    let command: (str, Vec<str>) = if cfg.program is .Some(p) { (p.clone(), cfg.args.clone()) } else { resolve_shell() }
+    let program = command.0.clone()
+    let mode = if cfg.screenshot is .Some(_) {
+        ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x }
+    } else {
+        ui.SurfaceMode.Standard { start_hidden: true, tabbed: true, min_w_pt: MIN_WIN_W, min_h_pt: MIN_WIN_H }
+    }
+    let file = if setup.settings.restore_tabs { session_file(cfg) } else { "" }
+    let own = hold_session(file)
+    defer { if move own is .Some(lock) { lock.release() } }
+    let saved = if own is .Some(_) { read_session(file) } else { Saved {} }
+    let base = ui.terminal.CellMetrics.default_mono()
+    let sh = ui.Window.open(cfg.width_pt ?? COLS * base.cell_w, cfg.height_pt ?? ROWS * base.cell_h, cfg.title, theme.window_theme(), mode)
+    if !sh.is_open() {
+        std.sys.Stdio.eprintln("term: cannot open a window")
+        return 1
+    }
+    defer sh.close()
+    let family = if cfg.font_family.is_empty() { setup.settings.font.clone() } else { cfg.font_family.clone() }
+    let faces = bind_faces(mut sh, family)
+    let metrics = measure(sh, faces.regular, pt)
+    let room = sh.window_display()
+    let w = cfg.width_pt ?? saved_size(saved.width, MIN_WIN_W, room.map { move d => d.visible.lane(2) }) ?? std.f32.ceil(COLS * metrics.cell_w + metrics.pad_x * 2.0)
+    let h = cfg.height_pt ?? saved_size(saved.height, MIN_WIN_H, room.map { move d => d.visible.lane(3) }) ?? std.f32.ceil(ROWS * metrics.cell_h + metrics.pad_y * 2.0) + TAB_BAR_H
+    sh.set_logical_size(w.to_u32(), h.to_u32())
+    let scene = ui.Scene.open<u8>(512, w, h)
+    scene.prefer(.Instant)
+    defer scene.close()
+
+    let link = open_hub()?
+    defer close_hub(move link)
+    let ws = new_workspace(cfg, move command, faces, metrics, std.sys.Env.var("TMPDIR"), w, h)
+    defer ws.destroy(mut sh)
+    let trouble = setup.trouble.clone()
+    ws.start_with(move setup, theme, pt)
+    ws.color_emoji = sh.has_cap(ui.CAP_ICONS)
+    if ws.cwd.is_empty() { ws.cwd = home_for_finder() }
+    ws.shell_env = locale_env()
+    if cfg.blocks {
+        ws.signal_id = fresh_signal_id()
+        let (args, env) = shell_setup(program, ws.args.view_of(), ws.signal_id)
+        ws.args = args
+        for pair in env { ws.shell_env.push(pair.clone()) }
+    }
+    ws.guest_key = fresh_signal_id()
+    let now = std.sys.Clock.now()
+    if own is .Some(_) { ws.session = file.clone() }
+    if !cfg.fresh { ws.restore(link, saved, now) }
+    if cfg.demo {
+        let id = ws.add_demo_pane(ws.body())
+        ws.push_tab(id, now)
+    } else if ws.tabs.is_empty() {
+        ws.open_tab(link, now) catch {
+            std.sys.IoError { kind, .. } => {
+                report("cannot start $program", kind)
+                return 1
+            }
+        }
+    }
+    if trouble.is_empty() { ws.check_font(family) } else { ws.tell(trouble) }
+    let host = sh.host_handle()
+    let code: u8 = 0
+    scope {
+        let reader = fork { read_loop(host, link) }
+        if cfg.screenshot is .Some(path) {
+            if !capture(mut sh, mut scene, mut ws, link, path) {
+                std.sys.Stdio.eprintln("term: cannot write $path")
+                code = 1
+            }
+        } else {
+            ui_loop(mut sh, mut scene, mut ws, link)
+            ws.save_session()
+        }
+        link.with { mut h =>
+            h.stop = true
+            h.waker.wake()
+        }
+        std.tasks.Task.join_ok(move reader)
+    }
+    code
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host
+        std.os.Libc
+        pty.PtySys
+        ui.WindowHost
+        ui.terminal.KittyTransferSys
+        ui.desktop.DesktopSys
+        ui.desktop.Host.Live
+        HostWake
+        std.tasks.Tasks = std.tasks.PoolTasks
+    } {
+        std.sys.Process.ignore_sigpipe()
+        try {
+            let cfg = parse_args(std.os.args().view_of())?
+            if cfg.help || cfg.version {
+                std.sys.Stdio.write_out(if cfg.help { usage_text() } else { "term $VERSION\n" })?
+                0
+            } else {
+                run(cfg)?
+            }
+        } catch {
+            CliError { message } => {
+                std.sys.Stdio.eprintln("term: $message")
+                2
+            }
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("term: $path: ${std.text.show(kind)}")
+                1
+            }
+        }
+    }
+}

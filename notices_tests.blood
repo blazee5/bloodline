@@ -1,0 +1,274 @@
+namespace term
+
+priv const LONG_NS: u64 = 10_000_000_000
+
+priv fn long_run(mut ws: Workspace, text: str, end: str, from: u64, took: u64) needs { ui.desktop.Host, std.sys.Stdio } {
+    learned(mut ws, "$PROMPT_A$text$RUN_C", from)
+    learned(mut ws, "out\r\n$end$PROMPT_A", from + took)
+    ws.announce(from + took)
+}
+
+test "a long command that ends while the user is away sends one notification" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.desktop.Host.Memory } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        long_run(mut ws, "make", END_OK, 1, LONG_NS)
+        assert ui.desktop.MemoryDesktopCtrl.notifications().is_empty() && !ws.panes[0].bell
+        ws.focused = false
+        long_run(mut ws, "ls", END_OK, LONG_NS * 2, LONG_NS - 1)
+        assert ui.desktop.MemoryDesktopCtrl.notifications().is_empty()
+        long_run(mut ws, "make all", END_OK, LONG_NS * 4, 65_000_000_000)
+        ws.announce(LONG_NS * 20)
+        long_run(mut ws, "make bad", "\x1b]133;D;2\x07", LONG_NS * 30, LONG_NS)
+        let notes = ui.desktop.MemoryDesktopCtrl.notifications()
+        assert notes.len() == 2 && notes[0].title == "make all" && notes[0].body == "Finished in 1m 5s"
+        assert notes[1].title == "make bad" && notes[1].body == "Failed after 10.0s, exit 2" && notes[1].identifier == .Some("$NOTE_ID${ws.panes[0].id}")
+        long_run(mut ws, "echo ${"x".repeat(200)}", END_OK, LONG_NS * 40, LONG_NS)
+        ws.panes[0].typed = []
+        learned(mut ws, "$PROMPT_A$RUN_C", LONG_NS * 50)
+        learned(mut ws, "out\r\n$END_OK$PROMPT_A", LONG_NS * 60)
+        ws.announce(LONG_NS * 60)
+        let more = ui.desktop.MemoryDesktopCtrl.notifications()
+        assert more.len() == 4 && ui.tokens.str_width_with(more[2].title, .Unicode) == NOTE_CHARS && more[3].title == "Command finished"
+        assert ui.desktop.MemoryDesktopCtrl.badge_history().is_empty()
+        ws.destroy(mut sh)
+    }
+}
+
+test "a click on the notification opens the pane, and the Dock badge stands in when there is none" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.desktop.Host.Memory } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        let first = ws.panes[0].id
+        let opened = try { ws.open_tab(link, 1)? }
+        assert opened is .Ok(_)
+        assert ws.active_tab == 1
+        long_run(mut ws, "make", END_OK, 1, LONG_NS)
+        assert ws.panes[0].bell && ui.desktop.MemoryDesktopCtrl.notifications().is_empty()
+        ws.focused = false
+        long_run(mut ws, "make", END_OK, LONG_NS * 3, LONG_NS)
+        ui.desktop.MemoryDesktopCtrl.push_notification_click("$NOTE_ID$first")
+        ws.announce(LONG_NS * 5)
+        assert ws.active_tab == 1
+        ws.focused = true
+        ws.announce(LONG_NS * 5)
+        assert ws.active_tab == 0 && ws.tabs[0].active_pane == first && !ws.panes[0].bell
+        let split = try { ws.split_active(link, .Horizontal, 1)? }
+        assert split is .Ok(_)
+        let second = ws.tabs[0].active_pane
+        ws.toggle_zoom(1)
+        for id in ["x", "tabs-$first", "$NOTE_ID", "${NOTE_ID}99"] {
+            ui.desktop.MemoryDesktopCtrl.push_notification_click(id)
+            ws.announce(LONG_NS * 5)
+        }
+        assert second != first && ws.tabs[0].active_pane == second && ws.tabs[0].zoomed
+        ui.desktop.MemoryDesktopCtrl.push_notification_click("$NOTE_ID$second")
+        ws.announce(LONG_NS * 5)
+        assert ws.tabs[0].active_pane == second && ws.tabs[0].zoomed
+        ui.desktop.MemoryDesktopCtrl.push_notification_click("$NOTE_ID$first")
+        ws.announce(LONG_NS * 5)
+        assert ws.tabs[0].active_pane == first && !ws.tabs[0].zoomed && ws.panes[0].visible
+        ws.focused = false
+        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(.Unsupported))
+        long_run(mut ws, "make", END_OK, LONG_NS * 6, LONG_NS)
+        assert ui.desktop.MemoryDesktopCtrl.current_badge() == .Some("•")
+        ws.focused = true
+        ws.announce(LONG_NS * 8)
+        assert ui.desktop.MemoryDesktopCtrl.current_badge() is .None
+        ws.destroy(mut sh)
+    }
+}
+
+test "the command stays on top while its output is scrolled and a click goes back to it" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        let lines = ""
+        for i in 0..200 { lines.push("line $i\r\n") }
+        learned(mut ws, "${PROMPT_A}seq \\\r\n200$RUN_C$lines$END_OK${PROMPT_A}ls${RUN_C}a\r\n$END_OK$PROMPT_A", 1)
+        ws.prepare(mut sh)
+        assert ws.panes[0].pinned() is .None
+        ws.panes[0].state.term.scroll(.Delta(20))
+        ws.panes[0].state.snap_dirty = true
+        ws.panes[0].state.tick(2, mut ws.panes[0].outbox)
+        ws.prepare(mut sh)
+        let first = ws.panes[0].blocks[0]
+        assert ws.panes[0].pinned() is .Some(b) && b == first && ws.panes[0].command_text(first) == "seq \\\n200"
+        assert ws.panes[0].tools_y(first) == (PIN_H - TOOL_H) * 0.5
+        let r = ws.panes[0].rect
+        let right = r.x + r.w - 30.0
+        ws.on_event(pointer(ui.engine.EV_MOVE, right, r.y + 60.0), link, mut sh, 3)
+        ws.prepare(mut sh)
+        ws.presented()
+        assert ws.panes[0].tool_at(right, r.y + 10.0) is .Some(_) && ws.panes[0].pin_at(right, r.y + 10.0) is .None
+        learned(mut ws, "\x1b[?1000h", 3)
+        assert ws.panes[0].pinned() is .None
+        learned(mut ws, "\x1b[?1000l", 3)
+        ws.on_event(pointer(ui.engine.EV_MOVE, r.x + 40.0, r.y + 10.0), link, mut sh, 3)
+        assert ws.wanted_cursor() is .Pointer
+        ws.on_event(pointer(ui.engine.EV_MOVE, r.x + 40.0, r.y + 60.0), link, mut sh, 3)
+        assert ws.wanted_cursor() is .Text
+        assert ws.panes[0].pin_at(r.x + 40.0, r.y + PIN_H - 1.0) is .Some(_) && ws.panes[0].pin_at(r.x + 40.0, r.y + PIN_H) is .None && ws.panes[0].pin_at(r.x + 40.0, r.y - 1.0) is .None
+        for kind in [ui.engine.EV_MOVE, ui.engine.EV_DOWN, ui.engine.EV_UP] { ws.on_event(pointer(kind, r.x + 40.0, r.y + 10.0), link, mut sh, 3) }
+        ws.panes[0].state.tick(4, mut ws.panes[0].outbox)
+        ws.prepare(mut sh)
+        assert ws.panes[0].top_row() == first.start && ws.panes[0].pinned() is .None && ws.panes[0].picked is .None
+        ws.panes[0].state.term.scroll(.Delta(-1))
+        ws.panes[0].state.snap_dirty = true
+        ws.panes[0].state.tick(5, mut ws.panes[0].outbox)
+        ws.prepare(mut sh)
+        assert ws.panes[0].top_row() == first.start + 1 && ws.panes[0].pinned() is .None
+        ws.panes[0].state.term.scroll(.Delta(-1))
+        ws.panes[0].state.snap_dirty = true
+        ws.panes[0].state.tick(6, mut ws.panes[0].outbox)
+        ws.prepare(mut sh)
+        assert first.output == .Some(ws.panes[0].top_row()) && ws.panes[0].pinned() is .Some(_)
+        let id = ws.panes[0].id
+        let split = try { ws.split_active(link, .Vertical, 7)? }
+        assert split is .Ok(_)
+        ws.panes[0].state.tick(7, mut ws.panes[0].outbox)
+        ws.prepare(mut sh)
+        assert ws.tabs[0].active_pane != id && ws.panes[0].pinned() is .Some(_)
+        ws.on_event(pointer(ui.engine.EV_DOWN, r.x + 40.0, r.y + 10.0), link, mut sh, 8)
+        assert ws.tabs[0].active_pane == id && ws.grabbed_pane is .None
+        ws.panes[0].state.term.scroll(.Top)
+        ws.panes[0].state.snap_dirty = true
+        ws.panes[0].state.tick(9, mut ws.panes[0].outbox)
+        ws.prepare(mut sh)
+        ws.panes[0].blocks = [Block { id: 1, start: 0, end: 100, output: .Some(0) }]
+        assert ws.panes[0].top_row() == 0 && ws.panes[0].pinned() is .None
+        ws.destroy(mut sh)
+    }
+}
+
+priv fn scrolled(mut ws: Workspace, i: u64, by: i64, mut sh: ui.Window, now: u64) needs { ui.WindowHost } {
+    ws.panes[i].state.term.scroll(.Delta(by))
+    ws.panes[i].state.snap_dirty = true
+    ws.panes[i].state.tick(now, mut ws.panes[i].outbox)
+    ws.prepare(mut sh)
+    ws.presented()
+}
+
+priv fn moved(kind: u32, x: f32, y: f32, mods: u32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { mods, ..pointer(kind, x, y) }
+}
+
+test "the command on top gives way to the scrollbar, the split line and a selection, and hides what is under it" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        let lines = ""
+        for i in 0..120 { lines.push("https://example.com/$i\r\n") }
+        learned(mut ws, "${PROMPT_A}first$RUN_C$lines$END_OK${PROMPT_A}second$RUN_C$lines$END_OK$PROMPT_A", 1)
+        let (first, second) = (ws.panes[0].blocks[0], ws.panes[0].blocks[1])
+        scrolled(mut ws, 0, 60, mut sh, 2)
+        let r = ws.panes[0].rect
+        let (x, y) = (r.x + 40.0, r.y + 10.0)
+        assert ws.panes[0].pinned() is .Some(b) && b == second
+        ws.on_event(moved(ui.engine.EV_MOVE, x, r.y + 50.0, 0), link, mut sh, 3)
+        assert ws.panes[0].state.hover is .Some(_)
+        ws.panes[0].outbox.clear()
+        let top = ws.panes[0].top_row()
+        for kind in [ui.engine.EV_MOVE, ui.engine.EV_DOWN, ui.engine.EV_UP] { ws.on_event(moved(kind, x, y, CMD), link, mut sh, 3) }
+        assert ws.panes[0].state.hover is .None && ws.panes[0].outbox.is_empty() && ws.grabbed_pane is .None
+        scrolled(mut ws, 0, 0, mut sh, 3)
+        assert ws.panes[0].pinned() is .Some(_) && ws.panes[0].top_row() == top
+        ws.on_event(pointer(ui.engine.EV_MOVE, r.x + r.w - 4.0, r.y + 15.0), link, mut sh, 4)
+        ws.on_event(pointer(ui.engine.EV_DOWN, r.x + r.w - 4.0, r.y + 15.0), link, mut sh, 4)
+        assert ws.panes[0].state.drag is .Scrollbar
+        ws.on_event(pointer(ui.engine.EV_UP, r.x + r.w - 4.0, r.y + 15.0), link, mut sh, 4)
+        scrolled(mut ws, 0, ws.panes[0].top_row().to_i64() - top.to_i64(), mut sh, 5)
+        let cell = ws.metrics
+        let covered = top + ((PIN_H - cell.pad_y) / cell.cell_h).to_u64()
+        for (from, to, shown) in [(top + 5, covered + 1, true), (top + 5, covered, false), (top - 9, top - 1, true), (top - 9, top, false)] {
+            ws.panes[0].set_selection(.Some(vt.Selection { anchor: vt.AbsPoint { abs_row: from, col: 1 }, focus: vt.AbsPoint { abs_row: to, col: 2 }, kind: .Char }))
+            assert (ws.panes[0].pinned() is .Some(_)) == shown
+        }
+        ws.panes[0].set_selection(.None)
+        scrolled(mut ws, 0, ws.panes[0].top_row().to_i64() - first.end.to_i64(), mut sh, 6)
+        assert ws.panes[0].top_row() == first.end && ws.panes[0].pinned() is .None
+        let edge = ws.panes[0].top_row() - (first.end - 1)
+        scrolled(mut ws, 0, edge.to_i64(), mut sh, 6)
+        assert ws.panes[0].top_row() == first.end - 1 && ws.panes[0].pinned() is .Some(b) && b == first
+        for dy in [1.0f32, 12.0, PIN_H - 1.0] {
+            ws.on_event(pointer(ui.engine.EV_MOVE, x, r.y + dy), link, mut sh, 7)
+            assert ws.panes[0].hovered == .Some(first.id)
+        }
+        ws.on_event(pointer(ui.engine.EV_MOVE, x, r.y + PIN_H), link, mut sh, 7)
+        assert ws.panes[0].hovered == .Some(second.id) && ws.panes[0].tools_y(second) == PIN_H
+        ws.panes[0].cut = .Some(first.id)
+        assert ws.panes[0].pinned() is .None
+        ws.panes[0].said.push(Said { id: first.id, text: "first" })
+        assert ws.panes[0].pinned() is .Some(_)
+        let split = try { ws.split_active(link, .Vertical, 8)? }
+        assert split is .Ok(_)
+        let low = ws.panes[1].id
+        ws.panes[1].state.feed("${PROMPT_A}third$RUN_C$lines$END_OK$PROMPT_A", 8, mut ws.panes[1].outbox)
+        ws.panes[1].track(8)
+        scrolled(mut ws, 1, 20, mut sh, 9)
+        let line = ws.panes[1].rect
+        ws.on_event(pointer(ui.engine.EV_MOVE, x, line.y + 2.0), link, mut sh, 9)
+        assert ws.panes[1].pinned() is .Some(_) && ws.wanted_cursor() is .ResizeNS
+        ws.on_event(pointer(ui.engine.EV_DOWN, x, line.y + 2.0), link, mut sh, 9)
+        assert ws.dragging_divider is .Some(_) && ws.pane_index(low) == .Some(1)
+        ws.destroy(mut sh)
+    }
+}
+
+test "a notice tells how a held program or a cleared command ended, and a hidden split marks its own tab" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.desktop.Host.Memory } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "exit 2", mut sh)?
+        let split = try { ws.split_active(link, .Horizontal, 1)? }
+        assert split is .Ok(_)
+        ws.toggle_zoom(1)
+        long_run(mut ws, "make", END_OK, 1, LONG_NS)
+        assert ws.tab_bar_items()[0].bell && ui.desktop.MemoryDesktopCtrl.notifications().is_empty()
+        ws.toggle_zoom(1)
+        assert !ws.tab_bar_items()[0].bell
+        ws.focused = false
+        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(.Unsupported))
+        long_run(mut ws, "make", END_OK, LONG_NS * 3, LONG_NS)
+        assert !ws.noted && ws.badged && !ws.tab_bar_items()[0].bell
+        ws.panes[0].hear("make; clear", false)
+        learned(mut ws, "${PROMPT_A}make; clear$RUN_C", LONG_NS * 6)
+        learned(mut ws, "\x1b[3J\x1b[H\x1b[2J$END_OK$PROMPT_A", LONG_NS * 7)
+        ws.announce(LONG_NS * 7)
+        assert ws.noted
+        ws.panes[0].state.feed("${PROMPT_A}make bad$RUN_C", LONG_NS * 8, mut ws.panes[0].outbox)
+        ws.panes[0].track(LONG_NS * 8)
+        ws.panes[0].state.feed("\x1b]133;D;3\x07", LONG_NS * 9, mut ws.panes[0].outbox)
+        ws.panes[0].finish(LONG_NS * 9)
+        ws.announce(LONG_NS * 9)
+        ws.panes[0].exit_status = .None
+        ws.panes[0].state.feed("${PROMPT_A}make good$RUN_C", LONG_NS * 9, mut ws.panes[0].outbox)
+        ws.panes[0].track(LONG_NS * 9)
+        ws.panes[0].exit_status = .Some("Process exited (code 0)")
+        ws.panes[0].state.feed(END_OK, LONG_NS * 10, mut ws.panes[0].outbox)
+        ws.panes[0].track(LONG_NS * 10)
+        ws.announce(LONG_NS * 10)
+        ws.panes[0].exit_status = .None
+        ws.panes[0].state.feed("${PROMPT_A}exec x$RUN_C", LONG_NS * 10, mut ws.panes[0].outbox)
+        ws.panes[0].track(LONG_NS * 10)
+        ws.panes[0].exit_status = .Some("Process exited (code 2)")
+        ws.panes[0].track(LONG_NS * 11)
+        ws.announce(LONG_NS * 11)
+        let notes = ui.desktop.MemoryDesktopCtrl.notifications().map { n => (n.title.clone(), n.body.clone()) }
+        assert notes == [("make; clear", "Finished in 10.0s"), ("make bad", "Failed after 10.0s, exit 3"), ("make good", "Finished in 10.0s"), ("exec x", "Process exited (code 2) after 10.0s")]
+        ws.open_panel(.Actions)
+        assert ws.panel is .Some(_)
+        ws.show_pane(ws.panes[0].id, 1)
+        assert ws.panel is .None
+        ws.destroy(mut sh)
+    }
+}

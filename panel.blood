@@ -1,0 +1,740 @@
+namespace term
+
+pub const PANEL_ROW_H: f32 = 34.0
+pub const PANEL_HEAD_H: f32 = 52.0
+priv const PANEL_FOOT_H: f32 = 34.0
+priv const PANEL_TOP: f32 = 24.0
+priv const PANEL_MAX_W: f32 = 760.0
+priv const PANEL_ROWS: u64 = 12
+priv const PANEL_PAD: f32 = 16.0
+priv const PANEL_PT: f32 = 13.5
+priv const PANEL_LEAD: u64 = 10
+priv const PANEL_GAP: f32 = 8.0
+priv const PREVIEW_LINE_H: f32 = 20.0
+priv const PREVIEW_LINES: u64 = 10
+priv const PREVIEW_MIN: f32 = PREVIEW_LINE_H * 3.0 + PANEL_PAD * 2.0 + PANEL_GAP
+priv const ROWS_KEPT: f32 = 5.0
+pub const QUERY_PT: f32 = 16.0
+priv const FILL_ASK: str = "\x1b[777"
+priv const FILL_MARK: str = "\x1b[7780~"
+priv const FILL_END: u8 = 30
+pub const CLEAR_LINE: str = "\x1b[24;8~"
+priv const LINES_NS: u64 = 250_000_000
+priv const FILL_MAX: u64 = 16_000
+pub const NOT_READY: str = "The shell cannot take it now, the command is on the clipboard"
+priv const CMD: u32 = 1
+priv const SHIFT: u32 = 2
+priv const OPT: u32 = 4
+priv const CTRL: u32 = 8
+
+@derive(Copy, Eq, Show)
+pub enum PanelKind {
+    Actions
+    History
+    Lines
+}
+
+@derive(Copy)
+pub enum Act {
+    Key { code: i32, mods: u32 }
+    Theme(u64)
+    Command
+    Row { block: u64, row: u64 }
+}
+
+pub struct Choice {
+    pub label: str
+    pub text: str = ""
+    pub act: Act = .Command
+}
+
+@derive(Copy, Eq, Show)
+pub enum FillMode {
+    Insert
+    Run
+    Again
+}
+
+pub struct Panel {
+    pub kind: PanelKind
+    pub pane: u64
+    pub query: str
+    pub preedit: str = ""
+    pub items: Vec<Choice>
+    pub hits: Vec<u64> = []
+    pub at: u64 = 0
+    pub top: u64 = 0
+    pub wheel: f32 = 0.0
+    pub block: u64 = 0
+    pub seen: LinesSeen = LinesSeen {}
+    pub look_at: u64 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum PanelStep {
+    Stay
+    Close
+    Paste
+    Copy
+    Choose { run: bool }
+    Pass
+}
+
+priv fn hot(label: str, code: i32, mods: u32) -> Choice {
+    Choice { label: label.clone(), act: .Key { code, mods } }
+}
+
+pub fn SavedCommand.label(c: SavedCommand) -> str {
+    let run = one_line(c.run)
+    if c.name.trim().is_empty() { run } else { "${one_line(c.name)}: $run" }
+}
+
+pub fn actions(setup: Setup) -> Vec<Choice> {
+    let out: Vec<Choice> = setup.settings.commands.map { c => Choice { label: c.label(), text: c.run.clone() } }
+    let fixed: Vec<Choice> = [
+        hot("Search command history", 'r', CMD),
+        hot("New tab", 't', CMD),
+        hot("Split right", 'd', CMD),
+        hot("Split down", 'd', CMD | SHIFT),
+        hot("Close split or tab", 'w', CMD),
+        hot("Close window", 'w', CMD | SHIFT),
+        hot("Next tab", ']', CMD | SHIFT),
+        hot("Previous tab", '[', CMD | SHIFT),
+        hot("Next split", ']', CMD),
+        hot("Previous split", '[', CMD),
+        hot("Zoom split", ui.engine.HOST_KEY_ENTER, CMD | SHIFT),
+        hot("Find in scrollback", 'f', CMD),
+        hot("Select previous block", ui.engine.HOST_KEY_UP, CMD),
+        hot("Select previous failed command", ui.engine.HOST_KEY_UP, CMD | SHIFT),
+        hot("Run selected or last command again", 'r', CMD | SHIFT),
+        hot("Copy selected or last command", 'c', CMD | SHIFT),
+        hot("Copy selected or last output", 'c', CMD | SHIFT | OPT),
+        hot("Paste", 'v', CMD),
+        hot("Select the whole command line", 'a', CMD),
+        hot("Undo in the command line", 'z', CMD),
+        hot("Redo in the command line", 'z', CMD | SHIFT),
+        hot("Clear scrollback", 'k', CMD),
+        hot("Filter selected or last output", 'f', CMD | SHIFT),
+        hot("Bookmark selected or last command", 'b', CMD),
+        hot("Go to the previous bookmark", 'b', CMD | SHIFT),
+        hot("Bigger font", '=', CMD),
+        hot("Smaller font", '-', CMD),
+        hot("Reset font size", '0', CMD),
+        hot("Full screen", 'f', CMD | CTRL),
+        hot("Save selected or last command", 's', CMD),
+        hot("Turn on blocks in this shell: ssh, bash, fish", 'e', CMD | SHIFT),
+        hot("Settings", ',', CMD),
+        hot("Quit", 'q', CMD),
+    ]
+    out.append_move(move fixed)
+    for i in 0..setup.themes.len() { out.push(Choice { label: "Theme: ${setup.themes[i].label}", act: .Theme(i) }) }
+    out
+}
+
+pub fn key_label(code: i32, mods: u32) -> str {
+    let out = ""
+    if (mods & CTRL) != 0 { out.push("⌃") }
+    if (mods & OPT) != 0 { out.push("⌥") }
+    if (mods & SHIFT) != 0 { out.push("⇧") }
+    if (mods & CMD) != 0 { out.push("⌘") }
+    if code == ui.engine.HOST_KEY_ENTER {
+        out.push("↩")
+    } else if code == ui.engine.HOST_KEY_UP {
+        out.push("↑")
+    } else {
+        out.push(std.text.from_scalar((if code >= 'a' && code <= 'z' { code - 32 } else { code }).to_u32()))
+    }
+    out
+}
+
+priv fn one_line(text: str) -> str { printable(text, " ", " ↵ ") }
+
+priv fn printable(text: str, tab: str, newline: str) -> str {
+    let out = ""
+    for ch in text.chars() {
+        let c: u32 = ch
+        if c == '\n' {
+            out.push(newline)
+        } else if c == '\t' {
+            out.push(tab)
+        } else if c < 32 {
+            out.push("^${std.text.from_scalar(c + 64)}")
+        } else if c >= 127 && c < 160 {
+            out.push("�")
+        } else {
+            out.push(std.text.from_scalar(c))
+        }
+    }
+    out
+}
+
+pub fn Panel.open(kind: PanelKind, pane: u64, move items: Vec<Choice>, query: str) -> Panel {
+    let p = Panel { kind, pane, query: query.clone(), items }
+    p.refresh()
+    p
+}
+
+priv fn words(query: str) -> Vec<str> {
+    query.split(" ").filter { w => !w.is_empty() }
+}
+
+priv fn score(mut m: fuzzy.Matcher, terms: [str], label: str) -> Option<i64> {
+    let total: i64 = 0
+    for term in terms { total += m.score_only(term, label)? }
+    .Some(total)
+}
+
+priv fn lower_same_size(text: str) -> str {
+    let low = std.text.lower(text)
+    if low.len() == text.len() && !text.contains("İ") && !text.contains("Ⱥ") && !text.contains("Ⱦ") { return low }
+    let out = ""
+    for ch in text.chars() {
+        let one = std.text.from_scalar(ch)
+        let small = std.text.lower(one)
+        out.push(if small.len() == one.len() { small } else { one })
+    }
+    out
+}
+
+priv fn all_ascii(terms: [str]) -> bool {
+    for term in terms {
+        if !std.text.is_ascii(term) { return false }
+    }
+    true
+}
+
+priv fn holds(label: str, terms: [str]) -> bool {
+    let text = if all_ascii(terms) { label.clone() } else { lower_same_size(label) }
+    for term in terms {
+        if (try std.text.find_fold_from(text, term, 0)) is .Err(_) { return false }
+    }
+    true
+}
+
+priv fn Panel.ranked(p: Panel, terms: [str]) -> Vec<(i64, u64)> {
+    let kept: Vec<(i64, u64)> = []
+    if p.kind is .Lines {
+        let small = terms.to_vec().map { term => lower_same_size(term) }
+        for i in 0..p.items.len() {
+            if holds(p.items[i].label, small.view_of()) { kept.push((0, i)) }
+        }
+        return kept
+    }
+    let m = fuzzy.Matcher.new(.Smart)
+    for i in 0..p.items.len() {
+        if score(mut m, terms, p.items[i].label) is .Some(total) { kept.push((total, i)) }
+    }
+    if !terms.is_empty() { kept.sort_by { a, b => if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.cmp(b.1) } } }
+    kept
+}
+
+pub fn Panel.refresh(mut p: Panel) {
+    let kept = p.ranked(words(p.query).view_of())
+    p.hits.clear()
+    for pair in kept { p.hits.push(pair.1) }
+    p.at = 0
+    p.top = 0
+    p.wheel = 0.0
+}
+
+pub fn Panel.refill(mut p: Panel, move items: Vec<Choice>, seen: LinesSeen, rows: u64) {
+    let (at, top) = (p.at, p.top)
+    let row: Option<u64> = if p.chosen() is .Some(choice) && choice.act is .Row { row, .. } { .Some(row) } else { .None }
+    p.items = items
+    p.refresh()
+    let keep = at
+    if seen.cols == p.seen.cols {
+        for k in 0..p.hits.len() {
+            if p.items[p.hits[k]].act is .Row { row: here, .. } && row == .Some(here) { keep = k }
+        }
+    }
+    p.top = top
+    p.select(keep, rows)
+    p.seen = seen
+}
+
+pub fn Panel.chosen(p: Panel) -> Option<view Choice> {
+    if p.at < p.hits.len() { p.items.get_view(p.hits[p.at]) } else { .None }
+}
+
+pub fn Panel.select(mut p: Panel, at: u64, rows: u64) {
+    if p.hits.is_empty() { return }
+    p.at = std.num.min(at, p.hits.len() - 1)
+    p.top = std.num.min(p.top, p.hits.len().saturating_sub(rows))
+    if p.at < p.top { p.top = p.at }
+    if p.at >= p.top + rows { p.top = p.at + 1 - rows }
+}
+
+priv fn Panel.scroll(mut p: Panel, dy: f32, rows: u64) {
+    p.wheel += dy
+    let lines = (p.wheel / PANEL_ROW_H).to_i64()
+    p.wheel -= lines.to_f32() * PANEL_ROW_H
+    let most = p.hits.len().saturating_sub(rows)
+    p.top = if lines > 0 { p.top.saturating_sub(lines.to_u64()) } else { std.num.min(p.top + (0 - lines).to_u64(), most) }
+    p.at = std.num.clamp(p.at, p.top, p.top + rows - 1)
+}
+
+priv fn Panel.typed(mut p: Panel, text: str) {
+    p.query.push(one_line(text))
+    p.preedit = ""
+    p.refresh()
+}
+
+priv fn Panel.erase(mut p: Panel, all: bool, word: bool) {
+    let n = p.query.len()
+    if all {
+        n = 0
+    } else if word {
+        while n > 0 && p.query.byte(n - 1) == ' ' { n -= 1 }
+        while n > 0 && p.query.byte(n - 1) != ' ' { n -= 1 }
+    } else if n > 0 {
+        n = p.query.floor_char_boundary(n - 1)
+    }
+    p.query = p.query[0..n].clone()
+    p.refresh()
+}
+
+pub fn Panel.step(mut p: Panel, ev: ui.engine.HostEvent, ime: str, x: f32, y: f32, r: PanelRect) -> PanelStep {
+    if ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_DOWN {
+        let inside = x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+        let row = (y - r.y - PANEL_HEAD_H) / PANEL_ROW_H
+        let on_row = inside && row >= 0.0 && p.top + row.to_u64() < std.num.min(p.hits.len(), p.top + r.rows)
+        if on_row { p.at = p.top + row.to_u64() }
+        if ev.kind == ui.engine.EV_MOVE { return .Stay }
+        let mods = ui.terminal.mods_from_host(ev.mods)
+        let on_preview = x >= r.x && x < r.x + r.w && y >= r.y + r.h && y < r.y + r.h + r.below
+        return if on_preview { .Stay } else if !inside { .Close } else if on_row && ui.engine.button_from_mods(ev.mods) is .Left { .Choose { run: mods.super_key } } else { .Stay }
+    }
+    if ev.kind == ui.engine.EV_SCROLL {
+        p.scroll(ev.b.to_f32() / 16.0, r.rows)
+        return .Stay
+    }
+    if ev.kind == ui.engine.EV_PREEDIT {
+        p.preedit = if ev.mods == 0 { "" } else { ime.clone() }
+        return .Stay
+    }
+    if ev.kind == ui.engine.EV_COMMIT {
+        p.typed(ime)
+        return .Stay
+    }
+    if ev.kind == ui.engine.EV_TEXT {
+        if ev.b >= 32 && ev.b != 127 && !(ev.b >= 0xF700 && ev.b <= 0xF8FF) { p.typed(std.text.from_scalar(ev.b.to_u32())) }
+        return .Stay
+    }
+    if ev.kind == ui.engine.EV_KEY { return p.press(ev, r.rows) }
+    if ev.kind == ui.engine.EV_FOCUS || ev.kind == ui.engine.EV_BLUR { .Pass } else { .Stay }
+}
+
+priv fn readline_key(a: i32) -> i32 {
+    match a | 32 {
+        'n' | 'j' => ui.engine.HOST_KEY_DOWN
+        'p' | 'k' => ui.engine.HOST_KEY_UP
+        'h' => ui.engine.HOST_KEY_BACKSPACE
+        'c' | 'g' => ui.engine.HOST_KEY_ESCAPE
+        _ => a
+    }
+}
+
+priv fn Panel.press(mut p: Panel, ev: ui.engine.HostEvent, rows: u64) -> PanelStep {
+    let mods = ui.terminal.mods_from_host(ev.mods)
+    let own: i32 = match p.kind {
+        .Actions => 'p'
+        .History => 'r'
+        .Lines => 'f'
+    }
+    let a = if mods.ctrl && !mods.super_key { readline_key(ev.a) } else { ev.a }
+    let closes = a == ui.engine.HOST_KEY_ESCAPE || (mods.super_key && (p.kind is .Actions || mods.shift == (p.kind is .Lines)) && (a | 32) == own)
+    if (closes || a == ui.engine.HOST_KEY_ENTER) && (ev.mods & ui.engine.MOD_REPEAT) != 0 { return .Stay }
+    if closes { return .Close }
+    if a == ui.engine.HOST_KEY_ENTER && !mods.shift && !mods.alt && !mods.ctrl {
+        return if p.hits.is_empty() { .Stay } else { .Choose { run: mods.super_key } }
+    }
+    if mods.super_key && mods.shift { return .Pass }
+    if a == ui.engine.HOST_KEY_UP {
+        p.select(if mods.super_key { 0 } else { p.at.saturating_sub(1) }, rows)
+    } else if a == ui.engine.HOST_KEY_DOWN {
+        p.select(if mods.super_key { p.hits.len() } else { p.at + 1 }, rows)
+    } else if a == ui.engine.HOST_KEY_PAGE_UP {
+        p.select(p.at.saturating_sub(rows), rows)
+    } else if a == ui.engine.HOST_KEY_PAGE_DOWN {
+        p.select(p.at + rows, rows)
+    } else if a == ui.engine.HOST_KEY_BACKSPACE {
+        p.erase(mods.super_key, mods.alt)
+    } else if mods.ctrl && (a | 32) == 'u' {
+        p.erase(true, false)
+    } else if mods.ctrl && (a | 32) == 'w' {
+        p.erase(false, true)
+    } else if mods.super_key && (a | 32) == 'v' {
+        return .Paste
+    } else if mods.super_key && (a | 32) == 'c' {
+        return .Copy
+    } else if mods.super_key {
+        return .Pass
+    } else if a == ui.engine.HOST_KEY_SPACE && !mods.ctrl {
+        p.typed(" ")
+    }
+    .Stay
+}
+
+@derive(Copy)
+pub struct PanelRect {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub rows: u64
+    pub below: f32 = 0.0
+}
+
+pub fn Workspace.panel_rect(ws: Workspace, p: Panel) -> PanelRect {
+    let w = std.f32.min(PANEL_MAX_W, ws.win_w - 32.0)
+    let y = TAB_BAR_H + PANEL_TOP
+    let space = ws.win_h - y - PANEL_HEAD_H - PANEL_FOOT_H - 16.0
+    let has_text = !(p.kind is .Actions) || (!p.items.is_empty() && p.items[0].act is .Command)
+    let spared = if has_text && space >= PREVIEW_MIN + PANEL_ROW_H * ROWS_KEPT { space - PREVIEW_MIN } else { space }
+    let room = spared / PANEL_ROW_H
+    let most = std.num.clamp(std.f32.max(room, 1.0).to_u64(), 1, PANEL_ROWS)
+    let shown = std.num.clamp(p.hits.len(), 1, most)
+    PanelRect { x: std.f32.floor((ws.win_w - w) * 0.5), y, w, h: PANEL_HEAD_H + shown.to_f32() * PANEL_ROW_H + PANEL_FOOT_H, rows: most }
+}
+
+pub fn Workspace.lines_due(ws: Workspace) -> Option<u64> {
+    let .Some(p) = ws.panel else { return .None }
+    if !(p.kind is .Lines) { return .None }
+    let seen = ws.panes[ws.pane_index(p.pane)?].lines_seen(p.block)
+    if seen == p.seen { .None } else if seen.cols != p.seen.cols { .Some(0) } else { .Some(p.look_at) }
+}
+
+pub fn Workspace.refresh_lines(mut ws: Workspace, now: u64) {
+    if !(ws.lines_due() is .Some(at) && now >= at) { return }
+    let .Some(p) = std.mem.replace(mut ws.panel, .None) else { return }
+    if ws.pane_index(p.pane) is .Some(i) {
+        p.refill(ws.panes[i].output_choices(p.block), ws.panes[i].lines_seen(p.block), ws.panel_rect(p).rows)
+        p.look_at = now + LINES_NS
+        ws.dirty = true
+    }
+    ws.panel = .Some(move p)
+}
+
+pub fn Workspace.fit_panel(mut ws: Workspace) {
+    let .Some(p) = std.mem.replace(mut ws.panel, .None) else { return }
+    p.select(p.at, ws.panel_rect(p).rows)
+    ws.panel = .Some(move p)
+}
+
+pub fn Workspace.open_panel(mut ws: Workspace, kind: PanelKind) needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(i) = ws.active_index() else { return }
+    if ws.grabbed_pane is .Some(_) || ws.dragging_divider is .Some(_) { return }
+    ws.hovered_tab_hit = .None
+    ws.hover_blocks(false)
+    let id = ws.panes[i].id
+    ws.panel = .Some(match kind {
+        .Actions => Panel.open(kind, id, actions(ws.setup), "")
+        .History => Panel.open(kind, id, ws.commands(i).map { text => Choice { label: one_line(text), text: text.clone() } }, one_line(ws.panes[i].typed_line()))
+        .Lines => {
+            let .Some(b) = ws.panes[i].chosen_block() else { return }
+            let p = Panel.open(kind, id, ws.panes[i].output_choices(b.id), "")
+            p.block = b.id
+            p.seen = ws.panes[i].lines_seen(b.id)
+            p
+        }
+    })
+    ws.dirty = true
+}
+
+pub fn Workspace.swallow(mut ws: Workspace, ev: ui.engine.HostEvent) -> bool {
+    if ev.kind == ui.engine.EV_BLUR { ws.swallowed.clear() }
+    if ev.kind != ui.engine.EV_KEY && ev.kind != ui.engine.EV_KEY_UP { return false }
+    let held = ws.swallowed.contains(ev.a)
+    if held && ev.kind == ui.engine.EV_KEY && (ev.mods & ui.engine.MOD_REPEAT) != 0 { return ws.panel is .None }
+    if held { ws.swallowed = ws.swallowed.filter { code => code != ev.a } }
+    held && ev.kind == ui.engine.EV_KEY_UP
+}
+
+pub fn Workspace.panel_event(mut ws: Workspace, ev: ui.engine.HostEvent, link: view Mutex<Hub>, mut sh: ui.Window, now: u64) -> bool needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if ws.swallow(ev) { return true }
+    if ev.kind == ui.engine.EV_KEY_UP { return ws.panel is .Some(_) && ev.a >= 32 && ev.a < 127 }
+    ws.refresh_lines(now)
+    let .Some(panel) = std.mem.replace(mut ws.panel, .None) else { return false }
+    ws.dirty = true
+    let r = ws.panel_rect(panel)
+    let lines = ws.preview(panel, r).len()
+    if lines > 0 { r.below = PANEL_GAP + preview_h(lines) }
+    let step = panel.step(ev, read_ime(sh, ev.kind), ws.x, ws.y, r)
+    if ev.kind == ui.engine.EV_KEY && !ws.swallowed.contains(ev.a) { ws.swallowed.push(ev.a) }
+    match step {
+        .Close => return true
+        .Pass => {
+            if ev.kind == ui.engine.EV_KEY && ws.shortcut(ev, link, mut sh, now) { return true }
+            ws.panel = .Some(move panel)
+            return ev.kind == ui.engine.EV_KEY
+        }
+        .Choose { run } => {
+            ws.choose(panel.pane, panel.items[panel.hits[panel.at]], run, link, mut sh, now)
+            return true
+        }
+        .Copy => {
+            if panel.chosen() is .Some(choice) && choice.act is .Command && ws.pane_index(panel.pane) is .Some(i) {
+                ws.panes[i].copy_command(choice.text, "Copied to the clipboard")
+                return true
+            }
+            if panel.kind is .Lines && !panel.hits.is_empty() && ws.pane_index(panel.pane) is .Some(i) {
+                ws.panes[i].copy_command(std.text.join(panel.hits.map { at => panel.items[at].text.clone() }, "\n"), "Copied ${panel.hits.len()} lines")
+                return true
+            }
+        }
+        .Paste => { if sh.clipboard_read() is .Some(clip) { panel.typed(clip) } }
+        .Stay => {}
+    }
+    ws.panel = .Some(move panel)
+    true
+}
+
+pub fn Workspace.choose(mut ws: Workspace, pane: u64, choice: Choice, run: bool, link: view Mutex<Hub>, mut sh: ui.Window, now: u64) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    match choice.act {
+        .Theme(at) => ws.pick_theme(ws.setup.themes[at].clone(), mut sh, now)
+        .Key { code, mods } => {
+            let press = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: code, b: 0, t_ns: now }
+            if !ws.shortcut(press, link, mut sh, now) && ws.active_index() is .Some(i) && !ws.panes[i].edit_key(press, "", now) && mods == CMD && (code == 'f' || code == 'v') { ws.panes[i].key(press, ws.x, ws.y, "", now) }
+        }
+        .Command => {
+            let .Some(i) = ws.pane_index(pane) else { return }
+            ws.panes[i].offer(choice.text, if run { .Run } else { .Insert }, now)
+        }
+        .Row { block, row } => { if ws.pane_index(pane) is .Some(i) { ws.panes[i].show_line(block, row) } }
+    }
+}
+
+pub fn TermPane.typed_line(p: TermPane) -> str {
+    if !p.editing && p.plain is .None { return "" }
+    let .Some(mark) = p.prompt_end() else { return "" }
+    let screen = p.state.term.primary
+    let at = vt.AbsPoint { abs_row: screen.live_abs_row(screen.cursor.row), col: screen.cursor.col }
+    if at.abs_row < mark.abs_row || (at.abs_row == mark.abs_row && at.col <= mark.col) { return "" }
+    let to = if at.col > 0 { vt.AbsPoint { abs_row: at.abs_row, col: at.col - 1 } } else { vt.AbsPoint { abs_row: at.abs_row.saturating_sub(1), col: p.state.term.cols().saturating_sub(1) } }
+    p.text_between(mark, to).trim().clone()
+}
+
+pub fn TermPane.copy_command(mut p: TermPane, text: str, why: str) {
+    p.outbox.push(.CopyText(text.clone()))
+    p.tell(why)
+}
+
+pub fn TermPane.offer(mut p: TermPane, text: str, mode: FillMode, now: u64) {
+    if text.len() > FILL_MAX {
+        p.copy_command(text, NOT_READY)
+        return
+    }
+    p.request(Ask { want: .Fill(mode), text: text.clone() }, now)
+}
+
+pub fn Workspace.shown_query(ws: Workspace, p: Panel, r: PanelRect) -> str {
+    let cols = ((r.w - PANEL_PAD * 2.0) * ws.font_size_pt / (ws.metrics.cell_w * QUERY_PT)).to_u64()
+    ui.tokens.fit(p.query, cols.saturating_sub(ui.tokens.str_width_with(p.preedit, .Unicode) + 1), .Left)
+}
+
+priv fn letters(color: ui.Color, pt: f32, face: u8) -> ui.Style {
+    ui.Style { color: .Some(color), font: ui.Font.sized(pt, face), text_trim: .Cap }
+}
+
+priv fn Workspace.panel_cols(ws: Workspace, r: PanelRect) -> u64 {
+    ((r.w - PANEL_PAD * 2.0) * ws.font_size_pt / (ws.metrics.cell_w * PANEL_PT)).to_u64()
+}
+
+priv fn preview_h(lines: u64) -> f32 { lines.to_f32() * PREVIEW_LINE_H + PANEL_PAD * 2.0 }
+
+pub fn Workspace.preview(ws: Workspace, p: Panel, r: PanelRect) -> Vec<str> {
+    let .Some(choice) = p.chosen() else { return [] }
+    let cols = ws.panel_cols(r)
+    if choice.text.is_empty() || (ui.tokens.str_width_with(choice.label, .Unicode) <= cols && !choice.text.contains("\n")) { return [] }
+    let room = (ws.win_h - r.y - r.h - PANEL_GAP * 2.0 - PANEL_PAD * 2.0) / PREVIEW_LINE_H
+    let most = std.num.min(std.f32.max(room, 0.0).to_u64(), PREVIEW_LINES)
+    let text = printable(choice.text, "    ", "\n")
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at <= text.len() && out.len() < most {
+        let line = ui.tokens.next_wrapped_line_with(text, cols, mut at, .Unicode)
+        out.push(text[line.start..line.end].clone())
+    }
+    if at <= text.len() && !out.is_empty() {
+        let last = out[out.len() - 1].clone()
+        out[out.len() - 1] = ui.tokens.fit("$last …", cols, .Right)
+    }
+    out
+}
+
+priv fn card_style(ch: ChromePalette) -> ui.Style {
+    ui.Style {
+        bg: .Some(c_ui(ch.bar_bg))
+        border: .Some(c_ui(ch.bar_border))
+        border_w: 1.0
+        radius: 10.0
+        corners: .Squircle
+        clip_children: true
+        overlay: true
+        blocks_input: false
+        shadow_blur: 30.0
+        shadow_dy: 10.0
+        shadow_alpha: if ch.is_light { 0.2 } else { 0.5 }
+    }
+}
+
+pub fn draw_panel(ws: Workspace, p: Panel, ch: ChromePalette, mut v: ui.View<u8>) {
+    let r = ws.panel_rect(p)
+    let place = v.style(ui.Style { pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0 } })
+    let card = v.style(card_style(ch))
+    v.col("panel_place", ui.Box { w: .Fill, h: .Fill, align: .Start, gap: PANEL_GAP, style: place }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed { pt: r.w }, h: .Fixed { pt: r.h }, gap: 0.0, style: card }) { mut v =>
+            draw_query(p, ws.shown_query(p, r), ch, ws.faces.regular, mut v)
+            if p.hits.is_empty() {
+                let quiet = v.style(letters(c_ui(ch.tab_muted), PANEL_PT, ui.FACE_REGULAR))
+                let none = if !p.items.is_empty() { "Nothing found" } else if p.kind is .Lines { "No output" } else { "No commands yet" }
+                v.row("none", ui.Box { w: .Fill, h: .Fixed { pt: PANEL_ROW_H }, align: .Center, pad: ui.Insets.xy(PANEL_PAD, 0.0) }) { mut v => v.text("t", none, quiet) }
+            }
+            for k in p.top..std.num.min(p.hits.len(), p.top + r.rows) {
+                draw_choice(ws, p, p.items[p.hits[k]], k, ws.panel_cols(r), ch, ws.faces.regular, mut v)
+            }
+            v.spacer("fill", .Hug, .Fill)
+            draw_keys(p, ws.can_fill(p.pane) && !(p.chosen() is .Some(choice) && choice.text.len() > FILL_MAX), ch, mut v)
+        }
+        let lines = ws.preview(p, r)
+        if !lines.is_empty() {
+            let ink = v.style(letters(c_ui(ch.tab_text), PANEL_PT, ws.faces.regular))
+            v.col("preview", ui.Box { w: .Fixed { pt: r.w }, h: .Fixed { pt: preview_h(lines.len()) }, gap: 0.0, pad: ui.Insets.all(PANEL_PAD), style: card }) { mut v =>
+                for i in 0..lines.len() {
+                    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: PREVIEW_LINE_H }, align: .Center }) { mut v => v.text("t", lines[i], ink) }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_query(p: Panel, query: str, ch: ChromePalette, mono: u8, mut v: ui.View<u8>) {
+    let ink = v.style(letters(c_ui(ch.tab_text), QUERY_PT, mono))
+    let quiet = v.style(letters(c_ui(ch.tab_muted), QUERY_PT, mono))
+    let caret = v.style(ui.Style { bg: .Some(c_ui(ch.accent)), corners: .Capsule })
+    let line = v.style(ui.Style { bg: .Some(c_ui(ch.bar_border)) })
+    v.row("query", ui.Box { w: .Fill, h: .Fixed { pt: PANEL_HEAD_H - 1.0 }, align: .Center, gap: 0.0, pad: ui.Insets.xy(PANEL_PAD, 0.0) }) { mut v =>
+        if !p.query.is_empty() { v.text("text", query, ink) }
+        if !p.preedit.is_empty() { v.text("preedit", p.preedit, quiet) }
+        v.rect("caret", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 20.0 }, style: caret })
+        if p.query.is_empty() && p.preedit.is_empty() {
+            let hint = match p.kind {
+                .Actions => " Type an action"
+                .History => " Search command history"
+                .Lines => " Filter the output"
+            }
+            v.text("hint", hint, quiet)
+        }
+    }
+    v.rect("query_line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line })
+}
+
+priv fn found_lit(label: str, terms: [str]) -> Vec<bool> {
+    let on: Vec<bool> = Vec.filled(label.len(), false)
+    let text = lower_same_size(label)
+    for given in terms {
+        let term = lower_same_size(given)
+        let from: u64 = 0
+        while (try std.text.find_fold_from(text, term, from)) is .Ok(at) {
+            from = std.num.min(at + term.len(), label.len())
+            for k in at..from { on[k] = true }
+        }
+    }
+    on
+}
+
+priv fn matched(label: str, terms: [str]) -> Vec<bool> {
+    let on: Vec<bool> = Vec.filled(label.len(), false)
+    let m = fuzzy.Matcher.new(.Smart)
+    for term in terms {
+        if m.match_indices(term, label) is .Some(found) {
+            for at in found.positions { on[at] = true }
+        }
+    }
+    on
+}
+
+priv fn lit(on: [bool], from: u64, to: u64) -> bool {
+    for k in from..std.num.min(to, on.len()) {
+        if on[k] { return true }
+    }
+    false
+}
+
+pub fn first_shown(label: str, on: [bool], cols: u64) -> u64 {
+    let from: u64 = 0
+    let first: Option<u64> = .None
+    let last: u64 = 0
+    while from < label.len() {
+        let to = std.text.next_grapheme(label, from)
+        if lit(on, from, to) {
+            if first is .None { first = .Some(from) }
+            last = to
+        }
+        from = to
+    }
+    let .Some(at) = first else { return 0 }
+    if ui.tokens.str_width_with(label[0..last], .Unicode) < cols { return 0 }
+    for _ in 0..PANEL_LEAD {
+        if at > 0 { at = std.text.prev_grapheme(label, at) }
+    }
+    if ui.tokens.str_width_with(label[0..at], .Unicode) > cols / 3 { at } else { 0 }
+}
+
+pub fn Panel.lights(p: Panel, label: str) -> Vec<bool> {
+    let terms = words(p.query)
+    if p.kind is .Lines { found_lit(label, terms.view_of()) } else { matched(label, terms.view_of()) }
+}
+
+priv fn draw_choice(ws: Workspace, p: Panel, choice: Choice, k: u64, cols: u64, ch: ChromePalette, mono: u8, mut v: ui.View<u8>) {
+    let picked = k == p.at
+    let back = v.style(ui.Style { bg: if picked { .Some(c_ui(ch.tab_active_bg)) } else { .None } })
+    let face = if choice.text.is_empty() { ui.FACE_REGULAR } else { mono }
+    let ink = v.style(letters(c_ui(ch.tab_text), PANEL_PT, face))
+    let hit = v.style(letters(c_ui(ch.accent), PANEL_PT, face))
+    let on = p.lights(choice.label)
+    let start = first_shown(choice.label, on.view_of(), cols)
+    let lead = if start > 0 { ui.tokens.fit(choice.label, cols / 3, .Right) } else { "" }
+    let label = ui.tokens.fit(choice.label[start..].clone(), cols - ui.tokens.str_width_with(lead, .Unicode), .Right)
+    let kept = if start + label.len() == choice.label.len() { label.len() } else { label.len().saturating_sub("…".len()) }
+    for cut in std.num.min(start + kept, on.len())..on.len() { on[cut] = false }
+    v.row_ix(k, ui.Box { w: .Fill, h: .Fixed { pt: PANEL_ROW_H }, align: .Center, gap: 0.0, pad: ui.Insets.xy(PANEL_PAD, 0.0), style: back }) { mut v =>
+        if start > 0 { v.text("lead", lead, ink) }
+        let from: u64 = 0
+        while from < label.len() {
+            let to = std.text.next_grapheme(label, from)
+            let hot = lit(on.view_of(), start + from, start + to)
+            while to < label.len() {
+                let next = std.text.next_grapheme(label, to)
+                if lit(on.view_of(), start + to, start + next) != hot { break }
+                to = next
+            }
+            v.row_ix(from, ui.Box { w: .Hug, h: .Hug }) { mut v => v.text("t", label[from..to], if hot { hit } else { ink }) }
+            from = to
+        }
+        if choice.act is .Key { code, mods } {
+            v.spacer("gap", .Fill, .Hug)
+            v.text("key", key_label(code, mods), v.style(letters(c_ui(ch.tab_muted), PANEL_PT, ui.FACE_REGULAR)))
+        } else if choice.act is .Theme(at) && ws.setup.themes[at].key == ws.theme.key {
+            v.spacer("gap", .Fill, .Hug)
+            v.text("key", "current", v.style(letters(c_ui(ch.tab_muted), PANEL_PT, ui.FACE_REGULAR)))
+        }
+    }
+}
+
+priv fn draw_keys(p: Panel, can_fill: bool, ch: ChromePalette, mut v: ui.View<u8>) {
+    let quiet = v.style(letters(c_ui(ch.tab_muted), 13.0, ui.FACE_REGULAR))
+    let line = v.style(ui.Style { bg: .Some(c_ui(ch.bar_border)) })
+    let keys = if p.kind is .Actions && !(p.chosen() is .Some(choice) && choice.act is .Command) { "↩ run    esc close" } else if p.kind is .Lines { "↩ go to the line    ⌘C copy all of these    esc close" } else if can_fill { "↩ insert    ⌘↩ run    ⌘C copy    esc close" } else { "↩ copy    esc close" }
+    v.rect("keys_line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line })
+    v.row("keys", ui.Box { w: .Fill, h: .Fixed { pt: PANEL_FOOT_H - 1.0 }, align: .Center, pad: ui.Insets.xy(PANEL_PAD, 0.0) }) { mut v =>
+        v.text("keys", keys, quiet)
+        v.spacer("gap", .Fill, .Hug)
+        v.text("count", if p.hits.is_empty() { "" } else { "${p.at + 1} / ${p.hits.len()}" }, quiet)
+    }
+}
+
+pub fn Workspace.can_fill(ws: Workspace, pane: u64) -> bool {
+    ws.pane_index(pane) is .Some(i) && (ws.panes[i].editing || ws.panes[i].at_plain_prompt())
+}

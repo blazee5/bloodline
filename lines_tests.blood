@@ -1,0 +1,251 @@
+namespace term
+
+priv fn long_log() -> str {
+    let out = "${PROMPT_A}log$RUN_C"
+    for i in 0..120 {
+        out.push(if i == 40 { "wide ${"x".repeat(250)} end\r\n" } else if i == 41 { "\r\n" } else if i == 60 { "one\tERROR 60\r\n" } else if i == 90 { "Ошибка 90, error too\r\n" } else { "line $i\r\n" })
+    }
+    out.push("$END_OK$PROMPT_A")
+    out
+}
+
+priv fn look(mut ws: Workspace, mut sh: ui.Window, now: u64) needs { ui.WindowHost } {
+    ws.panes[0].state.snap_dirty = true
+    ws.panes[0].state.tick(now, mut ws.panes[0].outbox)
+    ws.prepare(mut sh)
+}
+
+test "the output filter lists matching lines, copies them and goes to one" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        ws.on_event(key('f', CMD | SHIFT), link, mut sh, 1)
+        assert ws.panel is .None
+        learned(mut ws, long_log(), 1)
+        look(mut ws, mut sh, 2)
+        ws.on_event(key('f', CMD | SHIFT), link, mut sh, 3)
+        assert ws.panel is .Some(p) && p.kind == .Lines && p.items.len() == 119 && p.hits.len() == 119 && p.items[60].text == "line 61"
+        type_in(mut ws, "error 6", link, mut sh)
+        assert ws.panel is .Some(p) && p.hits.len() == 1 && p.chosen() is .Some(found) && found.text.ends_with("ERROR 60") && !found.label.contains("\t")
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 4)
+        look(mut ws, mut sh, 5)
+        let b = ws.panes[0].blocks[0]
+        let row = (b.output ?? 0) + 60 + 250 / ws.panes[0].state.term.cols()
+        assert ws.panel is .None && ws.panes[0].state.selection is .Some(sel) && sel.anchor.abs_row == row && sel.focus.abs_row == row
+        assert ws.panes[0].state.term.primary.live_abs_row(0) > row && ws.panes[0].top_row() == row - ws.panes[0].state.term.rows() / 2
+        assert vt.selection_extract_text(ws.panes[0].state.term.primary, vt.Selection { anchor: vt.AbsPoint { abs_row: row, col: 0 }, focus: vt.AbsPoint { abs_row: row, col: 40 }, kind: .Char }).trim().ends_with("ERROR 60")
+        ws.on_event(key('f', CMD | SHIFT), link, mut sh, 6)
+        type_in(mut ws, "wide", link, mut sh)
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 7)
+        assert ws.panes[0].state.selection is .Some(sel) && sel.focus.abs_row > sel.anchor.abs_row && vt.selection_extract_text(ws.panes[0].state.term.primary, sel).trim() == "wide ${"x".repeat(250)} end"
+        for (typed, want) in [("ERR", 2u64), ("ошибка", 1), ("ОШИБКА too", 1), ("too error", 1), ("err 91", 0), ("line 1", 38)] {
+            ws.on_event(key('f', CMD | SHIFT), link, mut sh, 8)
+            type_in(mut ws, typed, link, mut sh)
+            assert ws.panel is .Some(p) && p.hits.len() == want
+            ws.on_event(key('f', CMD | SHIFT), link, mut sh, 9)
+            assert ws.panel is .None
+        }
+        ws.on_event(key('f', CMD | SHIFT), link, mut sh, 10)
+        type_in(mut ws, "error", link, mut sh)
+        ws.panes[0].outbox.clear()
+        ws.on_event(key('c', CMD), link, mut sh, 11)
+        assert ws.panel is .None && copied(ws).ends_with("ERROR 60\nОшибка 90, error too") && ws.panes[0].notice == "Copied 2 lines"
+        learned(mut ws, "next${RUN_C}reply\r\nr e p\r\n$END_OK$PROMPT_A", 12)
+        ws.on_event(key('f', CMD | SHIFT), link, mut sh, 12)
+        type_in(mut ws, "rep", link, mut sh)
+        assert ws.panel is .Some(p) && p.items.len() == 2 && p.hits.len() == 1 && p.lights("rep, rep") == [true, true, true, false, false, true, true, true]
+        ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, 13)
+        ws.panes[0].picked = .Some(b.id)
+        ws.on_event(key('f', CMD | SHIFT), link, mut sh, 13)
+        assert ws.panel is .Some(p) && p.items.len() == 119
+        type_in(mut ws, "line 3", link, mut sh)
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 14)
+        assert ws.panes[0].picked is .None && ws.panes[0].state.selection is .Some(_)
+        let kept = ws.panes[0].state.selection
+        let whole = ws.panes[0].blocks[0]
+        ws.panes[0].show_line(b.id, whole.end)
+        assert ws.panes[0].state.selection == kept
+        ws.panes[0].show_line(b.id, whole.end - 1)
+        assert ws.panes[0].state.selection != kept
+        ws.destroy(mut sh)
+    }
+    assert found_lit("Ab aB", ["ab"]) == [true, true, false, true, true]
+    let cyrillic = found_lit("ЖУК жук", ["жук"])
+    assert cyrillic.filter { on => on }.len() == 12 && !cyrillic[6]
+    assert holds("ERROR İ", ["error"]) && found_lit("İİж", ["ж"]) == [false, false, false, false, true, true]
+}
+
+test "bookmarks are set on a command, shown beside it and visited from the bottom up" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        ws.on_event(key('b', CMD), link, mut sh, 1)
+        for text in ["one", "two", "three", "four"] { learned(mut ws, "$PROMPT_A$text${RUN_C}out\r\n$END_OK", 1) }
+        learned(mut ws, PROMPT_A, 1)
+        look(mut ws, mut sh, 2)
+        let ids = ws.panes[0].blocks.map { b => b.id }
+        ws.on_event(key('b', CMD | SHIFT), link, mut sh, 1)
+        assert ws.panes[0].picked is .None && !ws.panes[0].notice.is_empty()
+        ws.on_event(key('b', CMD), link, mut sh, 1)
+        assert ws.panes[0].marked == [ids[3]] && ws.panes[0].block_note(ws.panes[0].blocks[3]) == "★" && ws.panes[0].block_note(ws.panes[0].blocks[1]).is_empty()
+        ws.panes[0].picked = .Some(ids[1])
+        ws.on_event(key('b', CMD), link, mut sh, 1)
+        ws.panes[0].picked = .None
+        for want in [3u64, 1, 3] {
+            ws.on_event(key('b', CMD | SHIFT), link, mut sh, 1)
+            assert ws.panes[0].picked == .Some(ids[want])
+        }
+        ws.on_event(key('b', CMD), link, mut sh, 1)
+        assert ws.panes[0].marked == [ids[1]]
+        ws.panes[0].notice = ""
+        learned(mut ws, long_log(), 1)
+        look(mut ws, mut sh, 3)
+        assert ws.panes[0].top_row() > ws.panes[0].blocks[1].end
+        for _ in 0..2 {
+            ws.on_event(key('b', CMD | SHIFT), link, mut sh, 1)
+            look(mut ws, mut sh, 4)
+            assert ws.panes[0].picked == .Some(ids[1]) && ws.panes[0].notice.is_empty() && ws.panes[0].top_row() <= ws.panes[0].blocks[1].start
+        }
+        assert ws.panes[0].marked == [ids[1]]
+        ws.on_event(key('b', CMD | ui.engine.MOD_REPEAT), link, mut sh, 1)
+        assert ws.panes[0].marked == [ids[1]]
+        learned(mut ws, "clear$RUN_C\x1b[3J\x1b[H\x1b[2J$END_OK$PROMPT_A", 1)
+        assert ws.panes[0].marked.is_empty()
+        ws.on_event(key('b', CMD), link, mut sh, 1)
+        learned(mut ws, "\x1bc${PROMPT_A}new${RUN_C}out\r\n$END_OK$PROMPT_A", 1)
+        assert ws.panes[0].blocks.len() == 1 && ws.panes[0].marked.is_empty()
+        ws.destroy(mut sh)
+    }
+}
+
+priv fn picked_text(ws: Workspace) -> str {
+    if ws.panes[0].state.selection is .Some(sel) { vt.selection_extract_text(ws.panes[0].state.term.primary, sel).trim().clone() } else { "" }
+}
+
+priv fn listed(ws: Workspace) -> Vec<str> {
+    if ws.panel is .Some(p) { p.hits.map { at => p.items[at].text.clone() } } else { [] }
+}
+
+test "the output filter follows a running command, a resize and lines that leave the scrollback" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        learned(mut ws, "${PROMPT_A}log$RUN_C${"x".repeat(240)}\r\nneedle 1\r\n", 1)
+        look(mut ws, mut sh, 2)
+        ws.on_event(key('f', CMD | SHIFT), link, mut sh, 3)
+        type_in(mut ws, "need", link, mut sh)
+        assert ws.lines_due() is .None && ws.next_deadline(3) == ws.panes[0].deadline(3)
+        learned(mut ws, "needle 2\r\nneedle 3\r\nneedle 4 50%\r", 4)
+        ws.refresh_lines(5)
+        assert ws.lines_due() is .None && listed(ws) == ["needle 1", "needle 2", "needle 3", "needle 4 50%"]
+        ws.on_event(key(ui.engine.HOST_KEY_DOWN, 0), link, mut sh, 6)
+        ws.on_event(key(ui.engine.HOST_KEY_DOWN, 0), link, mut sh, 6)
+        learned(mut ws, "needle 4 done\r\n", 7)
+        assert ws.lines_due() is .Some(at) && at > 7
+        ws.refresh_lines(8)
+        assert listed(ws).len() == 4 && listed(ws)[3] == "needle 4 50%"
+        ws.refresh_lines(ws.lines_due() ?? 0)
+        assert listed(ws)[3] == "needle 4 done" && ws.panel is .Some(p) && p.at == 2 && p.query == "need"
+        ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0, a: 400 * 16, b: 600 * 16, t_ns: 0 }, link, mut sh, 9)
+        ws.panes[0].tick(true, 1_000_000_000)
+        assert ws.lines_due() == .Some(0) && ws.next_deadline(1_000_000_000) == .Some(0)
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 1_000_000_000)
+        assert picked_text(ws) == "needle 3"
+        ws.on_event(key('f', CMD | SHIFT), link, mut sh, 1_000_000_000)
+        type_in(mut ws, "4 done", link, mut sh)
+        while ws.panes[0].state.term.primary.evicted_rows == 0 { learned(mut ws, "a\r\n".repeat(1000), 1_000_000_001) }
+        let gone = ws.panes[0].state.term.primary.evicted_rows
+        assert ws.panel is .Some(p) && p.chosen() is .Some(choice) && choice.act is .Row { block, row } && block == ws.panes[0].blocks[0].id && row < gone
+        ws.panes[0].show_line(ws.panes[0].blocks[0].id, 0)
+        assert ws.panes[0].state.selection is .None && !ws.panes[0].notice.is_empty()
+        ws.panes[0].show_line(ws.panes[0].blocks[0].id, gone + 10)
+        assert picked_text(ws) == "a" && ws.panes[0].state.selection is .Some(sel) && sel.anchor.abs_row == 10
+        learned(mut ws, "last needle\r\n", 1_000_000_002)
+        ws.on_event(key('f', CMD | SHIFT), link, mut sh, 1_000_000_002)
+        ws.on_event(key('f', CMD | SHIFT), link, mut sh, 1_000_000_002)
+        type_in(mut ws, "last", link, mut sh)
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 1_000_000_003)
+        assert picked_text(ws) == "last needle"
+        ws.destroy(mut sh)
+    }
+}
+
+test "the output is listed in full: the last column, a line without an end, other letters and packed pages" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        let n = ws.panes[0].state.term.cols()
+        for (text, mark, want) in [("${"x".repeat(n - 1)}Z", "%", "${"x".repeat(n - 1)}Z"), ("x".repeat(n - 1), "%", "x".repeat(n - 1)), ("short", "%", "short")] {
+            learned(mut ws, "${PROMPT_A}printf$RUN_C$text\x1b]133;D\x07$mark${" ".repeat(n - 1)}\r \r$END_OK$PROMPT_A", 1)
+            let b = ws.panes[0].blocks[ws.panes[0].blocks.len() - 1]
+            assert ws.panes[0].block_text(b, .Output) == want
+        }
+        let log = "big$RUN_C"
+        for i in 0..5000 { log.push("line $i\r\n") }
+        learned(mut ws, "$log$END_OK$PROMPT_A", 2)
+        let _ = ws.panes[0].state.term.compress_cold_scrollback(1000)
+        assert ws.panes[0].state.term.primary.pages.cold_count > 0
+        ws.on_event(key('f', CMD | SHIFT), link, mut sh, 3)
+        assert listed(ws).len() == 5000 && ws.panes[0].state.term.primary.pages.cold_count == 0
+        ws.on_event(key('f', CMD | SHIFT), link, mut sh, 3)
+        learned(mut ws, "tui$RUN_C\x1b[?1049h", 4)
+        let id = ws.panes[0].blocks[0].id
+        ws.panes[0].outbox.clear()
+        ws.panes[0].show_line(id, ws.panes[0].blocks[0].start)
+        learned(mut ws, "\x1b[>1u", 5)
+        ws.choose(ws.panes[0].id, Choice { label: "", act: .Key { code: 'f', mods: CMD | SHIFT } }, false, link, mut sh, 5)
+        assert ws.panes[0].state.selection is .None && ws.panes[0].outbox.is_empty()
+        ws.destroy(mut sh)
+    }
+    let p = Panel.open(.Lines, 1, [Choice { label: "İ ОШИБКА Ⱥ" }, Choice { label: "ошибки" }], "ошибка")
+    assert p.hits == [0] && p.lights("İошибка Ⱥ") == found_lit("İошибка Ⱥ", ["ОШИБКА"]) && !p.lights("İошибка Ⱥ")[1] && p.lights("İошибка Ⱥ")[2]
+}
+
+test "output that comes in one piece with its command keeps the block" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.terminal.KittyTransferSys, ui.desktop.Host.Memory } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        learned(mut ws, PROMPT_A, 1)
+        ws.panes[0].rx.push_str("\x1b]3008;start=$SIGNAL;cmdline=seq\x07seq$RUN_C")
+        for _ in 0..5 {
+            ws.panes[0].rx.push_str("7\r\n".repeat(20_000))
+            ws.pump(link, mut sh, 2)
+            assert ws.panes[0].rx.is_empty()
+        }
+        ws.panes[0].rx.push_str("last\r\n$END_OK$PROMPT_A")
+        ws.pump(link, mut sh, 3)
+        ws.panes[0].track(3)
+        assert ws.panes[0].state.term.primary.evicted_rows > 0 && ws.panes[0].blocks.len() == 1
+        assert ws.panes[0].blocks[0].exit_code == .Some(0) && ws.panes[0].command_text(ws.panes[0].blocks[0]) == "seq"
+        ws.destroy(mut sh)
+    }
+}
+
+priv fn rows(at: [u64]) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    for row in at { out.push(Choice { label: "line", act: .Row { block: 1, row } }) }
+    out
+}
+
+test "a new list keeps the chosen line, after a resize by its place" {
+    let p = Panel.open(.Lines, 1, rows([3, 5, 7]), "")
+    p.select(1, 2)
+    p.refill(rows([5, 9, 12]), LinesSeen { cols: 50 }, 2)
+    assert p.at == 1
+    p.refill(rows([5, 7, 9, 12]), LinesSeen { cols: 50, end: 1 }, 2)
+    assert p.at == 2 && p.top == 1
+    p.refill(rows([5]), LinesSeen { cols: 50, end: 2 }, 2)
+    assert p.at == 0 && p.top == 0
+    p.refill([], LinesSeen { cols: 50, end: 3 }, 2)
+    assert p.hits.is_empty() && p.chosen() is .None
+}

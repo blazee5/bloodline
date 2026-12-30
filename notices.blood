@@ -1,0 +1,69 @@
+namespace term
+
+priv const NOTE_ID: str = "pane-"
+priv const NOTE_CHARS: u64 = 80
+
+pub fn Workspace.announce(mut ws: Workspace, now: u64) needs { ui.desktop.Host, std.sys.Stdio } {
+    let least = ws.setup.settings.notify_after.saturating_mul(SECOND_NS)
+    for i in 0..ws.panes.len() {
+        if !ws.hinted && !ws.guest_key.is_empty() { ws.hinted = ws.panes[i].hint() }
+        let .Some(run) = std.mem.replace(mut ws.panes[i].ended, .None) else { continue }
+        if least == 0 || run.ns < least || (ws.focused && ws.panes[i].visible) { continue }
+        ws.panes[i].bell = true
+        ws.dirty = true
+        if ws.focused { continue }
+        let sent = try { ui.desktop.notify(ws.panes[i].ended_note(run))? }
+        match sent {
+            .Ok(_) => { ws.noted = true }
+            .Err(e) => {
+                if !ws.badged { std.sys.Stdio.eprintln("term: no notification, the Dock icon gets a mark: $e") }
+                ws.set_badge(.Some("•"))
+            }
+        }
+    }
+    if !ws.focused { return }
+    if ws.badged { ws.set_badge(.None) }
+    if ws.noted && clicked_note() is .Some(id) { ws.show_pane(id, now) }
+}
+
+priv fn TermPane.ended_note(p: TermPane, run: Run) -> ui.desktop.Notification {
+    let time = format_duration(run.ns)
+    let b = p.block(run.id)
+    let code: Option<i32> = if b is .Some(found) { found.exit_code } else { .None }
+    let text = one_line(if b is .Some(found) { p.command_text(found) } else { p.said_text(run.id) ?? "" })
+    ui.desktop.Notification {
+        title: if text.is_empty() { "Command finished" } else { ui.tokens.fit(text, NOTE_CHARS, .Right) }
+        body: if code is .Some(n) && n != 0 { "Failed after $time, exit $n" } else if code is .None && p.exit_status is .Some(why) { "$why after $time" } else { "Finished in $time" }
+        identifier: .Some("$NOTE_ID${p.id}")
+    }
+}
+
+priv fn Workspace.set_badge(mut ws: Workspace, label: Option<str>) needs { ui.desktop.Host, std.sys.Stdio } {
+    ws.badged = label is .Some(_)
+    ui.desktop.set_dock_badge(label) catch { e => std.sys.Stdio.eprintln("term: no mark on the Dock icon: $e") }
+}
+
+priv fn clicked_note() -> Option<u64> needs { ui.desktop.Host, std.sys.Stdio } {
+    let clicked = ui.desktop.poll_notification_click() catch {
+        e => {
+            std.sys.Stdio.eprintln("term: a notification click was lost: $e")
+            return .None
+        }
+    }
+    let id = clicked?
+    if !id.starts_with(NOTE_ID) { return .None }
+    (try std.num.parse_u64(id[NOTE_ID.len()..])).ok()
+}
+
+pub fn Workspace.show_pane(mut ws: Workspace, id: u64, now: u64) {
+    for t in 0..ws.tabs.len() {
+        let ids: Vec<u64> = []
+        ws.tabs[t].root.collect_pane_ids(mut ids)
+        if !ids.contains(id) { continue }
+        ws.panel = .None
+        ws.select_tab(t, now)
+        if ws.tabs[t].zoomed && ws.tabs[t].active_pane != id { ws.toggle_zoom(now) }
+        ws.focus_pane(id, now)
+        return
+    }
+}

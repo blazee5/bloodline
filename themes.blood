@@ -1,0 +1,353 @@
+namespace term
+
+@derive(Copy, Eq, Hash, Show)
+pub enum ThemePreset {
+    BloodDark,
+    CatppuccinMocha,
+    TokyoNight,
+    GruvboxDark,
+    BloodLight,
+}
+
+priv const QUIET_CONTRAST: f32 = 4.5
+pub const CHOSEN_PART: f32 = 0.12
+
+pub const THEMES: [ThemePreset; 5] = [.BloodDark, .CatppuccinMocha, .TokyoNight, .GruvboxDark, .BloodLight]
+
+@derive(Copy, Eq, Show)
+pub struct ChromePalette {
+    pub bar_bg: vt.Rgb,
+    pub bar_border: vt.Rgb,
+    pub tab_active_bg: vt.Rgb,
+    pub tab_hover_bg: vt.Rgb,
+    pub tab_text: vt.Rgb,
+    pub tab_muted: vt.Rgb,
+    pub accent: vt.Rgb,
+    pub bell: vt.Rgb,
+    pub divider: vt.Rgb,
+    pub divider_active: vt.Rgb,
+    pub pill_bg: vt.Rgb,
+    pub pill_hover_bg: vt.Rgb,
+    pub danger: vt.Rgb,
+    pub is_light: bool,
+}
+
+priv fn rgb(r: u8, g: u8, b: u8) -> vt.Rgb {
+    vt.Rgb { r, g, b }
+}
+
+pub fn ThemePreset.parse(raw: str) -> Option<ThemePreset> {
+    let s = normalize_ascii_lower(raw.trim())
+    if s == "blood" || s == "blood-dark" || s == "dark" || s == "default" {
+        .Some(.BloodDark)
+    } else if s == "catppuccin" || s == "catppuccin-mocha" || s == "mocha" {
+        .Some(.CatppuccinMocha)
+    } else if s == "tokyo" || s == "tokyo-night" || s == "tokyonight" {
+        .Some(.TokyoNight)
+    } else if s == "gruvbox" || s == "gruvbox-dark" {
+        .Some(.GruvboxDark)
+    } else if s == "light" || s == "blood-light" {
+        .Some(.BloodLight)
+    } else {
+        .None
+    }
+}
+
+priv fn normalize_ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let bs: [u8] = s
+    for b in bs {
+        let low: u8 = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        out.push_byte(low)
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn ThemePreset.key(p: ThemePreset) -> str {
+    match p {
+        .BloodDark => "blood-dark",
+        .CatppuccinMocha => "catppuccin-mocha",
+        .TokyoNight => "tokyo-night",
+        .GruvboxDark => "gruvbox-dark",
+        .BloodLight => "light",
+    }
+}
+
+pub fn ThemePreset.label(p: ThemePreset) -> str {
+    match p {
+        .BloodDark => "Blood",
+        .CatppuccinMocha => "Mocha",
+        .TokyoNight => "Tokyo",
+        .GruvboxDark => "Gruvbox",
+        .BloodLight => "Light",
+    }
+}
+
+@derive(Eq, Show)
+pub struct Theme {
+    pub key: str
+    pub label: str
+    pub terminal: ui.terminal.Theme
+    pub chrome: ChromePalette
+}
+
+pub fn Theme.kind(t: Theme) -> ui.terminal.ThemeKind { if t.chrome.is_light { .Light } else { .Dark } }
+
+pub fn Theme.window_theme(t: Theme) -> ui.tokens.Theme { if t.chrome.is_light { .Light } else { .Dark } }
+
+pub fn builtin_themes() -> Vec<Theme> {
+    let out: Vec<Theme> = []
+    for p in THEMES { out.push(Theme { key: p.key(), label: p.label(), terminal: p.terminal_theme(), chrome: p.chrome() }) }
+    out
+}
+
+pub fn find_theme(themes: [Theme], name: str) -> Option<Theme> {
+    let key = if ThemePreset.parse(name) is .Some(p) { p.key() } else { name.clone() }
+    for theme in themes {
+        if std.text.lower(theme.key) == std.text.lower(key.trim()) { return .Some(theme.clone()) }
+    }
+    .None
+}
+
+priv fn mix_byte(a: u8, b: u8, part: f32) -> u8 { (a.to_f32() + (b.to_f32() - a.to_f32()) * part + 0.5).to_u8() }
+
+pub fn mix(a: vt.Rgb, b: vt.Rgb, part: f32) -> vt.Rgb {
+    vt.Rgb { r: mix_byte(a.r, b.r, part), g: mix_byte(a.g, b.g, part), b: mix_byte(a.b, b.b, part) }
+}
+
+pub fn readable(color: vt.Rgb, fg: vt.Rgb, bg: vt.Rgb) -> vt.Rgb {
+    for step in 0..10 {
+        let out = mix(color, fg, step.to_f32() * 0.1)
+        if ui.terminal.srgb_contrast_ratio(out, bg) >= QUIET_CONTRAST { return out }
+    }
+    fg
+}
+
+pub fn is_light(c: vt.Rgb) -> bool {
+    ui.terminal.srgb_contrast_ratio(c, rgb(0, 0, 0)) > ui.terminal.srgb_contrast_ratio(c, rgb(255, 255, 255))
+}
+
+pub fn chrome_from(bg: vt.Rgb, fg: vt.Rgb, accent: vt.Rgb, base: ChromePalette) -> ChromePalette {
+    let pill_hover_bg = mix(bg, fg, 0.15)
+    ChromePalette {
+        bar_bg: mix(bg, fg, 0.04)
+        bar_border: mix(bg, fg, 0.13)
+        tab_active_bg: mix(bg, fg, CHOSEN_PART)
+        tab_hover_bg: mix(bg, fg, 0.08)
+        tab_text: fg
+        tab_muted: readable(mix(bg, fg, 0.55), fg, pill_hover_bg)
+        accent
+        divider: mix(bg, fg, 0.14)
+        divider_active: accent
+        pill_bg: mix(bg, fg, 0.08)
+        pill_hover_bg
+        ..base
+    }
+}
+
+pub fn ThemePreset.terminal_theme(p: ThemePreset) -> ui.terminal.Theme {
+    match p {
+        .BloodDark => ui.terminal.Theme {
+            fg: rgb(228, 231, 238),
+            bg: rgb(14, 15, 20),
+            cursor: rgb(235, 94, 108),
+            cursor_text: rgb(14, 15, 20),
+            selection_bg: rgb(78, 52, 72),
+            selection_alpha: 0.50,
+            match_bg: rgb(104, 78, 28),
+            active_match_bg: rgb(186, 134, 42),
+            link_color: rgb(116, 182, 255),
+            ansi: [
+                rgb(24, 26, 34),
+                rgb(235, 94, 108),
+                rgb(138, 209, 140),
+                rgb(237, 194, 114),
+                rgb(106, 173, 247),
+                rgb(206, 132, 235),
+                rgb(94, 198, 208),
+                rgb(184, 190, 204),
+                rgb(82, 88, 104),
+                rgb(255, 126, 138),
+                rgb(172, 232, 168),
+                rgb(252, 218, 146),
+                rgb(142, 202, 255),
+                rgb(228, 162, 250),
+                rgb(132, 224, 232),
+                rgb(242, 245, 250),
+            ],
+        },
+        .CatppuccinMocha => ui.terminal.Theme {
+            fg: rgb(205, 214, 244),
+            bg: rgb(30, 30, 46),
+            cursor: rgb(245, 224, 220),
+            cursor_text: rgb(30, 30, 46),
+            selection_bg: rgb(88, 91, 112),
+            selection_alpha: 0.48,
+            match_bg: rgb(120, 100, 60),
+            active_match_bg: rgb(249, 226, 175),
+            link_color: rgb(137, 180, 250),
+            ansi: [
+                rgb(69, 71, 90),
+                rgb(243, 139, 168),
+                rgb(166, 227, 161),
+                rgb(249, 226, 175),
+                rgb(137, 180, 250),
+                rgb(245, 194, 231),
+                rgb(148, 226, 213),
+                rgb(186, 194, 222),
+                rgb(88, 91, 112),
+                rgb(243, 139, 168),
+                rgb(166, 227, 161),
+                rgb(249, 226, 175),
+                rgb(137, 180, 250),
+                rgb(245, 194, 231),
+                rgb(148, 226, 213),
+                rgb(166, 173, 200),
+            ],
+        },
+        .TokyoNight => ui.terminal.Theme {
+            fg: rgb(192, 202, 245),
+            bg: rgb(26, 27, 38),
+            cursor: rgb(192, 202, 245),
+            cursor_text: rgb(26, 27, 38),
+            selection_bg: rgb(51, 70, 124),
+            selection_alpha: 0.55,
+            match_bg: rgb(61, 89, 161),
+            active_match_bg: rgb(224, 175, 104),
+            link_color: rgb(125, 207, 255),
+            ansi: [
+                rgb(21, 22, 30),
+                rgb(247, 118, 142),
+                rgb(158, 206, 106),
+                rgb(224, 175, 104),
+                rgb(122, 162, 247),
+                rgb(187, 154, 247),
+                rgb(125, 207, 255),
+                rgb(169, 177, 214),
+                rgb(65, 72, 104),
+                rgb(247, 118, 142),
+                rgb(158, 206, 106),
+                rgb(224, 175, 104),
+                rgb(122, 162, 247),
+                rgb(187, 154, 247),
+                rgb(125, 207, 255),
+                rgb(192, 202, 245),
+            ],
+        },
+        .GruvboxDark => ui.terminal.Theme {
+            fg: rgb(235, 219, 178),
+            bg: rgb(40, 40, 40),
+            cursor: rgb(254, 128, 25),
+            cursor_text: rgb(40, 40, 40),
+            selection_bg: rgb(80, 73, 69),
+            selection_alpha: 0.65,
+            match_bg: rgb(102, 92, 84),
+            active_match_bg: rgb(215, 153, 33),
+            link_color: rgb(131, 165, 152),
+            ansi: [
+                rgb(40, 40, 40),
+                rgb(204, 36, 29),
+                rgb(152, 151, 26),
+                rgb(215, 153, 33),
+                rgb(69, 133, 136),
+                rgb(177, 98, 134),
+                rgb(104, 157, 106),
+                rgb(168, 153, 132),
+                rgb(146, 131, 116),
+                rgb(251, 73, 52),
+                rgb(184, 187, 38),
+                rgb(250, 189, 47),
+                rgb(131, 165, 152),
+                rgb(211, 134, 155),
+                rgb(142, 192, 124),
+                rgb(235, 219, 178),
+            ],
+        },
+        .BloodLight => ui.terminal.Theme.light(),
+    }
+}
+
+pub fn ThemePreset.chrome(p: ThemePreset) -> ChromePalette {
+    match p {
+        .BloodDark => ChromePalette {
+            bar_bg: rgb(20, 22, 29),
+            bar_border: rgb(38, 41, 54),
+            tab_active_bg: rgb(30, 33, 44),
+            tab_hover_bg: rgb(26, 28, 38),
+            tab_text: rgb(232, 236, 244),
+            tab_muted: rgb(134, 142, 162),
+            accent: rgb(235, 94, 108),
+            bell: rgb(245, 178, 86),
+            divider: rgb(40, 44, 58),
+            divider_active: rgb(235, 94, 108),
+            pill_bg: rgb(28, 31, 41),
+            pill_hover_bg: rgb(38, 42, 56),
+            danger: rgb(240, 104, 114),
+            is_light: false,
+        },
+        .CatppuccinMocha => ChromePalette {
+            bar_bg: rgb(24, 24, 37),
+            bar_border: rgb(49, 50, 68),
+            tab_active_bg: rgb(49, 50, 68),
+            tab_hover_bg: rgb(36, 37, 54),
+            tab_text: rgb(205, 214, 244),
+            tab_muted: rgb(154, 160, 185),
+            accent: rgb(203, 166, 247),
+            bell: rgb(249, 226, 175),
+            divider: rgb(49, 50, 68),
+            divider_active: rgb(203, 166, 247),
+            pill_bg: rgb(36, 37, 54),
+            pill_hover_bg: rgb(54, 56, 76),
+            danger: rgb(243, 139, 168),
+            is_light: false,
+        },
+        .TokyoNight => ChromePalette {
+            bar_bg: rgb(22, 22, 30),
+            bar_border: rgb(41, 46, 66),
+            tab_active_bg: rgb(36, 40, 59),
+            tab_hover_bg: rgb(30, 33, 48),
+            tab_text: rgb(192, 202, 245),
+            tab_muted: rgb(139, 150, 190),
+            accent: rgb(122, 162, 247),
+            bell: rgb(224, 175, 104),
+            divider: rgb(41, 46, 66),
+            divider_active: rgb(122, 162, 247),
+            pill_bg: rgb(31, 35, 53),
+            pill_hover_bg: rgb(43, 49, 72),
+            danger: rgb(247, 118, 142),
+            is_light: false,
+        },
+        .GruvboxDark => ChromePalette {
+            bar_bg: rgb(29, 32, 33),
+            bar_border: rgb(60, 56, 54),
+            tab_active_bg: rgb(50, 48, 47),
+            tab_hover_bg: rgb(42, 40, 39),
+            tab_text: rgb(235, 219, 178),
+            tab_muted: rgb(168, 153, 132),
+            accent: rgb(254, 128, 25),
+            bell: rgb(250, 189, 47),
+            divider: rgb(60, 56, 54),
+            divider_active: rgb(254, 128, 25),
+            pill_bg: rgb(46, 44, 43),
+            pill_hover_bg: rgb(60, 56, 54),
+            danger: rgb(251, 73, 52),
+            is_light: false,
+        },
+        .BloodLight => ChromePalette {
+            bar_bg: rgb(240, 242, 246),
+            bar_border: rgb(216, 221, 229),
+            tab_active_bg: rgb(255, 255, 255),
+            tab_hover_bg: rgb(232, 236, 242),
+            tab_text: rgb(31, 35, 40),
+            tab_muted: rgb(92, 100, 109),
+            accent: rgb(207, 34, 46),
+            bell: rgb(191, 135, 0),
+            divider: rgb(216, 221, 229),
+            divider_active: rgb(207, 34, 46),
+            pill_bg: rgb(232, 236, 242),
+            pill_hover_bg: rgb(220, 226, 235),
+            danger: rgb(207, 34, 46),
+            is_light: true,
+        },
+    }
+}

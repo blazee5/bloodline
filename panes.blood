@@ -1,0 +1,591 @@
+namespace term
+
+priv const MIN_SPLIT: f32 = 40.0
+pub const MIN_WIN_W: f32 = 480.0
+pub const MIN_WIN_H: f32 = 200.0
+priv const FRESH: str = "\x1b[?1049l\x1b[!p\x1b[<99u\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?2004l"
+priv const UNFOCUSED_DIM: f32 = 0.2
+
+@derive(Copy)
+pub struct Faces {
+    pub regular: u8 = ui.FACE_MONO
+    pub bold: u8 = ui.FACE_MONO
+    pub italic: u8 = ui.FACE_MONO
+    pub bold_italic: u8 = ui.FACE_MONO
+}
+
+pub struct Wake {
+    pub id: str
+    pub row: u64
+    pub until: u64
+}
+
+@derive(Copy, Eq)
+pub enum Attention {
+    Focused
+    Idle
+    Dimmed
+}
+
+pub linear struct TermPane {
+    pub id: u64
+    pub state: ui.terminal.PaneState
+    pub tracker: ui.terminal.InputTracker
+    pub session: Option<ui.terminal.LocalSession>
+    pub rx: std.bytes.Bytes
+    pub outbox: Vec<ui.terminal.PaneAction>
+    pub rect: PaneRect
+    pub visible: bool
+    pub ticked: u64
+    pub title: str
+    pub cwd: str
+    pub bell: bool
+    pub exit_status: Option<str>
+    pub program: str
+    pub args: Vec<str>
+    pub blocks: Vec<Block> = []
+    pub picked: Option<u64> = .None
+    pub marked: Vec<u64> = []
+    pub hovered: Option<u64> = .None
+    pub copied: Option<BlockPart> = .None
+    pub running: Option<Run> = .None
+    pub took: Vec<Run> = []
+    pub ended: Option<Run> = .None
+    pub typed: Vec<Said> = []
+    pub said: Vec<Said> = []
+    pub matched: u64 = 0
+    pub newest: u64 = 0
+    pub cut: Option<u64> = .None
+    pub history: HistorySource = HistorySource {}
+    pub editing: bool = false
+    pub plain: Option<u64> = .None
+    pub waking: Option<Wake> = .None
+    pub hooks: str = ""
+    pub guests: Vec<str> = []
+    pub wakes: u64 = 0
+    pub far_cwd: str = ""
+    pub asking: Option<Ask> = .None
+    pub held: Vec<Held> = []
+    pub seen: Option<Seen> = .None
+    pub paused: u64 = 0
+    pub entered: bool = false
+    pub doubt: u64 = 0
+    pub vi: bool = false
+    pub literal: bool = false
+    pub keymap: str = ""
+    pub asked: u64 = 0
+    pub told: Option<Told> = .None
+    pub reach: Option<Reach> = .None
+    pub shown_tools: Option<u64> = .None
+    pub hot: Option<Tool> = .None
+    pub elapsed: u64 = 0
+    pub notice: str = ""
+    pub notice_until: u64 = 0
+}
+
+pub struct Tab {
+    pub root: SplitNode
+    pub active_pane: u64
+    pub zoomed: bool = false
+    pub panes: Vec<PaneRect> = []
+    pub dividers: Vec<DividerRect> = []
+}
+
+pub linear struct Workspace {
+    pub tabs: Vec<Tab>
+    pub active_tab: u64
+    pub panes: Vec<TermPane>
+    pub next_id: u64
+    pub theme: Theme
+    pub setup: Setup = Setup {}
+    pub given: Given = Given {}
+    pub base_pt: f32 = DEFAULT_FONT_PT
+    pub edit_settings: bool = false
+    pub font_size_pt: f32
+    pub metrics: ui.terminal.CellMetrics
+    pub faces: Faces
+    pub color_emoji: bool
+    pub win_w: f32
+    pub win_h: f32
+    pub focused: bool
+    pub noted: bool = false
+    pub badged: bool = false
+    pub session: str = ""
+    pub kept: str = ""
+    pub keep_at: u64 = 0
+    pub hold: bool
+    pub program: str
+    pub args: Vec<str>
+    pub cwd: str
+    pub title: str
+    pub limits: ui.terminal.KittyTransferLimits
+    pub dragging_divider: Option<DividerRect>
+    pub grabbed_pane: Option<u64>
+    pub press: Option<Press>
+    pub shell_env: Vec<(str, str)>
+    pub signal_id: str
+    pub guest_key: str = ""
+    pub hinted: bool = false
+    pub recent: Vec<str>
+    pub panel: Option<Panel>
+    pub swallowed: Vec<i32>
+    pub hovered_tab_hit: TabBarHit
+    pub cursor: ui.PointerCursor
+    pub x: f32
+    pub y: f32
+    pub dirty: bool
+    pub quit: bool
+}
+
+priv fn bind_face(mut sh: ui.Window, slot: u8, names: [str], weight: u8, fallback: u8) -> u8 needs { ui.WindowHost } {
+    for name in names {
+        if sh.font(slot, name, weight) { return slot }
+    }
+    fallback
+}
+
+pub fn bind_faces(mut sh: ui.Window, family: str) -> Faces needs { ui.WindowHost, std.sys.Stdio } {
+    if !family.is_empty() && family != DEFAULT_FONT {
+        if sh.font(ui.FACE_USER + 3, family, 0) {
+            let regular = ui.FACE_USER + 3
+            return Faces {
+                regular
+                bold: bind_face(mut sh, ui.FACE_USER, [family.clone()], 3, regular)
+                italic: bind_face(mut sh, ui.FACE_USER + 1, ["$family-Italic"], 0, regular)
+                bold_italic: bind_face(mut sh, ui.FACE_USER + 2, ["$family-BoldItalic"], 0, regular)
+            }
+        }
+        std.sys.Stdio.eprintln("term: font '$family' not found, using the default")
+    }
+    Faces {
+        bold: bind_face(mut sh, ui.FACE_USER, ["SF Mono", "Menlo"], 3, ui.FACE_MONO)
+        italic: bind_face(mut sh, ui.FACE_USER + 1, ["SFMono-RegularItalic", "Menlo-Italic"], 0, ui.FACE_MONO)
+        bold_italic: bind_face(mut sh, ui.FACE_USER + 2, ["SFMono-BoldItalic", "Menlo-BoldItalic"], 0, ui.FACE_MONO)
+    }
+}
+
+pub fn measure(sh: ui.Window, face: u8, pt: f32) -> ui.terminal.CellMetrics needs { ui.WindowHost } {
+    let base = ui.terminal.CellMetrics.default_mono()
+    let scale: f32 = if sh.window_display() is .Some(d) { d.scale } else { 1.0 }
+    let k = pt / DEFAULT_FONT_PT
+    let measured = sh.measure_text("MMMMMMMMMM", pt, face, "") / 10.0
+    let cell_w = if measured > 1.0 { measured } else { base.cell_w * k }
+    let .Some(fm) = sh.font_metrics(pt, face) else {
+        return ui.terminal.CellMetrics { cell_w, cell_h: base.cell_h * k, ascent: base.ascent * k, descent: base.descent * k, scale_factor: scale, ..base }
+    }
+    ui.terminal.CellMetrics {
+        cell_w
+        cell_h: fm.line_h() * 1.12
+        ascent: fm.ascent
+        descent: fm.descent
+        scale_factor: scale
+        ..base
+    }
+}
+
+pub fn new_workspace(cfg: LaunchConfig, move command: (str, Vec<str>), faces: Faces, metrics: ui.terminal.CellMetrics, tmpdir: Option<str>, w: f32, h: f32) -> Workspace {
+    let (program, args) = move command
+    Workspace {
+        tabs: []
+        active_tab: 0
+        panes: Vec.new_linear<TermPane>()
+        next_id: 1
+        theme: builtin_themes()[0].clone()
+        given: Given { theme: !cfg.theme.is_empty(), font: !cfg.font_family.is_empty(), size: cfg.font_pt is .Some(_) }
+        font_size_pt: DEFAULT_FONT_PT
+        metrics
+        faces
+        color_emoji: false
+        win_w: w
+        win_h: h
+        focused: true
+        hold: cfg.hold
+        program
+        args
+        cwd: cfg.cwd.clone()
+        title: cfg.title.clone()
+        limits: ui.terminal.KittyTransferLimits.local_with_tmpdir(tmpdir)
+        dragging_divider: .None
+        grabbed_pane: .None
+        press: .None
+        shell_env: []
+        signal_id: ""
+        recent: []
+        panel: .None
+        swallowed: []
+        hovered_tab_hit: .None
+        cursor: .Default
+        x: 0.0
+        y: 0.0
+        dirty: true
+        quit: false
+    }
+}
+
+pub fn TermPane.destroy(move pane: TermPane, mut sh: ui.Window) needs { ui.WindowHost, pty.PtySys, std.os.Libc } {
+    let TermPane { state, session, .. } = move pane
+    state.release_gpu_media(mut sh)
+    if move session is .Some(s) { let _ = s.kill_and_close() }
+}
+
+pub fn Workspace.destroy(move ws: Workspace, mut sh: ui.Window) needs { ui.WindowHost, pty.PtySys, std.os.Libc } {
+    let Workspace { panes, .. } = move ws
+    Vec.drain_with(move panes) { move pane => pane.destroy(mut sh) }
+}
+
+priv fn each_pane(mut panes: Vec<TermPane>, f: |mut TermPane| -> () from { f }) {
+    let i: u64 = 0
+    while i < panes.len() {
+        f(mut panes[i])
+        i += 1
+    }
+}
+
+pub fn Workspace.pane_index(ws: Workspace, id: u64) -> Option<u64> {
+    for i in 0..ws.panes.len() {
+        if ws.panes[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Workspace.active_index(ws: Workspace) -> Option<u64> {
+    if ws.active_tab >= ws.tabs.len() { return .None }
+    ws.pane_index(ws.tabs[ws.active_tab].active_pane)
+}
+
+pub fn Workspace.is_active_tab_zoomed(ws: Workspace) -> bool {
+    ws.active_tab < ws.tabs.len() && ws.tabs[ws.active_tab].zoomed
+}
+
+pub fn Workspace.show_zoom_pill(ws: Workspace) -> bool {
+    ws.is_active_tab_zoomed() || (ws.font_size_pt - ws.base_pt).abs() > 0.25
+}
+
+pub fn Workspace.active_pane_grid(ws: Workspace) -> (u64, u64) {
+    let .Some(i) = ws.active_index() else { return (0, 0) }
+    let size = ws.panes[i].state.snap.size
+    (size.cols, size.rows)
+}
+
+pub fn Workspace.pane_label(ws: Workspace, id: u64) -> str {
+    let .Some(i) = ws.pane_index(id) else { return ws.title.clone() }
+    format_tab_title(ws.panes[i].title, ws.panes[i].cwd, ws.panes[i].program)
+}
+
+pub fn Workspace.tab_bar_items(ws: Workspace) -> Vec<TabBarItem> {
+    let out: Vec<TabBarItem> = []
+    for index in 0..ws.tabs.len() {
+        let tab = ws.tabs[index]
+        let ids: Vec<u64> = []
+        tab.root.collect_pane_ids(mut ids)
+        let bell = false
+        for id in ids {
+            if ws.pane_index(id) is .Some(i) && ws.panes[i].bell && !ws.panes[i].visible { bell = true }
+        }
+        let active = index == ws.active_tab
+        out.push(TabBarItem { index, title: ws.pane_label(tab.active_pane), pane_count: ids.len(), active, bell, zoomed: tab.zoomed })
+    }
+    out
+}
+
+priv fn spawn_session(program: str, args: [str], cwd: str, grid: vt.GridSize, light: bool, extra: [(str, str)]) -> ui.terminal.LocalSession needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let env: Vec<(str, str)> = [
+        ("TERM_PROGRAM", "term"),
+        ("TERM_PROGRAM_VERSION", VERSION),
+        ("COLORFGBG", if light { "0;15" } else { "15;0" }),
+    ]
+    for pair in extra { env.push(pair.clone()) }
+    ui.terminal.LocalSession.spawn_with_env(program, args, cwd, grid, env.view_of(), .None)?
+}
+
+priv fn Workspace.spawn(ws: Workspace, program: str, args: [str], mut cwd: str, grid: vt.GridSize) -> ui.terminal.LocalSession needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let light = ws.theme.chrome.is_light
+    spawn_session(program, args, cwd, grid, light, ws.shell_env.view_of()) catch {
+        e => {
+            if cwd == ws.cwd { fail e }
+            cwd = ws.cwd.clone()
+            spawn_session(program, args, cwd, grid, light, ws.shell_env.view_of())?
+        }
+    }
+}
+
+pub fn use_faces(mut state: ui.terminal.PaneState, faces: Faces) {
+    state.mono_face = faces.regular
+    state.bold_face = faces.bold
+    state.italic_face = faces.italic
+    state.bold_italic_face = faces.bold_italic
+}
+
+priv fn Workspace.new_state(ws: Workspace, grid: vt.GridSize) -> ui.terminal.PaneState {
+    let state = ui.terminal.PaneState.new(grid.rows, grid.cols, ws.theme.kind())
+    state.set_custom_theme(ws.theme.terminal.clone(), ws.theme.kind())
+    use_faces(mut state, ws.faces)
+    state.color_emoji_icons = ws.color_emoji
+    state.set_metrics(ws.metrics, ws.font_size_pt)
+    state.focused = false
+    state
+}
+
+priv fn Workspace.add_pane(mut ws: Workspace, link: view Mutex<Hub>, rect: PaneRect) -> u64 needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let id = ws.next_id
+    ws.next_id += 1
+    ws.start_pane(link, PaneRect { pane_id: id, ..rect }, if ws.active_index() is .Some(i) { ws.panes[i].cwd.clone() } else { ws.cwd.clone() })?
+    id
+}
+
+pub fn Workspace.start_pane(mut ws: Workspace, link: view Mutex<Hub>, rect: PaneRect, cwd: str) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let id = rect.pane_id
+    let grid = ws.metrics.grid_for(rect.w, rect.h)
+    let folder = cwd.clone()
+    let session = ws.spawn(ws.program, ws.args.view_of(), mut folder, grid)?
+    attach(link, id, session.wait_handle().as_raw_fd() ?? -1)
+    let pane = TermPane {
+        id
+        state: ws.new_state(grid)
+        tracker: ui.terminal.InputTracker.new()
+        session: .Some(move session)
+        rx: std.bytes.Bytes.with_capacity(READ_CAP)
+        outbox: []
+        rect
+        visible: false
+        ticked: 0
+        title: ""
+        cwd: folder
+        bell: false
+        exit_status: .None
+        program: ws.program.clone()
+        args: ws.args.clone()
+    }
+    Vec.push_linear(mut ws.panes, move pane)
+}
+
+pub fn Workspace.add_demo_pane(mut ws: Workspace, rect: PaneRect) -> u64 {
+    let id = ws.next_id
+    ws.next_id += 1
+    let state = ws.new_state(ws.metrics.grid_for(rect.w, rect.h))
+    let actions: Vec<ui.terminal.PaneAction> = []
+    state.feed(ui.terminal.build_demo_sample(), 0, mut actions)
+    let pane = TermPane {
+        id
+        state
+        tracker: ui.terminal.InputTracker.new()
+        session: .None
+        rx: std.bytes.Bytes.new()
+        outbox: []
+        rect
+        visible: false
+        ticked: 0
+        title: "Demo"
+        cwd: ""
+        bell: false
+        exit_status: .None
+        program: "demo"
+        args: []
+    }
+    Vec.push_linear(mut ws.panes, move pane)
+    id
+}
+
+pub fn Workspace.body(ws: Workspace) -> PaneRect {
+    PaneRect { pane_id: 0, x: 0.0, y: TAB_BAR_H, w: std.f32.max(1.0, ws.win_w), h: std.f32.max(1.0, ws.win_h - TAB_BAR_H) }
+}
+
+pub fn Workspace.push_tab(mut ws: Workspace, pane_id: u64, now: u64) {
+    ws.tabs.push(Tab { root: SplitNode.Leaf { pane_id }, active_pane: pane_id })
+    ws.active_tab = ws.tabs.len() - 1
+    ws.relayout(now)
+}
+
+pub fn Workspace.open_tab(mut ws: Workspace, link: view Mutex<Hub>, now: u64) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let id = ws.add_pane(link, ws.body())?
+    ws.push_tab(id, now)
+}
+
+pub fn Workspace.split_with(mut ws: Workspace, new_id: u64, dir: SplitDir, now: u64) {
+    let split_id = ws.next_id
+    ws.next_id += 1
+    let t = ws.active_tab
+    let root = std.mem.replace(mut ws.tabs[t].root, SplitNode.Leaf { pane_id: 0 })
+    let (next, _) = root.split_pane(ws.tabs[t].active_pane, new_id, split_id, dir)
+    ws.tabs[t].root = move next
+    ws.tabs[t].active_pane = new_id
+    ws.tabs[t].zoomed = false
+    ws.relayout(now)
+}
+
+pub fn Workspace.split_active(mut ws: Workspace, link: view Mutex<Hub>, dir: SplitDir, now: u64) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let .Some(i) = ws.active_index() else { return }
+    let half = ws.panes[i].rect
+    match dir {
+        .Horizontal => { half.w = half.w * 0.5 }
+        .Vertical => { half.h = half.h * 0.5 }
+    }
+    if half.w < MIN_SPLIT || half.h < MIN_SPLIT {
+        ws.panes[i].tell("No room for one more split here")
+        return
+    }
+    let id = ws.add_pane(link, half)?
+    ws.split_with(id, dir, now)
+}
+
+pub fn Workspace.select_tab(mut ws: Workspace, index: u64, now: u64) {
+    if index >= ws.tabs.len() || index == ws.active_tab { return }
+    ws.active_tab = index
+    ws.relayout(now)
+}
+
+pub fn Workspace.cycle_tab(mut ws: Workspace, delta: i64, now: u64) {
+    let n = ws.tabs.len()
+    if n == 0 { return }
+    ws.select_tab(if delta > 0 { (ws.active_tab + 1) % n } else { (ws.active_tab + n - 1) % n }, now)
+}
+
+pub fn Workspace.focus_pane(mut ws: Workspace, id: u64, now: u64) {
+    if ws.tabs[ws.active_tab].active_pane == id { return }
+    ws.tabs[ws.active_tab].active_pane = id
+    ws.sync_focus(now)
+}
+
+pub fn Workspace.toggle_zoom(mut ws: Workspace, now: u64) {
+    let t = ws.active_tab
+    if t >= ws.tabs.len() { return }
+    ws.tabs[t].zoomed = !ws.tabs[t].zoomed && ws.tabs[t].root.pane_count() > 1
+    ws.relayout(now)
+}
+
+pub fn Workspace.close_pane(mut ws: Workspace, link: view Mutex<Hub>, id: u64, mut sh: ui.Window, now: u64) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock } {
+    let .Some(i) = ws.pane_index(id) else { return }
+    if ws.panel is .Some(p) && p.pane == id { ws.panel = .None }
+    detach(link, id)
+    let removed: Option<TermPane> = try { .Some(Vec.swap_remove(mut ws.panes, i)?) } catch { std.NotFound {} => .None }
+    if move removed is .Some(pane) { pane.destroy(mut sh) }
+    for t in 0..ws.tabs.len() {
+        let ids: Vec<u64> = []
+        ws.tabs[t].root.collect_pane_ids(mut ids)
+        if !ids.contains(id) { continue }
+        let root = std.mem.replace(mut ws.tabs[t].root, SplitNode.Leaf { pane_id: 0 })
+        if root.remove_pane(id) is .Some(next) {
+            if ws.tabs[t].active_pane == id { ws.tabs[t].active_pane = next.first_leaf() }
+            if next.pane_count() == 1 { ws.tabs[t].zoomed = false }
+            ws.tabs[t].root = next.clone()
+        } else {
+            let _ = ws.tabs.remove(t) catch { std.NotFound {} => return }
+            if ws.active_tab > t || ws.active_tab == ws.tabs.len() { ws.active_tab = ws.active_tab.saturating_sub(1) }
+        }
+        break
+    }
+    if ws.tabs.is_empty() { ws.quit = true }
+    ws.relayout(now)
+}
+
+pub fn Workspace.close_tab(mut ws: Workspace, link: view Mutex<Hub>, index: u64, mut sh: ui.Window, now: u64) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock } {
+    if index >= ws.tabs.len() { return }
+    let ids: Vec<u64> = []
+    ws.tabs[index].root.collect_pane_ids(mut ids)
+    for id in ids { ws.close_pane(link, id, mut sh, now) }
+}
+
+pub fn TermPane.set_theme(mut p: TermPane, theme: Theme) {
+    p.state.set_custom_theme(theme.terminal.clone(), theme.kind())
+}
+
+pub fn Workspace.set_theme(mut ws: Workspace, theme: Theme, mut sh: ui.Window) needs { ui.WindowHost } {
+    ws.theme = theme.clone()
+    let _ = sh.set_theme(theme.window_theme())
+    each_pane(mut ws.panes) { mut p => p.set_theme(theme) }
+    ws.dirty = true
+}
+
+pub fn Workspace.set_metrics(mut ws: Workspace, metrics: ui.terminal.CellMetrics, now: u64) {
+    ws.metrics = metrics
+    let pt = ws.font_size_pt
+    each_pane(mut ws.panes) { mut p => p.set_metrics(metrics, pt, now) }
+    ws.dirty = true
+}
+
+pub fn Workspace.set_font_size(mut ws: Workspace, pt: f32, sh: ui.Window, now: u64) needs { ui.WindowHost } {
+    ws.font_size_pt = std.f32.max(MIN_FONT_PT, std.f32.min(MAX_FONT_PT, pt))
+    ws.set_metrics(measure(sh, ws.faces.regular, ws.font_size_pt), now)
+}
+
+pub fn TermPane.set_metrics(mut p: TermPane, metrics: ui.terminal.CellMetrics, pt: f32, now: u64) {
+    p.state.set_metrics(metrics, pt)
+    p.resize(now)
+}
+
+pub fn TermPane.resize(mut p: TermPane, now: u64) {
+    p.state.handle_input(ui.terminal.PaneInput.Resize { width_pt: p.rect.w, height_pt: p.rect.h }, now, mut p.outbox)
+}
+
+pub fn Workspace.relayout(mut ws: Workspace, now: u64) {
+    ws.dirty = true
+    ws.dragging_divider = .None
+    ws.grabbed_pane = .None
+    ws.press = .None
+    ws.place_panes(now)
+    ws.sync_focus(now)
+}
+
+pub fn TermPane.place(mut p: TermPane, rects: [PaneRect], now: u64) {
+    p.visible = false
+    for r in rects {
+        if r.pane_id != p.id { continue }
+        p.visible = true
+        p.rect = r
+        p.resize(now)
+    }
+}
+
+pub fn Workspace.place_panes(mut ws: Workspace, now: u64) {
+    ws.fit_panel()
+    if ws.active_tab >= ws.tabs.len() { return }
+    let body = ws.body()
+    let t = ws.active_tab
+    let rects: Vec<PaneRect> = []
+    let dividers: Vec<DividerRect> = []
+    if ws.tabs[t].zoomed {
+        rects.push(PaneRect { pane_id: ws.tabs[t].active_pane, ..body })
+    } else {
+        ws.tabs[t].root.collect_rects(body.x, body.y, body.w, body.h, mut rects, mut dividers)
+    }
+    each_pane(mut ws.panes) { mut p => p.place(rects.view_of(), now) }
+    ws.tabs[t].panes = move rects
+    ws.tabs[t].dividers = move dividers
+    ws.dirty = true
+}
+
+pub fn Workspace.sync_focus(mut ws: Workspace, now: u64) {
+    if ws.active_tab >= ws.tabs.len() { return }
+    let active = ws.tabs[ws.active_tab].active_pane
+    let split = ws.tabs[ws.active_tab].panes.len() > 1
+    let here: Attention = if ws.focused { .Focused } else { .Idle }
+    let elsewhere: Attention = if split { .Dimmed } else { .Idle }
+    each_pane(mut ws.panes) { mut p => p.attend(if p.id == active { here } else { elsewhere }, now) }
+    ws.dirty = true
+}
+
+pub fn TermPane.attend(mut p: TermPane, to: Attention, now: u64) {
+    let on = to == .Focused
+    if p.visible { p.bell = false }
+    p.state.dim_alpha = if to == .Dimmed { UNFOCUSED_DIM } else { 0.0 }
+    if p.state.focused != on { p.state.handle_input(ui.terminal.PaneInput.Focus(on), now, mut p.outbox) }
+}
+
+pub fn Workspace.restart(mut ws: Workspace, link: view Mutex<Hub>, i: u64, now: u64) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let grid = ws.panes[i].state.term.size()
+    let folder = ws.panes[i].cwd.clone()
+    let session = ws.spawn(ws.panes[i].program, ws.panes[i].args.view_of(), mut folder, grid)?
+    ws.panes[i].cwd = folder
+    attach(link, ws.panes[i].id, session.wait_handle().as_raw_fd() ?? -1)
+    ws.panes[i].state.feed(FRESH, now, mut ws.panes[i].outbox)
+    ws.panes[i].adopt(move session)
+    ws.panes[i].exit_status = .None
+    ws.panes[i].history = HistorySource {}
+    ws.panes[i].cross(0)
+    ws.dirty = true
+}
+
+pub fn TermPane.adopt(mut p: TermPane, move session: ui.terminal.LocalSession) needs { pty.PtySys, std.os.Libc } {
+    let old = std.mem.replace(mut p.session, .Some(move session))
+    if move old is .Some(stale) { let _ = stale.kill_and_close() }
+}
