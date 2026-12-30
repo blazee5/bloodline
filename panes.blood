@@ -76,6 +76,7 @@ pub linear struct TermPane {
     pub asked: u64 = 0
     pub completes: bool = false
     pub completing: u64 = 0
+    pub native: bool = false
     pub menu_rows: str = ""
     pub told: Option<Told> = .None
     pub reach: Option<Reach> = .None

@@ -137,22 +137,66 @@ test "a command from the palette goes to all panes, and Tab opens no menu there"
     }
 }
 
+priv fn duo(link: view Mutex<Hub>, mut sh: ui.Window) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let ws = typing_ws(link, mut sh, "/home/me/.zsh_history")?
+    let split = try { ws.split_active(link, .Horizontal, 1)? }
+    assert split is .Ok(_)
+    let actions: Vec<ui.terminal.PaneAction> = []
+    ws.panes[1].state.feed("${PROMPT_A}echo old", 1, mut actions)
+    ws.panes[1].start_editing()
+    learned(mut ws, "echo old", 1)
+    ws.focus_pane(ws.panes[0].id, 1)
+    ws.join_panes(1)
+    let _ = heard(mut ws)
+    ws
+}
+
+priv fn mark(mut ws: Workspace, i: u64) {
+    let start = ws.panes[i].input_start() ?? vt.AbsPoint { abs_row: 0, col: 0 }
+    ws.panes[i].set_selection(.Some(vt.Selection { anchor: start, focus: vt.AbsPoint { abs_row: start.abs_row, col: start.col + 3 }, kind: .Char }))
+}
+
+priv fn marked(ws: Workspace) -> str { std.text.join(ws.panes.map { p => if p.selected() is .Some(_) { "1" } else { "0" } }, "") }
+
+priv fn told_all(mut ws: Workspace) {
+    for i in 0..2u64 {
+        let n = if ws.panes[i].asking is .Some(ask) { ask.n } else { 10 }
+        ws.panes[i].told = .Some(Told { text: "echo old", cursor: 8, size: 8, keys: "main" })
+        ws.panes[i].send_fill(SIGNAL, n, 1)
+        ws.panes[i].outbox.clear()
+        while ws.panes[i].replay(1) {}
+    }
+}
+
 test "a password never reaches a pane that shows what is typed" {
     provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
         let sh = ui.Window.headless(.Dark)
         let link = open_hub()?
         defer close_hub(move link)
-        let ws = trio(link, mut sh)?
+        let ws = open_ws(link, "read shown; stty -echo; read hidden; stty echo; sleep 60", mut sh)?
+        let split = try {
+            ws.split_active(link, .Horizontal, 1)?
+            ws.split_active(link, .Vertical, 1)?
+        }
+        assert split is .Ok(_)
         ws.join_panes(1)
-        ws.panes[1].state.set_password_input(true)
-        ws.panes[2].state.set_password_input(true)
+        for i in 1..3u64 {
+            assert (try ws.panes[i].send("\r")) is .Ok(_)
+            while !ws.panes[i].hides_input() {}
+            assert !ws.panes[i].state.is_password_input()
+        }
         let _ = heard(mut ws)
         ws.on_event(letter('s'), link, mut sh, 1)
-        assert heard(mut ws) == "|s|s|"
+        assert heard(mut ws) == "|s|s"
         ws.focus_pane(ws.panes[0].id, 1)
         let _ = heard(mut ws)
         ws.on_event(letter('l'), link, mut sh, 1)
-        assert heard(mut ws) == "l|||"
+        assert heard(mut ws) == "l||"
+        ws.panes[1].state.set_password_input(true)
+        assert (try ws.panes[1].send("\r")) is .Ok(_)
+        while ws.panes[1].hides_input() {}
+        ws.on_event(letter('m'), link, mut sh, 1)
+        assert heard(mut ws) == "m|m|"
         ws.destroy(mut sh)
     }
 }
@@ -162,30 +206,53 @@ test "the whole line is selected, replaced and cut in all panes, a mouse selecti
         let sh = ui.Window.headless(.Dark)
         let link = open_hub()?
         defer close_hub(move link)
-        let ws = typing_ws(link, mut sh, "/home/me/.zsh_history")?
-        let split = try { ws.split_active(link, .Horizontal, 1)? }
-        assert split is .Ok(_)
-        let actions: Vec<ui.terminal.PaneAction> = []
-        ws.panes[1].state.feed("${PROMPT_A}echo old", 1, mut actions)
-        ws.panes[1].start_editing()
-        learned(mut ws, "echo old", 1)
-        ws.focus_pane(ws.panes[0].id, 1)
-        ws.join_panes(1)
+        let ws = duo(link, mut sh)?
         ws.on_event(key('a', CMD), link, mut sh, 1)
         assert ws.panes[0].asking is .Some(a) && a.want is .All && ws.panes[1].asking is .Some(b) && b.want is .All
         ws.on_event(key('x', CMD), link, mut sh, 1)
         assert ws.panes[0].held[0].act is .Key(cut, _) && cut.a == 'x'
-        assert ws.panes[1].held[0].act is .Key(rub, _) && rub.a == ui.engine.HOST_KEY_BACKSPACE && rub.mods == 0
-        for i in 0..2u64 {
-            ws.panes[i].asking = .None
-            ws.panes[i].held = []
-            ws.panes[i].outbox.clear()
-        }
-        let start = ws.panes[0].input_start() ?? vt.AbsPoint { abs_row: 0, col: 0 }
-        ws.panes[0].set_selection(.Some(vt.Selection { anchor: start, focus: vt.AbsPoint { abs_row: start.abs_row, col: start.col + 3 }, kind: .Char }))
-        assert ws.panes[0].selected() is .Some(_)
+        assert ws.panes[1].held[0].act is .Want(rub) && rub.want is .Erase
+        told_all(mut ws)
+        assert ws.panes[0].asking is .Some(c) && c.want is .Cut && ws.panes[1].asking is .Some(d) && d.want is .Erase
+        told_all(mut ws)
+        ws.on_event(key('a', CMD), link, mut sh, 1)
+        told_all(mut ws)
+        assert marked(ws) == "11"
         ws.on_event(letter('x'), link, mut sh, 1)
-        assert sent(ws.panes[0].outbox) == "x" && sent(ws.panes[1].outbox) == "x" && ws.panes[0].selected() is .None
+        assert ws.panes[0].asking is .Some(e) && e.want is .Type && ws.panes[1].asking is .Some(f) && f.want is .Type
+        told_all(mut ws)
+        ws.on_event(key('a', CMD), link, mut sh, 1)
+        told_all(mut ws)
+        ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, 1)
+        assert marked(ws) == "00" && heard(mut ws) == "|"
+        for i in 0..2u64 {
+            mark(mut ws, i)
+            ws.on_event(letter('x'), link, mut sh, 1)
+            assert heard(mut ws) == "x|x" && marked(ws) == "00"
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "a selection made before typing is shared is let go, and a cut without one erases nothing" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = duo(link, mut sh)?
+        ws.join_panes(1)
+        mark(mut ws, 0)
+        mark(mut ws, 1)
+        ws.toggle_zoom(1)
+        assert marked(ws) == "11"
+        ws.join_panes(1)
+        assert ws.types_together() && marked(ws) == "00"
+        let _ = heard(mut ws)
+        ws.on_event(key(RIGHT, CMD), link, mut sh, 1)
+        assert ws.panes[0].asking is .Some(_) && ws.panes[1].asking is .Some(_)
+        ws.on_event(key('x', CMD), link, mut sh, 1)
+        told_all(mut ws)
+        assert heard(mut ws) == "|" && ws.panes[1].asking is .None
         ws.destroy(mut sh)
     }
 }

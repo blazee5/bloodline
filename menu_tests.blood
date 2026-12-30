@@ -178,7 +178,7 @@ test "keys pressed before the menu comes go to it, and none get past it" {
             ("menu", "zz", "<tz>z\r"),
             ("menu", "p ", "<tp> \r"),
             ("none", "p", "p\r"),
-            ("late", "p", "p\r"),
+            ("late", "p", "p"),
         ] {
             let ws = typing_ws(link, mut sh, "/home/me/.zsh_history")?
             learned(mut ws, "ls al", 1)
@@ -202,6 +202,78 @@ test "keys pressed before the menu comes go to it, and none get past it" {
             assert said_back(mut ws) == case.2 && ws.panel is .None
             ws.destroy(mut sh)
         }
+    }
+}
+
+test "a key that picked from the menu and is still down runs nothing" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ENTER: i32 = ui.engine.HOST_KEY_ENTER
+        for early in [0u64, 3] {
+            let ws = typing_ws(link, mut sh, "")?
+            learned(mut ws, "ls a", 1)
+            ws.on_event(key(TAB, 0), link, mut sh, 1)
+            learned(mut ws, tells("tab=1"), 1)
+            ws.panes[0].outbox.clear()
+            ws.on_event(key(ENTER, 0), link, mut sh, 1)
+            for _ in 0..early { ws.on_event(key(ENTER, ui.engine.MOD_REPEAT), link, mut sh, 1) }
+            learned(mut ws, offered_by("rows=-J|files|aaa|abc&", "a"), 1)
+            catch_up(mut ws)
+            assert said_back(mut ws) == "<p1>" && ws.panel is .None
+            ws.on_event(key(ENTER, ui.engine.MOD_REPEAT), link, mut sh, 1)
+            assert said_back(mut ws) == ""
+            ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_KEY_UP, ..key(ENTER, 0) }, link, mut sh, 1)
+            ws.on_event(key(ENTER, 0), link, mut sh, 1)
+            assert said_back(mut ws) == "\r"
+            ws.destroy(mut sh)
+        }
+    }
+}
+
+test "what was typed for a shell that is gone does not run in the one under it" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        ws.panes[0].guests = [GUEST]
+        learned(mut ws, "\x1b]3008;start=$GUEST;edit=1\x07ls ", 1)
+        ws.on_event(key(TAB, 0), link, mut sh, 1)
+        learned(mut ws, "\x1b]3008;start=$GUEST;tab=1\x07", 1)
+        ws.panes[0].outbox.clear()
+        type_in(mut ws, "date", link, mut sh)
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 1)
+        assert ws.panes[0].outbox.is_empty()
+        learned(mut ws, "\r\n$PROMPT_A$EDITS", 1)
+        catch_up(mut ws)
+        assert ws.panes[0].guests.is_empty() && sent(ws.panes[0].outbox) == "date" && ws.panes[0].notice == CHANGED
+        ws.destroy(mut sh)
+    }
+}
+
+test "a menu of zsh itself gets the keys at once, until the next prompt" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        ws.on_event(key(TAB, 0), link, mut sh, 1)
+        learned(mut ws, tells("tab=1"), 1)
+        type_in(mut ws, "a", link, mut sh)
+        ws.panes[0].outbox.clear()
+        learned(mut ws, tells("tab=2"), 1)
+        assert !ws.panes[0].waits()
+        catch_up(mut ws)
+        ws.sync_focus(1)
+        ws.on_event(key(TAB, 0), link, mut sh, 1)
+        assert sent(ws.panes[0].outbox) == "a\t"
+        learned(mut ws, "${tells("tab=0")}$EDITS", 1)
+        ws.panes[0].outbox.clear()
+        ws.on_event(key(TAB, 0), link, mut sh, 1)
+        assert sent(ws.panes[0].outbox) == MENU_ASK
+        ws.destroy(mut sh)
     }
 }
 
@@ -252,6 +324,8 @@ test "turning the menu off in the settings counts for the prompt already there" 
             ws.panes[0].outbox.clear()
             ws.on_event(key(TAB, 0), link, mut sh, 1)
             assert sent(ws.panes[0].outbox) == "\t"
+            learned(mut ws, "ls a${offered_by("rows=-J|files|aaa|abc&", "a")}", 1)
+            assert ws.panel is .None && sent(ws.panes[0].outbox).ends_with(";m;n\x1e")
             ws.destroy(mut sh)
         }
     }

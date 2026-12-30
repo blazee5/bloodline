@@ -119,6 +119,7 @@ pub fn Workspace.learn(mut ws: Workspace, i: u64, signal: vt.ContextSignal, now:
                 ws.panes[i].stop_editing(now)
                 if text == "1" { ws.panes[i].start_editing() }
                 ws.panes[i].completes = ws.offers_menu()
+                ws.panes[i].native = false
                 ws.panes[i].plain = if text == "2" { .Some(ws.panes[i].newest_mark()) } else { .None }
                 ws.panes[i].keymap = ""
                 ws.panes[i].cross(if rank is .Some(k) { k + 1 } else { 0 })
@@ -130,7 +131,10 @@ pub fn Workspace.learn(mut ws: Workspace, i: u64, signal: vt.ContextSignal, now:
             "buffer" => { ws.panes[i].told = .Some(Told { text, cursor: told.cursor, size: told.size, keys: told.keys.clone() }) }
             "fill" => ws.panes[i].send_fill(signal.id, told_number(text), now)
             "menu" => ws.open_menu(i, signal.id, text, told.size)
-            "tab" => { ws.panes[i].completing = if text == "1" { now + MENU_WAIT_NS } else { 0 } }
+            "tab" => {
+                ws.panes[i].completing = if text == "1" { now + MENU_WAIT_NS } else { 0 }
+                if text == "2" { ws.panes[i].native = true }
+            }
             "boot" if woken => ws.panes[i].pick_hooks(text, now)
             "keymap" => {
                 if text == VI_COMMAND { ws.panes[i].vi = true }

@@ -121,7 +121,7 @@ pub fn Workspace.offers_menu(ws: Workspace) -> bool { ws.setup.settings.completi
 
 pub fn Workspace.open_menu(mut ws: Workspace, i: u64, id: str, base: str, count: u64) {
     let (items, listed) = menu_choices(std.mem.replace(mut ws.panes[i].menu_rows, ""))
-    let free = listed == count && ws.panel is .None && ws.panes[i].state.overlay is .None && ws.grabbed_pane is .None && ws.dragging_divider is .None && ws.active_index() == .Some(i) && !ws.types_together() && ws.panes[i].input_start() is .Some(_)
+    let free = listed == count && ws.panel is .None && ws.panes[i].state.overlay is .None && ws.grabbed_pane is .None && ws.dragging_divider is .None && ws.active_index() == .Some(i) && ws.offers_menu() && ws.panes[i].input_start() is .Some(_)
     if items.is_empty() || !free {
         ws.panes[i].reply(id, MENU_KEY, "n")
         return
@@ -176,7 +176,13 @@ pub fn Workspace.forget_menu(mut ws: Workspace, i: u64, now: u64) {
 }
 
 pub fn Workspace.feed_menu(mut ws: Workspace, i: u64, now: u64) -> bool {
-    if ws.panes[i].held.is_empty() || !(ws.panel is .Some(open) && open.kind is .Menu && open.pane == ws.panes[i].id) { return false }
+    let open = ws.panel is .Some(seen) && seen.kind is .Menu && seen.pane == ws.panes[i].id
+    if ws.panes[i].held.is_empty() || (!open && ws.panes[i].waits()) { return false }
+    if ws.panes[i].held[0].act is .Key(ev, _) && ws.swallow(ev) {
+        ws.panes[i].held = ws.panes[i].held[1..].to_vec()
+        return true
+    }
+    if !open { return false }
     let .Some(p) = std.mem.replace(mut ws.panel, .None) else { return false }
     ws.dirty = true
     if ws.panes[i].held[0].act is .Key(ev, ime) {
@@ -192,6 +198,7 @@ pub fn Workspace.feed_menu(mut ws: Workspace, i: u64, now: u64) -> bool {
                 ws.panel = .Some(move p)
             }
             if step is .Leave { return true }
+            if ev.kind == ui.engine.EV_KEY && !ws.swallowed.contains(ev.a) { ws.swallowed.push(ev.a) }
         } else {
             ws.panel = .Some(move p)
         }

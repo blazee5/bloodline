@@ -312,6 +312,10 @@ priv fn TermPane.read_line(mut p: TermPane) -> Option<Line> {
     .Some(line)
 }
 
+pub fn TermPane.drop_dragged(mut p: TermPane) {
+    if p.selected() is .Some(seen) && !(p.reach is .Some(r) && seen.sel == .Some(r.sel)) { p.set_selection(.None) }
+}
+
 pub fn TermPane.set_selection(mut p: TermPane, sel: Option<vt.Selection>) {
     if sel is .Some(s) { p.state.term.set_selection(s) } else { p.state.term.clear_selection() }
     p.state.selection = sel
@@ -444,6 +448,7 @@ pub fn TermPane.request(mut p: TermPane, move ask: Ask, now: u64) {
         p.hold(.Want(move ask))
         return
     }
+    if ask.want is .Erase && p.selected() is .None { return }
     if !p.editing || p.literal || !(p.state.term.modes().screen is .Primary) {
         p.pass_over(ask, now)
         return
@@ -540,21 +545,21 @@ pub fn TermPane.next_late(p: TermPane) -> u64 { if p.asking is .Some(ask) { ask.
 
 pub fn TermPane.drop_late(mut p: TermPane, now: u64) {
     if now < p.next_late() { return }
-    p.completing = 0
-    if std.mem.replace(mut p.asking, .None) is .Some(ask) {
-        p.pass_over(ask, now)
-        p.distrust(now)
-    }
+    p.give_up(now)
 }
 
 pub fn TermPane.stop_editing(mut p: TermPane, now: u64) {
     p.editing = false
     p.entered = true
+    p.give_up(now)
+}
+
+priv fn TermPane.give_up(mut p: TermPane, now: u64) {
+    let asked = std.mem.replace(mut p.asking, .None)
+    if asked is .None && p.completing == 0 { return }
     p.completing = 0
-    if std.mem.replace(mut p.asking, .None) is .Some(ask) {
-        p.pass_over(ask, now)
-        p.distrust(now)
-    }
+    if asked is .Some(ask) { p.pass_over(ask, now) }
+    p.distrust(now)
 }
 
 pub fn TermPane.start_editing(mut p: TermPane) {
@@ -683,7 +688,7 @@ pub fn TermPane.edit_key(mut p: TermPane, ev: ui.engine.HostEvent, ime: str, now
         p.send_text(raw)
         return true
     }
-    if key == ui.engine.HOST_KEY_TAB && ready && p.completes && p.keymap != VI_COMMAND && !(mods.shift || mods.alt || mods.super_key) {
+    if key == ui.engine.HOST_KEY_TAB && ready && p.completes && !p.native && p.keymap != VI_COMMAND && !(mods.shift || mods.alt || mods.super_key) {
         p.set_selection(.None)
         p.menu_rows = ""
         p.send_text(MENU_ASK)

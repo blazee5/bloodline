@@ -243,63 +243,81 @@ __term_gather() {
         zstyle -d ':completion:*' list-grouped
         [[ -z "$__term_was" ]] || eval "$__term_was"
     }
-    (( ${#__term_word[@]} < 2 )) || compstate[insert]= compstate[list]=
+    if (( ${#__term_word[@]} > 1 )) && __term_fits; then
+        __term_asks=1
+        compstate[insert]= compstate[list]=
+    elif (( compstate[nmatches] > 1 )); then
+        __term_tell 'tab=2'
+    fi
+}
+__term_fits() {
+    emulate -L zsh -o extendedglob
+    __term_typed="$(__blood_term_urlencode "${(Q)__term_typed}")"
+    (( $#__term_word <= 6000 && $#__term_typed <= 4000 && !PENDING && !KEYS_QUEUED_COUNT ))
+}
+__term_again() {
+    emulate -L zsh
+    local -i k from=1
+    for (( k = 1; k <= $#__term_last; k++ )); do
+        __term_add "$k" "$from" "$__term_last[k]"
+        (( from = __term_last[k] + 1 ))
+    done
+}
+__term_add() {
+    local -a at=("${(@ps:\0:)__term_from[$1]}") keep=("${(@ps:\0:)__term_sets[$1]}")
+    [[ -n "$__term_sets[$1]" ]] || keep=()
+    PREFIX="$at[1]" SUFFIX="$at[2]" IPREFIX="$at[3]" ISUFFIX="$at[4]"
+    builtin compadd "${keep[@]}" -- "${(@)__term_word[$2,$3]}"
 }
 __term_put() {
     emulate -L zsh
     local -i k=1
     [[ "$__term_choice" == <1-> ]] && (( __term_choice <= $#__term_word )) || return
     while (( __term_last[k] < __term_choice )); do (( k++ )); done
-    local -a from=("${(@ps:\0:)__term_from[k]}") keep=("${(@ps:\0:)__term_sets[k]}")
-    [[ -n "$__term_sets[k]" ]] || keep=()
-    PREFIX="$from[1]" SUFFIX="$from[2]" IPREFIX="$from[3]" ISUFFIX="$from[4]"
-    builtin compadd "${keep[@]}" -- "$__term_word[__term_choice]"
+    __term_add "$k" "$__term_choice" "$__term_choice"
     compstate[list]=
 }
 __term_ask() {
     emulate -L zsh -o extendedglob
-    local raw typed="$(__blood_term_urlencode "${(Q)__term_typed}")"
-    if (( $#__term_word > 6000 || $#typed > 4000 || PENDING || KEYS_QUEUED_COUNT )); then
-        zle "$1"
-        return
-    fi
+    local raw
     POSTDISPLAY=
     zle -R
     while [[ -n "$__term_rows" ]]; do
         __term_tell "rows=${__term_rows[1,4000]}"
         __term_rows="${__term_rows[4001,-1]}"
     done
-    __term_tell "size=$#__term_word;menu=$typed"
+    __term_tell "size=$#__term_word;menu=$__term_typed"
     __term_hear m
     case "$raw" in
         p*)
             __term_choice="${raw#p}"
             zle __term_put ;;
         t*) LBUFFER+="${raw#t}" ;;
-        n) zle "$1" ;;
+        n)
+            __term_tell 'tab=2'
+            zle __term_again ;;
     esac
     return 0
 }
 __term_complete() {
-    local __term_how=__term_gather __term_plain=complete-word
-    case "$(bindkey '^I')" in
-        *' expand-or-complete'|*' expand-or-complete-with-dots') __term_how=__term_expand ;;
-        *' menu-expand-or-complete') __term_how=__term_expand __term_plain=menu-complete ;;
-        *' menu-complete') __term_plain=menu-complete ;;
-        *' complete-word') ;;
+    local __term_how="$(bindkey -M "$KEYMAP" '^I')"
+    case "$__term_how" in
+        *' expand-or-complete-with-dots') __term_how=expand-or-complete ;;
+        *' complete-word'|*' expand-or-complete'|*' menu-complete'|*' menu-expand-or-complete') __term_how="${__term_how##* }" ;;
         *) __term_how= ;;
     esac
     if [[ -z "$__term_how" || ${+functions[_main_complete]} == 0 || ${+_comps} == 0 || ${+functions[compadd]} == 1 ]]; then
+        __term_tell 'tab=2'
         zle -U $'\t'
         return 0
     fi
     local -a __term_sets __term_from __term_word __term_last
-    local __term_rows= __term_typed= __term_was_line="$BUFFER" __term_choice=
-    zle "$__term_how"
-    if [[ "$BUFFER" != "$__term_was_line" ]]; then
+    local __term_rows= __term_typed= __term_was_line="$BUFFER" __term_choice= __term_asks=
+    zle "__term-$__term_how"
+    if [[ -n "$__term_asks" ]]; then
+        __term_ask
+    elif [[ "$BUFFER" != "$__term_was_line" ]]; then
         POSTDISPLAY=
-    elif (( ${#__term_word[@]} > 1 )); then
-        __term_ask "$__term_plain"
     fi
     return 0
 }
@@ -345,8 +363,8 @@ __term_hello() {
     zle -N __term_refill
     zle -N __term_drop
     zle -N __term_tab
-    zle -C __term_gather .complete-word __term_gather
-    zle -C __term_expand .expand-or-complete __term_gather
+    for n in complete-word expand-or-complete menu-complete menu-expand-or-complete; do zle -C "__term-$n" ".$n" __term_gather; done
+    zle -C __term_again .complete-word __term_again
     zle -C __term_put .complete-word __term_put
     zle -N __term_edit_begin
     zle -N __term_edit_end

@@ -165,7 +165,7 @@ pub fn TermPane.tick(mut p: TermPane, due: bool, now: u64) needs { pty.PtySys } 
     let ready = if p.visible { due } else { now - p.ticked >= FRAME_NS }
     if ready {
         p.ticked = now
-        let secret = if p.session is .Some(s) { s.line_mode().is_password_prompt() } else { false }
+        let secret = p.hides_input()
         if p.state.is_password_input() != secret { p.state.set_password_input(secret) }
     }
     if ready || !p.state.has_pending_snapshot() { p.state.tick(now, mut p.outbox) }
