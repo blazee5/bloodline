@@ -176,6 +176,7 @@ test "keys pressed before the menu comes go to it, and none get past it" {
         for case in [
             ("menu", "p", "<p2>"),
             ("menu", "zz", "<tz>z\r"),
+            ("menu", "p ", "<tp> \r"),
             ("none", "p", "p\r"),
             ("late", "p", "p\r"),
         ] {
@@ -191,6 +192,7 @@ test "keys pressed before the menu comes go to it, and none get past it" {
             assert ws.panes[0].outbox.is_empty() && ws.panes[0].next_late() == 1 + ASK_WAIT_NS
             if case.0 == "late" {
                 ws.panes[0].drop_late(1 + ASK_WAIT_NS)
+                assert !ws.panes[0].waits()
             } else {
                 learned(mut ws, tells("tab=1"), 1)
                 assert ws.panes[0].next_late() == 1 + MENU_WAIT_NS
@@ -323,6 +325,13 @@ test "a real zsh completes from the menu" {
             while ws.panel is .None { settle(mut ws, link, mut sh, 1) }
             write_in(mut ws, "x", link, mut sh)
             assert ws.panel is .None && soon(mut ws, "cd wx", link, mut sh) == "cd wx"
+            press(mut ws, 'u', CTRL, link, mut sh)
+            write_in(mut ws, "cd w", link, mut sh)
+            assert soon(mut ws, "cd w", link, mut sh) == "cd w"
+            ws.on_event(key(TAB, 0), link, mut sh, std.sys.Clock.now())
+            type_in(mut ws, "ithi", link, mut sh)
+            ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, std.sys.Clock.now())
+            assert soon(mut ws, "cd within/", link, mut sh) == "cd within/" && ws.panel is .None
             link.with { mut h =>
                 h.stop = true
                 h.waker.wake()
