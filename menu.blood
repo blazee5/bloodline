@@ -1,0 +1,224 @@
+namespace term
+
+pub const MENU_ROWS: u64 = 8
+pub const MENU_PAD: f32 = 6.0
+priv const MENU_FOOT_H: f32 = 32.0
+priv const MENU_MIN_W: f32 = 300.0
+priv const MENU_MAX_W: f32 = 680.0
+priv const MENU_GAP: f32 = 4.0
+priv const MENU_NAME_COLS: u64 = 34
+priv const NOTE_GAP: u64 = 3
+priv const NOTE_MARK: str = " -- "
+priv const MENU_BYTES: u64 = 4_194_304
+pub const MENU_ASK: str = "\x1b[7781~"
+priv const MENU_KEY: str = "m"
+
+pub fn TermPane.add_rows(mut p: TermPane, text: str) {
+    if p.menu_rows.len() + text.len() <= MENU_BYTES { p.menu_rows.push(text) }
+}
+
+priv struct Shelf {
+    key: str
+    sorted: bool
+    items: Vec<Choice> = []
+}
+
+priv fn split_note(label: str) -> (str, str) {
+    let at = label.find(NOTE_MARK) catch { std.NotFound {} => return (label.trim().clone(), "") }
+    (label[0..at].trim().clone(), label[at + NOTE_MARK.len()..].trim().clone())
+}
+
+pub fn menu_choices(rows: str) -> Vec<Choice> {
+    let shelves: Vec<Shelf> = []
+    let seen: Set<str> = Set.new<str>()
+    let n: u64 = 0
+    for set in rows.split("&") {
+        let parts = set.split("|")
+        if parts.len() < 3 { continue }
+        let key = "${parts[0]}|${parts[1]}"
+        let at: u64 = 0
+        while at < shelves.len() && shelves[at].key != key { at += 1 }
+        if at == shelves.len() { shelves.push(Shelf { key, sorted: !parts[0].starts_with("-V") }) }
+        for part in parts[2..] {
+            n += 1
+            let label = ""
+            std.url.decode_component(part, mut label) catch { std.Malformed { .. } => continue }
+            if label.trim().is_empty() || !seen.insert(label.clone()) { continue }
+            let (name, note) = split_note(label)
+            shelves[at].items.push(Choice { label: one_line(if name.is_empty() { label } else { name }), note: one_line(note), act: .Match(n) })
+        }
+    }
+    let out: Vec<Choice> = []
+    for shelf in move shelves {
+        let Shelf { sorted, items, .. } = move shelf
+        if sorted { items.sort_by { a, b => std.text.lower(a.label).cmp(std.text.lower(b.label)) } }
+        out.append_move(move items)
+    }
+    out
+}
+
+pub fn Panel.menu_ranked(p: Panel) -> Vec<(i64, u64)> {
+    let kept: Vec<(i64, u64)> = []
+    if p.query.is_empty() {
+        for i in 0..p.items.len() { kept.push((0, i)) }
+        return kept
+    }
+    let whole = "${p.base}${p.query}"
+    let start = std.text.lower(whole)
+    let folded: Vec<(i64, u64)> = []
+    let loose: Vec<(i64, u64)> = []
+    let m = fuzzy.Matcher.new(.Smart)
+    for i in 0..p.items.len() {
+        let label = p.items[i].label
+        if label.starts_with(whole) {
+            kept.push((0, i))
+        } else if std.text.lower(label).starts_with(start) {
+            folded.push((0, i))
+        } else if m.score_only(if m.score_only(p.base, label) is .None { p.query } else { whole }, label) is .Some(total) {
+            loose.push((total, i))
+        }
+    }
+    loose.sort_by { a, b => if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.cmp(b.1) } }
+    kept.append_move(move folded)
+    kept.append_move(move loose)
+    kept
+}
+
+priv fn Panel.step_by(mut p: Panel, back: bool, rows: u64) {
+    let n = p.hits.len()
+    if n > 0 { p.select(if back { (p.at + n - 1) % n } else { (p.at + 1) % n }, rows) }
+}
+
+pub fn Panel.menu_press(mut p: Panel, ev: ui.engine.HostEvent, rows: u64) -> PanelStep {
+    let mods = ui.terminal.mods_from_host(ev.mods)
+    if mods.super_key || mods.alt { return .Leave }
+    if mods.ctrl {
+        match ev.a | 32 {
+            'n' => p.step_by(false, rows)
+            'p' => p.step_by(true, rows)
+            'g' => return .Close
+            _ => return .Leave
+        }
+        return .Stay
+    }
+    if ev.a == ui.engine.HOST_KEY_ESCAPE { return .Close }
+    if ev.a == ui.engine.HOST_KEY_ENTER { return if mods.shift { .Leave } else { .Choose { run: false } } }
+    if ev.a == ui.engine.HOST_KEY_TAB || ev.a == ui.engine.HOST_KEY_DOWN || ev.a == ui.engine.HOST_KEY_UP {
+        p.step_by(if ev.a == ui.engine.HOST_KEY_TAB { mods.shift } else { ev.a == ui.engine.HOST_KEY_UP }, rows)
+    } else if ev.a == ui.engine.HOST_KEY_PAGE_UP {
+        p.select(p.at.saturating_sub(rows), rows)
+    } else if ev.a == ui.engine.HOST_KEY_PAGE_DOWN {
+        p.select(p.at + rows, rows)
+    } else if ev.a == ui.engine.HOST_KEY_BACKSPACE && !p.query.is_empty() {
+        p.erase(.Letter)
+    } else if ev.a == ui.engine.HOST_KEY_SPACE || ev.a == ui.engine.HOST_KEY_BACKSPACE || ev.a >= ui.engine.HOST_KEY_UP {
+        return .Leave
+    }
+    .Stay
+}
+
+pub fn Workspace.open_menu(mut ws: Workspace, i: u64, id: str, base: str) {
+    let items = menu_choices(std.mem.replace(mut ws.panes[i].menu_rows, ""))
+    let free = ws.panel is .None && ws.grabbed_pane is .None && ws.dragging_divider is .None && ws.active_index() == .Some(i) && !ws.types_together() && ws.panes[i].input_start() is .Some(_)
+    if items.is_empty() || !free {
+        ws.panes[i].reply(id, MENU_KEY, "n")
+        return
+    }
+    if items.len() == 1 && items[0].act is .Match(n) {
+        ws.panes[i].reply(id, MENU_KEY, "p$n")
+        return
+    }
+    let (names, notes): (u64, u64) = (0, 0)
+    for item in items {
+        names = std.num.max(names, ui.tokens.str_width_with(item.label, .Unicode))
+        notes = std.num.max(notes, ui.tokens.str_width_with(item.note, .Unicode))
+    }
+    ws.hovered_tab_hit = .None
+    ws.hover_blocks(false)
+    ws.panes[i].state.term.scroll(.Bottom)
+    ws.panes[i].state.snap_dirty = true
+    let p = Panel.open(.Menu, ws.panes[i].id, move items, "")
+    p.shell = id.clone()
+    p.base = base.clone()
+    p.name_cols = std.num.min(names, MENU_NAME_COLS)
+    p.note_cols = notes
+    ws.panel = .Some(move p)
+    ws.dirty = true
+}
+
+pub fn Workspace.show_typed(mut ws: Workspace, p: Panel, now: u64) {
+    if !(p.kind is .Menu) { return }
+    let .Some(i) = ws.pane_index(p.pane) else { return }
+    let text = "${p.query}${p.preedit}"
+    ws.panes[i].state.handle_input(.Preedit { cursor: text.len(), text }, now, mut ws.panes[i].outbox)
+}
+
+pub fn Workspace.end_menu(mut ws: Workspace, p: Panel, picked: Option<u64>, now: u64) {
+    if !(p.kind is .Menu) { return }
+    let .Some(i) = ws.pane_index(p.pane) else { return }
+    ws.panes[i].state.handle_input(.Preedit { text: "", cursor: 0 }, now, mut ws.panes[i].outbox)
+    ws.panes[i].reply(p.shell, MENU_KEY, if picked is .Some(n) { "p$n" } else if p.query.is_empty() { "" } else { "t${p.query}" })
+}
+
+pub fn Workspace.drop_panel(mut ws: Workspace, now: u64) {
+    if std.mem.replace(mut ws.panel, .None) is .Some(p) { ws.end_menu(p, .None, now) }
+}
+
+pub fn Workspace.menu_rect(ws: Workspace, p: Panel) -> PanelRect {
+    let m = ws.metrics
+    let here = if ws.pane_index(p.pane) is .Some(i) { ws.panes[i].rect } else { ws.body() }
+    let (row, col): (u64, u64) = if ws.pane_index(p.pane) is .Some(i) { (ws.panes[i].state.term.primary.cursor.row, ws.panes[i].state.term.primary.cursor.col) } else { (0, 0) }
+    let start = col.saturating_sub(ui.tokens.str_width_with(p.base, .Unicode))
+    let cell = m.cell_w * PANEL_PT / ws.font_size_pt
+    let cols = p.name_cols + (if p.note_cols > 0 { NOTE_GAP + p.note_cols } else { 0 })
+    let w = std.f32.min(std.num.clamp(cols.to_f32() * cell + PANEL_PAD * 2.0, MENU_MIN_W, MENU_MAX_W), ws.win_w - MENU_PAD * 2.0)
+    let left = here.x + m.pad_x + start.to_f32() * m.cell_w - PANEL_PAD
+    let x = std.f32.floor(std.f32.max(MENU_PAD, std.f32.min(left, ws.win_w - w - MENU_PAD)))
+    let line = here.y + m.pad_y + row.to_f32() * m.cell_h
+    let under = line + m.cell_h + MENU_GAP
+    let frame = MENU_PAD * 2.0 + MENU_FOOT_H
+    let (below, above) = (ws.win_h - under - MENU_PAD, line - MENU_GAP - TAB_BAR_H)
+    let whole = frame + std.num.min(p.items.len(), MENU_ROWS).to_f32() * PANEL_ROW_H
+    let down = below >= whole || below >= above
+    let most = std.num.clamp(std.f32.max(((if down { below } else { above }) - frame) / PANEL_ROW_H, 1.0).to_u64(), 1, MENU_ROWS)
+    let h = frame + std.num.clamp(p.hits.len(), 1, most).to_f32() * PANEL_ROW_H
+    PanelRect { x, y: std.f32.floor(if down { under } else { line - MENU_GAP - h }), w, h, rows: most, head: MENU_PAD }
+}
+
+pub fn draw_menu(ws: Workspace, p: Panel, ch: ChromePalette, mut v: ui.View<u8>) {
+    let r = ws.menu_rect(p)
+    let place = v.style(ui.Style { pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0 } })
+    let card = v.style(card_style(ch))
+    let quiet = v.style(letters(c_ui(ch.tab_muted), 13.0, ui.FACE_REGULAR))
+    let line = v.style(ui.Style { bg: .Some(c_ui(ch.bar_border)) })
+    v.col("menu_place", ui.Box { w: .Fill, h: .Fill, align: .Start, gap: 0.0, style: place }) { mut v =>
+        v.col("menu", ui.Box { w: .Fixed { pt: r.w }, h: .Fixed { pt: r.h }, gap: 0.0, style: card }) { mut v =>
+            v.spacer("top", .Hug, .Fixed { pt: MENU_PAD })
+            for k in p.top..std.num.min(p.hits.len(), p.top + r.rows) { draw_match(ws, p, k, ws.panel_cols(r), ch, mut v) }
+            v.spacer("fill", .Hug, .Fill)
+            v.rect("keys_line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line })
+            v.row("keys", ui.Box { w: .Fill, h: .Fixed { pt: MENU_FOOT_H - 1.0 }, align: .Center, pad: ui.Insets.xy(PANEL_PAD, 0.0) }) { mut v =>
+                v.text("keys", "⇥ next    ↩ insert    esc close", quiet)
+                v.spacer("gap", .Fill, .Hug)
+                v.text("count", "${p.at + 1} / ${p.hits.len()}", quiet)
+            }
+        }
+    }
+}
+
+priv fn draw_match(ws: Workspace, p: Panel, k: u64, cols: u64, ch: ChromePalette, mut v: ui.View<u8>) {
+    let item = p.items[p.hits[k]]
+    let mono = ws.faces.regular
+    let back = v.style(ui.Style { bg: if k == p.at { .Some(c_ui(ch.tab_active_bg)) } else { .None } })
+    let ink = v.style(letters(c_ui(ch.tab_text), PANEL_PT, mono))
+    let hit = v.style(letters(c_ui(ch.accent), PANEL_PT, mono))
+    let quiet = v.style(letters(c_ui(ch.tab_muted), PANEL_PT, mono))
+    let named = if p.note_cols > 0 { std.num.min(p.name_cols, cols * 2 / 3) } else { cols }
+    let label = ui.tokens.fit(item.label, named, .Right)
+    let on = matched(item.label, ["${p.base}${p.query}"])
+    let cell = ws.metrics.cell_w * PANEL_PT / ws.font_size_pt
+    v.row_ix(k, ui.Box { w: .Fill, h: .Fixed { pt: PANEL_ROW_H }, align: .Center, gap: 0.0, pad: ui.Insets.xy(PANEL_PAD, 0.0), style: back }) { mut v =>
+        v.row("name", ui.Box { w: .Fixed { pt: std.f32.ceil((named + (if p.note_cols > 0 { NOTE_GAP } else { 0 })).to_f32() * cell) }, h: .Hug, gap: 0.0 }) { mut v => draw_lit(label, on.view_of(), 0, ink, hit, mut v) }
+        if !item.note.is_empty() { v.text("note", ui.tokens.fit(item.note, cols.saturating_sub(named + NOTE_GAP), .Right), quiet) }
+    }
+}

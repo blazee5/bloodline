@@ -231,12 +231,12 @@ pub fn Workspace.presented(mut ws: Workspace) {
 
 pub fn Workspace.sync_window(mut ws: Workspace, mut sh: ui.Window) needs { ui.WindowHost } {
     let .Some(i) = ws.active_index() else { return }
-    let title = if ws.panes[i].title.is_empty() { ws.pane_label(ws.panes[i].id) } else { ws.panes[i].title.clone() }
+    let title = ws.heading()
     if title != ws.title {
         let _ = sh.set_title(title)
         ws.title = title
     }
-    if ws.panel is .Some(p) {
+    if ws.panel is .Some(p) && !(p.kind is .Menu) {
         let r = ws.panel_rect(p)
         let typed = sh.measure_text(ws.shown_query(p, r), QUERY_PT, ws.faces.regular, "")
         let _ = sh.set_ime_cursor(ui.ImeCursor.at(ui.Rect.new(r.x + PANEL_PAD + typed, r.y, 1.0, PANEL_HEAD_H), 0, 0))
@@ -259,7 +259,7 @@ pub fn Workspace.sync_cursor(mut ws: Workspace, mut sh: ui.Window) needs { ui.Wi
 pub fn Workspace.wanted_cursor(ws: Workspace) -> ui.PointerCursor {
     if ws.active_tab >= ws.tabs.len() || ws.panel is .Some(_) { return .Default }
     if ws.dragging_divider is .Some(d) { return divider_cursor(d.dir) }
-    if ws.y < TAB_BAR_H { return if ws.hovered_tab_hit is .None { .Default } else { .Pointer } }
+    if ws.in_chrome() { return if ws.hovered_tab_hit is .None { .Default } else { .Pointer } }
     let under = ws.pane_under_pointer()
     if under is .Some(i) && ws.panes[i].tool_at(ws.x, ws.y) is .Some(_) { return .Pointer }
     if hit_divider(ws.tabs[ws.active_tab].dividers.view_of(), ws.x, ws.y) is .Some(d) { return divider_cursor(d.dir) }
@@ -287,11 +287,12 @@ priv fn render(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace) ne
     let _ = sh.flush_a11y()
 }
 
-priv fn ui_loop(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, link: view Mutex<Hub>) needs { ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn ui_loop(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, link: view Mutex<Hub>) needs { AppKit, ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let blank = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(EVENT_CAP, blank)
     let last_frame: u64 = 0
     let shown = false
+    ws.bind_hotkey(mut sh)
     loop {
         let now = std.sys.Clock.now()
         ws.pump(link, mut sh, now)
@@ -303,6 +304,7 @@ priv fn ui_loop(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, l
         ws.dispatch(sh, now)
         ws.keep(now)
         if std.mem.replace(mut ws.edit_settings, false) { open_text(ws.setup.file) }
+        if std.mem.replace(mut ws.hide, false) { hide_app() }
         ws.sync_cursor(mut sh)
         if due && ws.wants_frame(sh) {
             render(mut sh, mut scene, mut ws)
@@ -360,7 +362,7 @@ priv fn capture(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, l
     sh.screenshot(path)
 }
 
-priv fn run(cfg: LaunchConfig) -> u8 needs { ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, HostWake, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, CliError } {
+priv fn run(cfg: LaunchConfig) -> u8 needs { AppKit, ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, HostWake, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, CliError } {
     let setup = read_setup(settings_file())
     if !setup.trouble.is_empty() { std.sys.Stdio.eprintln("term: ${setup.trouble}") }
     let name = if cfg.theme.is_empty() { setup.settings.theme.clone() } else { cfg.theme.clone() }
@@ -388,7 +390,7 @@ priv fn run(cfg: LaunchConfig) -> u8 needs { ui.WindowHost, ui.desktop.Host, ui.
     let faces = bind_faces(mut sh, family)
     let metrics = measure(sh, faces.regular, pt)
     let room = sh.window_display()
-    let w = cfg.width_pt ?? saved_size(saved.width, MIN_WIN_W, room.map { move d => d.visible.lane(2) }) ?? std.f32.ceil(COLS * metrics.cell_w + metrics.pad_x * 2.0)
+    let w = cfg.width_pt ?? saved_size(saved.width, MIN_WIN_W, room.map { move d => d.visible.lane(2) }) ?? std.f32.ceil(COLS * metrics.cell_w + metrics.pad_x * 2.0) + setup.settings.side_w()
     let h = cfg.height_pt ?? saved_size(saved.height, MIN_WIN_H, room.map { move d => d.visible.lane(3) }) ?? std.f32.ceil(ROWS * metrics.cell_h + metrics.pad_y * 2.0) + TAB_BAR_H
     sh.set_logical_size(w.to_u32(), h.to_u32())
     let scene = ui.Scene.open<u8>(512, w, h)
@@ -458,6 +460,7 @@ pub fn main() -> u8 {
         ui.desktop.DesktopSys
         ui.desktop.Host.Live
         HostWake
+        AppKit
         std.tasks.Tasks = std.tasks.PoolTasks
     } {
         std.sys.Process.ignore_sigpipe()

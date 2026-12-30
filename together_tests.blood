@@ -1,0 +1,133 @@
+namespace term
+
+priv fn trio(link: view Mutex<Hub>, mut sh: ui.Window) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let ws = open_ws(link, "sleep 60", mut sh)?
+    let split = try {
+        ws.split_active(link, .Horizontal, 1)?
+        ws.split_active(link, .Vertical, 1)?
+        ws.open_tab(link, 1)?
+    }
+    assert split is .Ok(_) && ws.panes.len() == 4
+    ws.select_tab(0, 1)
+    ws
+}
+
+priv fn heard(mut ws: Workspace) -> str {
+    let out: Vec<str> = []
+    for i in 0..ws.panes.len() {
+        out.push(sent(ws.panes[i].outbox))
+        ws.panes[i].outbox.clear()
+    }
+    std.text.join(out, "|")
+}
+
+test "typing goes to all panes of the tab only while it is asked for" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = trio(link, mut sh)?
+        let _ = heard(mut ws)
+        ws.on_event(letter('a'), link, mut sh, 1)
+        assert heard(mut ws) == "||a|"
+        ws.on_event(key('i', CMD | OPT), link, mut sh, 1)
+        assert ws.types_together() && ws.panes[2].notice.contains("all 3 panes")
+        let _ = heard(mut ws)
+        for case in [
+            (letter('b'), "b|b|b|"),
+            (key('c', CTRL), "\x03|\x03|\x03|"),
+            (key(ui.engine.HOST_KEY_ENTER, 0), "\r|\r|\r|"),
+            (key(LEFT, CMD), "\x01|\x01|\x01|"),
+            (key(ui.engine.HOST_KEY_UP, CMD), "|||"),
+        ] {
+            ws.on_event(case.0, link, mut sh, 1)
+            assert heard(mut ws) == case.1
+        }
+        ws.on_event(key('i', CMD | OPT | ui.engine.MOD_REPEAT), link, mut sh, 1)
+        assert ws.types_together()
+        ws.on_event(key('i', CMD | OPT), link, mut sh, 1)
+        let _ = heard(mut ws)
+        ws.on_event(letter('d'), link, mut sh, 1)
+        assert !ws.types_together() && heard(mut ws) == "||d|"
+        ws.destroy(mut sh)
+    }
+}
+
+test "panes that are not in sight, have ended or search are left out" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = trio(link, mut sh)?
+        ws.join_panes(1)
+        ws.toggle_zoom(1)
+        let _ = heard(mut ws)
+        ws.on_event(letter('a'), link, mut sh, 1)
+        assert heard(mut ws) == "||a|"
+        ws.toggle_zoom(1)
+        ws.panes[0].exit_status = .Some("gone")
+        ws.panes[1].key(key('f', CMD), 0.0, 0.0, "", 1)
+        let _ = heard(mut ws)
+        ws.on_event(letter('b'), link, mut sh, 1)
+        assert heard(mut ws) == "||b|" && ws.panes[1].state.overlay is .Find(bar) && bar.query.is_empty()
+        ws.panes[0].exit_status = .None
+        ws.panes[1].state.overlay = .None
+        ws.on_event(key('f', CMD), link, mut sh, 1)
+        assert ws.panes[0].state.overlay is .None && ws.panes[1].state.overlay is .None && !(ws.panes[2].state.overlay is .None)
+        ws.on_event(letter('c'), link, mut sh, 1)
+        assert heard(mut ws) == "|||"
+        ws.panes[2].state.overlay = .None
+        ws.select_tab(1, 1)
+        let _ = heard(mut ws)
+        ws.on_event(letter('d'), link, mut sh, 1)
+        assert heard(mut ws) == "|||d" && !ws.types_together()
+        ws.destroy(mut sh)
+    }
+}
+
+test "one pane has nothing to share, and the last one left stops sharing" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        ws.on_event(key('i', CMD | OPT), link, mut sh, 1)
+        assert !ws.tabs[0].together && ws.panes[0].notice.contains("Split the tab first")
+        let split = try { ws.split_active(link, .Horizontal, 1)? }
+        assert split is .Ok(_)
+        ws.toggle_zoom(1)
+        ws.on_event(key('i', CMD | OPT), link, mut sh, 1)
+        assert ws.types_together() && !ws.tabs[0].zoomed && ws.tab_bar_items()[0].together
+        assert ws.panes[0].state.dim_alpha == 0.0 && ws.panes[1].state.dim_alpha == 0.0
+        ws.close_pane(link, ws.tabs[0].active_pane, mut sh, 1)
+        assert !ws.tabs[0].together
+        ws.destroy(mut sh)
+    }
+}
+
+test "a command from the palette goes to all panes, and Tab opens no menu there" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "/home/me/.zsh_history")?
+        let split = try { ws.split_active(link, .Horizontal, 1)? }
+        assert split is .Ok(_)
+        ws.panes[1].start_editing()
+        ws.join_panes(1)
+        ws.panes[0].outbox.clear()
+        ws.panes[1].outbox.clear()
+        let choice = Choice { label: "x", text: "make all" }
+        ws.choose(ws.panes[1].id, choice, false, link, mut sh, 1)
+        assert ws.panes[0].asking is .Some(a) && a.text == "make all" && ws.panes[1].asking is .Some(b) && b.text == "make all"
+        ws.focus_pane(ws.panes[0].id, 1)
+        ws.panes[1].outbox.clear()
+        ws.choose(ws.panes[0].id, Choice { label: "Paste", act: .Key { code: 'v', mods: CMD } }, true, link, mut sh, 1)
+        assert ws.panes[1].held.len() == 1
+        ws.panes[0].asking = .None
+        ws.panes[0].outbox.clear()
+        learned(mut ws, "\x1b]3008;start=$SIGNAL;rows=-J|files|a|b&\x07\x1b]3008;start=$SIGNAL;menu=\x07", 1)
+        assert ws.panel is .None && sent(ws.panes[0].outbox).contains(";m;n\x1e")
+        ws.destroy(mut sh)
+    }
+}

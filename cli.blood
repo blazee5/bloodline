@@ -1,6 +1,6 @@
 namespace term
 
-pub const VERSION: str = "0.10.0"
+pub const VERSION: str = "0.11.0"
 pub const DEFAULT_FONT: str = "SF Mono"
 pub const DEFAULT_FONT_PT: f32 = 13.0
 pub const MIN_FONT_PT: f32 = 9.0
@@ -147,6 +147,7 @@ pub fn usage_text() -> str {
       Cmd+[ / Cmd+]          Previous / next split
       Cmd+Opt+Arrows         Focus split in that direction
       Cmd+Shift+Enter        Zoom the active split
+      Cmd+Opt+I              Type into all splits of the tab at once, again to stop
       Cmd+1..8 / Cmd+9       Go to tab 1..8 / last tab
       Cmd+Shift+[ / ]        Previous / next tab
       Cmd+P, Cmd+Shift+P     Command palette, saved commands come first
@@ -156,6 +157,7 @@ pub fn usage_text() -> str {
       Cmd+K                  Clear scrollback
       Cmd+= / Cmd+- / Cmd+0  Font size up / down / reset
       Cmd+Shift+T            Next color theme
+      Cmd+Shift+L            Tabs on the left or on top
       Cmd+,                  Open the settings file
       Cmd+Up / Cmd+Down      Select previous / next command block
       Cmd+Shift+Up / Down    Select previous / next failed command
@@ -167,6 +169,8 @@ pub fn usage_text() -> str {
       Cmd+Shift+R            Run the selected or last command again
       Cmd+Shift+C            Copy the command of the selected or last block
       Cmd+Opt+Shift+C        Copy the output of the selected or last block
+      Tab                    Menu of completions in zsh: type to filter, Tab and arrows move,
+                             Enter picks, Esc closes
       Click                  Put the cursor there in the zsh command line
       Shift+Arrows, Shift+Click
                              Select in the command line, typing replaces it,
@@ -182,14 +186,16 @@ pub fn usage_text() -> str {
       Cmd+Q                  Quit
 
     NOTES:
-      Settings are in ~/.config/term/settings.toml: theme, font, font size, saved commands,
-      your own themes. A saved change applies when you come back to the window. Options
+      Settings are in ~/.config/term/settings.toml: theme, font, font size, place of the tabs,
+      saved commands, your own themes. A saved change applies when you come back to the window. Options
       given to term go before the file.
       Blocks work in zsh, bash and fish. In a shell opened inside another one, on another
       machine too, press Cmd+Shift+E at its prompt: term types one line there and sends
       the hooks. No files are made on that side, only its zsh may keep the line in its
       history. If blocks are on there already, a second press sends the hooks again.
-      The mouse and Mac keys in the command line work in zsh only.
+      The mouse, Mac keys and the menu of completions work in the zsh command line only,
+      completion-menu = false leaves Tab to zsh.
+      hotkey = "ctrl+`" in the settings makes a key that shows and hides term from any app.
       A notification comes when a command of 10 seconds or more (notify-after) ends while the
       window is not in front. That needs Term.app, the plain binary marks its Dock icon.
       The command stays at the top while its output is scrolled, click it to go there.

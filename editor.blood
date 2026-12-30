@@ -464,23 +464,29 @@ pub fn TermPane.request(mut p: TermPane, move ask: Ask, now: u64) {
 
 pub fn TermPane.send_fill(mut p: TermPane, id: str, n: u64, now: u64) {
     p.drop_late(now)
-    let out = std.bytes.Bytes.new()
-    out.push_str("$FILL_MARK$id;$n;")
+    let body = ""
     if p.asking is .Some(first) && first.n == n && std.mem.replace(mut p.asking, .None) is .Some(ask) {
-        let (body, sure) = p.answer(ask)
+        let (said, sure) = p.answer(ask)
         if !sure { p.distrust(now) }
-        let raw: [u8] = body
-        for b in raw {
-            if b < 32 || b == 127 || b == '%' {
-                out.push_byte('%')
-                out.push_byte(std.enc.hex_digit_upper((b >> 4).to_u64()))
-                out.push_byte(std.enc.hex_digit_upper((b & 15).to_u64()))
-            } else {
-                out.push_byte(b)
-            }
-        }
+        body = said
     }
     p.told = .None
+    p.reply(id, "$n", body)
+}
+
+pub fn TermPane.reply(mut p: TermPane, id: str, key: str, body: str) {
+    let out = std.bytes.Bytes.new()
+    out.push_str("$FILL_MARK$id;$key;")
+    let raw: [u8] = body
+    for b in raw {
+        if b < 32 || b == 127 || b == '%' {
+            out.push_byte('%')
+            out.push_byte(std.enc.hex_digit_upper((b >> 4).to_u64()))
+            out.push_byte(std.enc.hex_digit_upper((b & 15).to_u64()))
+        } else {
+            out.push_byte(b)
+        }
+    }
     out.push_byte(FILL_END)
     p.outbox.push(.SendBytes(move out))
 }
@@ -665,6 +671,12 @@ pub fn TermPane.edit_key(mut p: TermPane, ev: ui.engine.HostEvent, ime: str, now
         }
         if raw.is_empty() || mods.shift || !(mods.super_key || mods.alt) { return false }
         p.send_text(raw)
+        return true
+    }
+    if key == ui.engine.HOST_KEY_TAB && ready && p.completes && p.keymap != VI_COMMAND && !(mods.shift || mods.alt || mods.super_key) {
+        p.set_selection(.None)
+        p.menu_rows = ""
+        p.send_text(MENU_ASK)
         return true
     }
     let erases = key == ui.engine.HOST_KEY_BACKSPACE || key == ui.engine.HOST_KEY_DELETE

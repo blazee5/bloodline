@@ -146,19 +146,25 @@ __term_step() {
         kind=$grown at=$CURSOR
     done
 }
-__term_fill() {
-    emulate -L zsh -o extendedglob
-    [[ "$CONTEXT" == start ]] || return
-    local raw early ch n="${KEYS[-2]}" mark=$'\e[7780~'"$__term_id;"
-    zle -R
-    (( $#BUFFER > 4000 )) || __term_tell "cursor=$CURSOR;size=$#BUFFER;keys=$KEYMAP;buffer=$(__blood_term_urlencode "$BUFFER")"
-    __term_tell "fill=$n"
-    while builtin read -k 1 ch && [[ "$ch" != $'\x1e' || "$raw" != *"$mark$n;"* ]]; do raw+="$ch"; done
-    early="${raw%%"$mark$n;"*}"
-    raw="${raw#"$early$mark$n;"}"
+__term_hear() {
+    local early ch mark=$'\e[7780~'"$__term_id;"
+    raw=
+    while builtin read -k 1 ch && [[ "$ch" != $'\x1e' || "$raw" != *"$mark$1;"* ]]; do raw+="$ch"; done
+    early="${raw%%"$mark$1;"*}"
+    raw="${raw#"$early$mark$1;"}"
     while [[ "$early" == (#b)(*)"$mark"[^$'\x1e']#$'\x1e'(*) ]]; do early="$match[1]$match[2]"; done
     raw="${raw//(#b)%([0-9A-F][0-9A-F])/${(#):-0x$match[1]}}"
     [[ -n "$early" ]] && zle -U -- "$early"
+    return 0
+}
+__term_fill() {
+    emulate -L zsh -o extendedglob
+    [[ "$CONTEXT" == start ]] || return
+    local raw n="${KEYS[-2]}"
+    zle -R
+    (( $#BUFFER > 4000 )) || __term_tell "cursor=$CURSOR;size=$#BUFFER;keys=$KEYMAP;buffer=$(__blood_term_urlencode "$BUFFER")"
+    __term_tell "fill=$n"
+    __term_hear "$n"
     case "$raw" in
         [ira]*)
             [[ "$raw" == a* && -n "$BUFFER" ]] && zle .push-line
@@ -180,6 +186,117 @@ __term_fill() {
         u) __term_step undo redo 0 ;;
         U) __term_step redo undo 1 ;;
     esac
+    return 0
+}
+__term_catch() {
+    local -a __term_opts __term_out __term_note __term_group __term_got __term_label __term_keep
+    zparseopts -E -a __term_opts P: p: S: s: i: I: q r: R: Q U e f n W: F: M+: J+:=__term_group V+:=__term_group X+: x:=__term_out O:=__term_out A:=__term_out D:=__term_out d:=__term_note o:: E: l k a C 1 2
+    if (( ! $#__term_out )); then
+        [[ "${__term_note[2]-}" == [a-zA-Z_]* ]] && __term_label=("${(@P)__term_note[2]}")
+        builtin compadd -A __term_got -D __term_label "$@"
+    fi
+    if (( $#__term_got )); then
+        local __term_dir __term_lead
+        local -i __term_k __term_plain=1 __term_file=0
+        for (( __term_k = 1; __term_k <= $#__term_opts; __term_k++ )); do
+            case "$__term_opts[__term_k]" in
+                -[PpSsiIrRWFM])
+                    case "$__term_opts[__term_k]" in
+                        -p) __term_lead="$__term_opts[__term_k+1]" ;;
+                        -W) __term_dir="$__term_opts[__term_k+1]" ;;
+                    esac
+                    __term_keep+=("$__term_opts[__term_k]" "$__term_opts[++__term_k]") ;;
+                -[EX]) (( __term_k++ )) ;;
+                -[qQUefn])
+                    [[ "$__term_opts[__term_k]" == -Q ]] && __term_plain=0
+                    [[ "$__term_opts[__term_k]" == -f ]] && __term_file=1
+                    __term_keep+=("$__term_opts[__term_k]") ;;
+            esac
+        done
+        __term_sets+=("${(pj:\0:)${(@)__term_keep}}")
+        __term_from+=("$PREFIX"$'\0'"$SUFFIX"$'\0'"$IPREFIX"$'\0'"$ISUFFIX")
+        (( $#__term_word )) || __term_typed="${PREFIX#"$__term_lead"}"
+        __term_word+=("${__term_got[@]}")
+        __term_last+=($#__term_word)
+        if (( $#__term_label != $#__term_got )); then
+            __term_label=("${__term_got[@]}")
+            (( __term_plain )) || __term_label=("${(@Q)__term_label}")
+            if (( __term_file )); then
+                for (( __term_k = 1; __term_k <= $#__term_label; __term_k++ )); do
+                    [[ -d "$__term_dir$__term_label[__term_k]" ]] && __term_label[__term_k]+=/
+                done
+            fi
+        fi
+        __term_label=("${__term_group[1]--J}" "${__term_group[2]-}" "${__term_label[@]}")
+        __term_rows+="${(j:|:)${(@)__term_label//(#m)[$'\x01'-$'\x1f\x7f'\\%;|&]/%${(l:2::0:)$(( [##16] #MATCH ))}}}&"
+    fi
+    builtin compadd "$@"
+}
+__term_gather() {
+    local -a __term_was
+    local -i __term_had=0
+    zstyle -g __term_was ':completion:*' list-grouped && __term_had=1
+    {
+        zstyle ':completion:*' list-grouped false
+        compadd() { __term_catch "$@" }
+        COLUMNS=500 _main_complete "$@"
+    } always {
+        (( ${+functions[compadd]} )) && unfunction compadd
+        if (( __term_had )); then
+            zstyle ':completion:*' list-grouped "${__term_was[@]}"
+        else
+            zstyle -d ':completion:*' list-grouped
+        fi
+    }
+    [[ ${#__term_word} == 1 ]] || compstate[insert]= compstate[list]=
+}
+__term_put() {
+    emulate -L zsh
+    local -i k=1
+    while (( __term_last[k] < __term_choice )); do (( k++ )); done
+    local -a from=("${(@ps:\0:)__term_from[k]}") keep=("${(@ps:\0:)__term_sets[k]}")
+    [[ -n "$__term_sets[k]" ]] || keep=()
+    PREFIX="$from[1]" SUFFIX="$from[2]" IPREFIX="$from[3]" ISUFFIX="$from[4]"
+    builtin compadd "${keep[@]}" -- "$__term_word[__term_choice]"
+    compstate[list]=
+}
+__term_ask() {
+    emulate -L zsh -o extendedglob
+    local raw
+    if (( ! $#__term_word || $#__term_word > 6000 || PENDING || KEYS_QUEUED_COUNT )); then
+        zle -U $'\t'
+        return
+    fi
+    POSTDISPLAY=
+    zle -R
+    while [[ -n "$__term_rows" ]]; do
+        __term_tell "rows=${__term_rows[1,4000]}"
+        __term_rows="${__term_rows[4001,-1]}"
+    done
+    __term_tell "menu=$(__blood_term_urlencode "${(Q)__term_typed}")"
+    __term_hear m
+    case "$raw" in
+        p*)
+            __term_choice="${raw#p}"
+            zle __term_put ;;
+        t*) LBUFFER+="${raw#t}" ;;
+        n) zle -U $'\t' ;;
+    esac
+    return 0
+}
+__term_tab() {
+    if [[ "$(bindkey '^I')" != *\ ((menu-|)expand-or-complete(-prefix|-with-dots|)|(menu-|)complete(-word|)) || ${+functions[_main_complete]} == 0 || ${+_comps} == 0 ]]; then
+        zle -U $'\t'
+        return
+    fi
+    local -a __term_sets __term_from __term_word __term_last
+    local __term_rows __term_typed __term_was_line="$BUFFER" __term_choice
+    zle __term_gather
+    if [[ "$BUFFER" != "$__term_was_line" ]]; then
+        POSTDISPLAY=
+    elif [[ ${#__term_word} != 1 ]]; then
+        __term_ask
+    fi
     return 0
 }
 __term_refill() {
@@ -208,11 +325,20 @@ __term_hello() {
         bindkey -M emacs "\e\e[777$n~" __term_fill
         bindkey -M emacs "^X\e[777$n~" __term_fill
     done
-    for map in main emacs viins vicmd; do bindkey -M "$map" '\e[7780~' __term_drop; done
+    for map in main emacs viins vicmd; do
+        bindkey -M "$map" '\e[7780~' __term_drop
+        bindkey -M "$map" '\e[7781~' __term_tab
+    done
+    bindkey -M viopp '\e[7781~' __term_tab
+    bindkey -M emacs '\e\e[7781~' __term_tab
+    bindkey -M emacs '^X\e[7781~' __term_tab
     [[ "${widgets[zle-line-init]-}" == user:azhw:* && "${widgets[zle-line-finish]-}" == user:azhw:* && "${widgets[zle-keymap-select]-}" == user:azhw:* && -n "${widgets[__term_fill]-}" ]] && return
     zle -N __term_fill
     zle -N __term_refill
     zle -N __term_drop
+    zle -N __term_tab
+    zle -C __term_gather .expand-or-complete __term_gather
+    zle -C __term_put .complete-word __term_put
     zle -N __term_edit_begin
     zle -N __term_edit_end
     zle -N __term_keymap

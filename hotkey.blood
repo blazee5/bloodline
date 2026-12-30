@@ -1,0 +1,70 @@
+namespace term
+
+pub const HOTKEY_ID: u32 = 1
+priv const KEYS: str = "a s d f h g z x c v § b q w e r y t 1 2 3 4 6 5 = 9 7 - 8 0 ] o u [ i p enter l j ' k ; \\ , / n m . tab space `"
+priv const F_KEYS: str = "122 120 99 118 96 97 98 100 101 109 103 111"
+
+@derive(Copy, Eq, Show)
+pub struct Hotkey {
+    pub code: u32
+    pub mods: ui.Mods
+}
+
+extern service AppKit {
+    fn class(name: std.ffi.CStr) -> u64 = "objc_getClass"
+    fn selector(name: std.ffi.CStr) -> u64 = "sel_registerName"
+    fn send(target: u64, selector: u64, arg: u64) -> u64 = "objc_msgSend"
+}
+
+pub fn hide_app() needs { AppKit } {
+    let app = AppKit.send(AppKit.class(c"NSApplication"), AppKit.selector(c"sharedApplication"), 0)
+    if app != 0 { let _ = AppKit.send(app, AppKit.selector(c"hide:"), 0) }
+}
+
+priv fn key_code(name: str) -> Option<u32> {
+    let names = KEYS.split(" ")
+    for i in 0..names.len() {
+        if names[i] == name { return .Some(i.to_u32()) }
+    }
+    if !name.starts_with("f") { return .None }
+    let n = std.num.parse_u64(name[1..]) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow {} => return .None
+    }
+    let codes = F_KEYS.split(" ")
+    if n == 0 || n > codes.len() { return .None }
+    .Some(((try std.num.parse_u64(codes[n - 1])).ok()?).to_u32())
+}
+
+pub fn parse_hotkey(text: str) -> Option<Hotkey> fails { CliError } {
+    if text.trim().is_empty() { return .None }
+    let parts = std.text.lower(text).split("+").map { part => part.trim().clone() }
+    let mods = ui.Mods {}
+    for part in parts[0..parts.len() - 1] {
+        match part {
+            "cmd" => { mods.cmd = true }
+            "ctrl" => { mods.ctrl = true }
+            "opt" | "alt" => { mods.opt = true }
+            "shift" => { mods.shift = true }
+            _ => fail CliError { message: "hotkey: '$part' is not cmd, ctrl, opt or shift" }
+        }
+    }
+    let last = parts[parts.len() - 1]
+    let code = key_code(last) ?? fail CliError { message: "hotkey: unknown key '$last'" }
+    if !(mods.cmd || mods.ctrl || mods.opt || last.len() > 1 && last.starts_with("f")) { fail CliError { message: "hotkey: add cmd, ctrl or opt to '$last'" } }
+    .Some(Hotkey { code, mods })
+}
+
+pub fn Workspace.bind_hotkey(mut ws: Workspace, mut sh: ui.Window) needs { ui.WindowHost } {
+    let text = ws.setup.settings.hotkey
+    let want = parse_hotkey(text) catch { CliError { .. } => .None }
+    let .Some(hotkey) = want else {
+        let _ = sh.unregister_hotkey(HOTKEY_ID)
+        return
+    }
+    if !sh.register_hotkey(HOTKEY_ID, hotkey.code, hotkey.mods) { ws.tell("The hotkey $text could not be taken, try another one") }
+}
+
+pub fn Workspace.summon(mut ws: Workspace, mut sh: ui.Window) needs { ui.WindowHost } {
+    if ws.focused { ws.hide = true } else { sh.set_visible(true) }
+}

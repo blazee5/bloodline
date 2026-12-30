@@ -1,0 +1,76 @@
+namespace term
+
+priv fn row_y(k: u64) -> f32 { TAB_BAR_H + SIDE_PAD + (SIDE_ROW_H + 2.0) * k.to_f32() + SIDE_ROW_H * 0.5 }
+
+test "tabs on the left take a column, and a click there works like one on the bar" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        let wide = ws.panes[0].rect.w
+        ws.setup.settings.tabs = "left"
+        assert (try ws.open_tab(link, 1)) is .Ok(_)
+        assert ws.panes[1].rect.x == SIDE_W && ws.panes[1].rect.w == wide - SIDE_W && ws.panes[1].rect.y == TAB_BAR_H
+        ws.on_event(pointer(ui.engine.EV_DOWN, 40.0, row_y(0)), link, mut sh, 1)
+        assert ws.active_tab == 0 && ws.panes[0].visible && ws.panes[0].rect.x == SIDE_W
+        ws.on_event(pointer(ui.engine.EV_DOWN, 100.0, 15.0), link, mut sh, 1)
+        assert ws.active_tab == 0 && ws.tabs.len() == 2
+        ws.on_event(pointer(ui.engine.EV_MOVE, 40.0, row_y(2)), link, mut sh, 1)
+        assert ws.hovered_tab_hit is .NewTab && ws.wanted_cursor() == .Pointer
+        ws.on_event(pointer(ui.engine.EV_DOWN, 40.0, row_y(2)), link, mut sh, 1)
+        assert ws.tabs.len() == 3 && ws.active_tab == 2
+        ws.on_event(pointer(ui.engine.EV_MOVE, 40.0, row_y(4)), link, mut sh, 1)
+        assert ws.hovered_tab_hit is .None
+        ws.on_event(pointer(ui.engine.EV_DOWN, SIDE_W - 20.0, row_y(0)), link, mut sh, 1)
+        assert ws.tabs.len() == 2 && ws.active_tab == 1
+        ws.on_event(pointer(ui.engine.EV_DOWN, SIDE_W + 30.0, row_y(0)), link, mut sh, 1)
+        assert ws.grabbed_pane is .Some(_) && ws.tabs.len() == 2
+        ws.destroy(mut sh)
+    }
+}
+
+test "the active tab is always among the ones shown on the left" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        ws.setup.settings.tabs = "left"
+        for id in 100..140u64 { ws.push_tab(id, 1) }
+        for at in [0u64, 7, 20, 40] {
+            ws.select_tab(at, 1)
+            let (first, shown) = ws.side_rows()
+            assert shown > 5 && first <= at && at < first + shown && first + shown <= 41
+            assert TAB_BAR_H + SIDE_PAD * 2.0 + (shown + 1).to_f32() * (SIDE_ROW_H + 2.0) <= ws.win_h + 2.0
+            ws.x = 40.0
+            ws.y = row_y(at - first)
+            assert ws.chrome_hit() == .Tab(at)
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "the place of the tabs is kept in the settings file" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        provide { std.sys.MemFs } {
+            let sh = ui.Window.headless(.Dark)
+            let link = open_hub()?
+            defer close_hub(move link)
+            let ws = open_ws(link, "sleep 60", mut sh)?
+            ws.setup.file = HOME.clone()
+            assert ws.shortcut(key('l', CMD | SHIFT), link, mut sh, 1) && ws.panes[0].rect.x == SIDE_W
+            assert read_setup(ws.setup.file).settings.tabs == "left"
+            assert ws.shortcut(key('l', CMD | SHIFT | ui.engine.MOD_REPEAT), link, mut sh, 1) && ws.panes[0].rect.x == SIDE_W
+            assert ws.shortcut(key('l', CMD | SHIFT), link, mut sh, 1) && ws.panes[0].rect.x == 0.0
+            assert read_setup(ws.setup.file).settings.tabs == "top"
+            save("tabs = \"left\"\n")
+            ws.reload_settings(mut sh, 1)
+            assert ws.panes[0].rect.x == SIDE_W
+            save("tabs = \"below\"\n")
+            ws.reload_settings(mut sh, 1)
+            assert ws.panes[0].rect.x == SIDE_W && ws.panes[0].notice.contains("below")
+            ws.destroy(mut sh)
+        }
+    }
+}

@@ -1,0 +1,60 @@
+namespace term
+
+priv fn read_key(text: str) -> str {
+    let found = parse_hotkey(text) catch { CliError { message } => return message }
+    let .Some(k) = found else { return "off" }
+    "${k.code}${if k.mods.cmd { " cmd" } else { "" }}${if k.mods.ctrl { " ctrl" } else { "" }}${if k.mods.opt { " opt" } else { "" }}${if k.mods.shift { " shift" } else { "" }}"
+}
+
+test "a hotkey is read as the key code of macOS and its modifiers" {
+    for case in [
+        ("", "off"),
+        ("ctrl+`", "50 ctrl"),
+        ("Cmd + Shift + Space", "49 cmd shift"),
+        ("alt+a", "0 opt"),
+        ("opt+m", "46 opt"),
+        ("ctrl+6", "22 ctrl"),
+        ("ctrl+5", "23 ctrl"),
+        ("cmd+enter", "36 cmd"),
+        ("f1", "122"),
+        ("shift+f12", "111 shift"),
+        ("a", "hotkey: add cmd, ctrl or opt to 'a'"),
+        ("shift+a", "hotkey: add cmd, ctrl or opt to 'a'"),
+        ("ctrl+", "hotkey: unknown key ''"),
+        ("ctrl+f13", "hotkey: unknown key 'f13'"),
+        ("ctrl+fn", "hotkey: unknown key 'fn'"),
+        ("win+a", "hotkey: 'win' is not cmd, ctrl, opt or shift"),
+    ] {
+        assert read_key(case.0) == case.1
+    }
+}
+
+test "the hotkey hides the window in front, and a bad one is refused in the settings" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        provide { std.sys.MemFs } {
+            let sh = ui.Window.headless(.Dark)
+            let link = open_hub()?
+            defer close_hub(move link)
+            let ws = open_ws(link, "sleep 60", mut sh)?
+            let press = ui.engine.HostEvent { kind: ui.engine.EV_HOTKEY, mods: 0, a: HOTKEY_ID.to_i32(), b: 0, t_ns: 0 }
+            ws.focused = false
+            ws.on_event(press, link, mut sh, 1)
+            assert !ws.hide
+            ws.focused = true
+            ws.open_panel(.Actions)
+            ws.on_event(press, link, mut sh, 1)
+            assert ws.hide && ws.panel is .Some(_)
+            ws.setup.file = HOME.clone()
+            save("hotkey = \"ctrl+`\"\n")
+            ws.reload_settings(mut sh, 1)
+            assert ws.setup.trouble.is_empty() && ws.panes[0].notice == "The hotkey ctrl+` could not be taken, try another one"
+            save("hotkey = \"ctrl+\"\n")
+            ws.reload_settings(mut sh, 1)
+            assert ws.panes[0].notice.contains("unknown key") && ws.setup.settings.hotkey == "ctrl+`"
+            save("hotkey = \"\"\n")
+            ws.reload_settings(mut sh, 1)
+            assert ws.setup.trouble.is_empty() && ws.setup.settings.hotkey.is_empty()
+            ws.destroy(mut sh)
+        }
+    }
+}

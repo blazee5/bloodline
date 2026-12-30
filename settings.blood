@@ -27,6 +27,9 @@ pub struct Settings {
     pub font_size: Option<f32> = .None
     pub restore_tabs: bool = true
     pub notify_after: u64 = 10
+    pub completion_menu: bool = true
+    pub tabs: str = ""
+    pub hotkey: str = ""
     pub commands: Vec<SavedCommand> = []
     pub themes: Vec<OwnTheme> = []
 }
@@ -55,7 +58,10 @@ pub fn settings_template() -> str {
     # font = "SF Mono"
     # font-size = 13
     # restore-tabs = true
+    # tabs = "left"           # "top" or "left", Cmd+Shift+L changes it too
+    # hotkey = "ctrl+`"       # shows and hides term from any app: cmd, ctrl, opt, shift and a key
     # notify-after = 10       # seconds a command has to run, 0 is never
+    # completion-menu = true  # Tab opens a menu in zsh, false leaves Tab to zsh
 
     # Commands listed in the palette (Cmd+P). Cmd+S adds the last command here.
     # [[commands]]
@@ -90,6 +96,8 @@ pub fn parse_settings(file: str, text: str) -> Setup fails { CliError } {
     if settings.font_size is .Some(pt) && !(pt >= MIN_FONT_PT && pt <= MAX_FONT_PT) {
         fail CliError { message: "font-size: expected ${MIN_FONT_PT.to_u64()} to ${MAX_FONT_PT.to_u64()}" }
     }
+    settings.check_tabs()?
+    let _ = parse_hotkey(settings.hotkey)?
     let whole = toml.parse(text) catch { e => fail CliError { message: "line ${e.line}: ${e.msg}" } }
     if !is_plain(whole) { fail CliError { message: "dates, nan and inf have to be in quotes" } }
     for c in settings.commands {
@@ -185,7 +193,7 @@ priv fn Workspace.adopt(mut ws: Workspace, next: Setup, mut sh: ui.Window, now: 
     let old = std.mem.replace(mut ws.setup, next.clone()).settings
     let new = next.settings
     if new == old { return }
-    ws.panel = .None
+    ws.drop_panel(now)
     let key = if new.theme != old.theme && !ws.given.theme { new.theme.clone() } else { ws.theme.key.clone() }
     let theme = find_theme(next.themes.view_of(), key) ?? find_theme(next.themes.view_of(), new.theme) ?? next.themes[0].clone()
     if theme != ws.theme { ws.set_theme(theme, mut sh) }
@@ -194,6 +202,8 @@ priv fn Workspace.adopt(mut ws: Workspace, next: Setup, mut sh: ui.Window, now: 
         ws.base_pt = new.font_size ?? DEFAULT_FONT_PT
         ws.set_font_size(ws.base_pt, sh, now)
     }
+    if new.tabs != old.tabs { ws.relayout(now) }
+    if new.hotkey != old.hotkey { ws.bind_hotkey(mut sh) }
     ws.dirty = true
 }
 
@@ -209,7 +219,7 @@ priv fn Workspace.set_font(mut ws: Workspace, family: str, mut sh: ui.Window, no
     ws.set_font_size(ws.font_size_pt, sh, now)
 }
 
-priv fn Workspace.source(mut ws: Workspace) -> Option<Setup> needs { std.sys.Fs } {
+pub fn Workspace.source(mut ws: Workspace) -> Option<Setup> needs { std.sys.Fs } {
     if ws.setup.file.is_empty() {
         ws.tell("There is no home folder to keep settings in")
         return .None
@@ -222,7 +232,7 @@ priv fn Workspace.source(mut ws: Workspace) -> Option<Setup> needs { std.sys.Fs 
     .Some(on_disk)
 }
 
-priv fn Workspace.store(mut ws: Workspace, was: Setup, text: str, mut sh: ui.Window, now: u64) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+pub fn Workspace.store(mut ws: Workspace, was: Setup, text: str, mut sh: ui.Window, now: u64) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
     let next = parse_settings(ws.setup.file, text) catch {
         CliError { message } => {
             ws.tell("Not saved. $message")

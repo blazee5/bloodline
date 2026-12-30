@@ -1,0 +1,237 @@
+namespace term
+
+priv const TAB: i32 = ui.engine.HOST_KEY_TAB
+priv const FOUND: str = "rows=-J|files|src%2F|README.md|sample file&-V|others|-a -- all|--long -- show%7Call&-J|files|Assets%2F|src%2F&"
+
+priv fn tells(fields: str) -> str { "\x1b]3008;start=$SIGNAL;$fields\x07" }
+
+priv fn menu_ws(link: view Mutex<Hub>, mut sh: ui.Window, rows: str, base: str) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let ws = typing_ws(link, mut sh, "/home/me/.zsh_history")?
+    learned(mut ws, "ls $base", 1)
+    learned(mut ws, "${tells(rows)}${tells("menu=$base")}", 1)
+    ws
+}
+
+priv fn offered(ws: Workspace) -> str {
+    let .Some(p) = ws.panel else { return "closed" }
+    std.text.join(p.hits.map { at => p.items[at].label.clone() }, ", ")
+}
+
+priv fn over(ws: Workspace) -> str { if ws.panes[0].state.ime is .Preedit { text, .. } { text.clone() } else { "" } }
+
+priv fn said_back(mut ws: Workspace) -> str {
+    let out = sent(ws.panes[0].outbox).replace("\x1b[7780~$SIGNAL;m;", "<").replace("\x1e", ">")
+    ws.panes[0].outbox.clear()
+    out
+}
+
+test "Tab asks zsh for completions only where a menu can be shown" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        for case in [("", 0u32, "\x1b[7781~"), ("", SHIFT, "\x1b[Z"), ("keymap", 0, "\t"), ("setting", 0, "\t"), ("ended", 0, "\t"), ("literal", 0, "\t")] {
+            let ws = typing_ws(link, mut sh, "/home/me/.zsh_history")?
+            match case.0 {
+                "keymap" => learned(mut ws, tells("keymap=vicmd"), 1)
+                "setting" => {
+                    ws.setup.settings.completion_menu = false
+                    learned(mut ws, EDITS, 1)
+                }
+                "ended" => learned(mut ws, tells("save=1;cmdline=cat"), 1)
+                "literal" => ws.on_event(key('v', CTRL), link, mut sh, 1)
+                _ => {}
+            }
+            ws.panes[0].outbox.clear()
+            ws.on_event(key(TAB, case.1), link, mut sh, 1)
+            assert sent(ws.panes[0].outbox) == case.2
+            ws.destroy(mut sh)
+        }
+    }
+}
+
+test "a program that never stops listing cannot fill the memory" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        let part = std.bytes.Bytes.from_vec(Vec.filled<u8>(1_000_000, 'x')).into_str_lossy()
+        for _ in 0..6 { ws.panes[0].add_rows(part) }
+        assert ws.panes[0].menu_rows.len() == 4_000_000
+        ws.destroy(mut sh)
+    }
+}
+
+test "the menu lists what zsh found, group by group, each once" {
+    let items = menu_choices(FOUND[5..].clone())
+    assert std.text.join(items.map { c => "${c.label}/${c.note}" }, ",") == "Assets//,README.md/,sample file/,src//,-a/all,--long/show|all"
+    assert items[0].act is .Match(6) && items[3].act is .Match(1) && items[5].act is .Match(5)
+    assert menu_choices("").is_empty() && menu_choices("-J|x&|&-J").is_empty()
+}
+
+test "letters filter the menu, and keys pick, leave or close it" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        for case in [
+            ("", TAB, 0u32, "", 1u64),
+            ("", ui.engine.HOST_KEY_UP, 0, "", 4),
+            ("", ui.engine.HOST_KEY_ENTER, 0, "<p5>", 0),
+            ("a", ui.engine.HOST_KEY_ENTER, 0, "<p1>", 0),
+            ("nd", ui.engine.HOST_KEY_ENTER, 0, "<p3>", 0),
+            ("a", ui.engine.HOST_KEY_ESCAPE, 0, "<ta>", 0),
+            ("", ui.engine.HOST_KEY_ESCAPE, 0, "<>", 0),
+            ("", 'g', CTRL, "<>", 0),
+            ("a", ' ', 0, "<ta> ", 0),
+            ("", ui.engine.HOST_KEY_BACKSPACE, 0, "<>\x7f", 0),
+            ("a", ui.engine.HOST_KEY_BACKSPACE, 0, "", 0),
+            ("", 'c', CTRL, "<>\x03", 0),
+            ("", ui.engine.HOST_KEY_LEFT, OPT, "<>\x1b[7771~", 0),
+        ] {
+            let ws = menu_ws(link, mut sh, "rows=-J|files|same|sample|sand|Simple|s2%25&", "s")?
+            assert said_back(mut ws).is_empty() && offered(ws) == "s2%, same, sample, sand, Simple"
+            type_in(mut ws, case.0, link, mut sh)
+            let _ = said_back(mut ws)
+            ws.on_event(key(case.1, case.2), link, mut sh, 1)
+            assert said_back(mut ws) == case.3.replace("7771", "777${(ws.panes[0].asked + 9) % 10}")
+            assert (ws.panel is .None) == !case.3.is_empty()
+            if ws.panel is .Some(p) { assert p.at == case.4 }
+            ws.destroy(mut sh)
+        }
+    }
+}
+
+test "what is typed over the menu stays in the line" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = menu_ws(link, mut sh, "rows=-J|files|same|sample|Sand&", "s")?
+        type_in(mut ws, "an", link, mut sh)
+        assert offered(ws) == "Sand" && over(ws) == "an"
+        ws.on_event(key(ui.engine.HOST_KEY_BACKSPACE, 0), link, mut sh, 1)
+        assert offered(ws) == "same, sample, Sand" && over(ws) == "a"
+        let _ = said_back(mut ws)
+        type_in(mut ws, "xe", link, mut sh)
+        assert ws.panel is .None && over(ws) == "" && said_back(mut ws) == "<tax>e"
+        learned(mut ws, "${tells("rows=-J|options|-a|-A|-la&")}${tells("menu=-")}", 1)
+        type_in(mut ws, "A", link, mut sh)
+        assert offered(ws) == "-A, -a"
+        ws.on_event(key(ui.engine.HOST_KEY_BACKSPACE, 0), link, mut sh, 1)
+        type_in(mut ws, "a", link, mut sh)
+        assert offered(ws) == "-a, -A, -la"
+        ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, 1)
+        assert said_back(mut ws) == "<ta>"
+        learned(mut ws, "${tells("rows=-J|files|same|sample|Sand&")}${tells("menu=s")}", 1)
+        ws.on_event(key('t', CMD), link, mut sh, 1)
+        assert ws.tabs.len() == 2 && said_back(mut ws) == "<>"
+        ws.destroy(mut sh)
+    }
+}
+
+test "zsh always gets an answer" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        for case in [("rows=-J|files|one&", "<p1>"), ("rows=-J|files|one|one&", "<p1>"), ("rows=-J|files&", "<n>"), ("rows=%zz", "<n>")] {
+            let ws = menu_ws(link, mut sh, case.0, "o")?
+            assert said_back(mut ws) == case.1 && ws.panel is .None
+            ws.destroy(mut sh)
+        }
+        let ws = typing_ws(link, mut sh, "/home/me/.zsh_history")?
+        ws.open_panel(.Actions)
+        learned(mut ws, "${tells("rows=-J|files|one|two&")}${tells("menu=")}", 1)
+        assert said_back(mut ws) == "<n>" && ws.panel is .Some(p) && p.kind is .Actions
+        ws.panel = .None
+        assert (try ws.open_tab(link, 1)) is .Ok(_)
+        learned(mut ws, "${tells("rows=-J|files|one|two&")}${tells("menu=")}", 1)
+        assert said_back(mut ws) == "<n>" && ws.panel is .None
+        ws.select_tab(0, 1)
+        learned(mut ws, "${tells("rows=-J|files|one|two&")}${tells("menu=")}", 1)
+        assert ws.panel is .Some(_)
+        ws.show_pane(ws.panes[1].id, 1)
+        assert said_back(mut ws) == "<>" && ws.panel is .None
+        ws.destroy(mut sh)
+    }
+}
+
+test "the menu stands under the typed word, or above it at the bottom, inside the window" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        for down in [0u64, 12, 40] {
+            let ws = typing_ws(link, mut sh, "/home/me/.zsh_history")?
+            for _ in 0..down { say(mut ws, "\r\n", 1) }
+            learned(mut ws, "$PROMPT_A${EDITS}ls s", 1)
+            learned(mut ws, "${tells("rows=-J|files|same|sample|sand|s1|s2|s3|s4|s5|s6|s7&")}${tells("menu=s")}", 1)
+            let .Some(p) = ws.panel else { assert false; return }
+            let r = ws.panel_rect(p)
+            let m = ws.metrics
+            let line = ws.panes[0].rect.y + m.pad_y + ws.panes[0].state.term.primary.cursor.row.to_f32() * m.cell_h
+            assert r.rows >= 3 && r.y >= TAB_BAR_H && r.y + r.h <= ws.win_h && r.x + r.w <= ws.win_w
+            assert r.y >= line + m.cell_h || r.y + r.h <= line
+            assert (r.y > line) == (down < 40)
+            assert (r.x + PANEL_PAD - ws.panes[0].rect.x - m.pad_x - m.cell_w * 5.0).abs() < 1.0
+            let first = r.y + MENU_PAD + PANEL_ROW_H * 1.5
+            ws.on_event(pointer(ui.engine.EV_MOVE, r.x + 20.0, first), link, mut sh, 1)
+            assert ws.panel is .Some(q) && q.at == 1
+            let _ = said_back(mut ws)
+            ws.on_event(pointer(ui.engine.EV_DOWN, r.x + 20.0, first), link, mut sh, 1)
+            assert said_back(mut ws) == "<p5>" && ws.panel is .None
+            ws.destroy(mut sh)
+        }
+    }
+}
+
+test "a real zsh completes from the menu" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.terminal.KittyTransferSys, ui.desktop.Host.Memory, HostWake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let home = std.r#test.TempDir.with_prefix("term-menu")?
+        defer std.r#test.TempDir.close_quiet(move home)
+        let (own, hooks) = (home.join("own")?, home.join("hooks")?)
+        for name in ["with space", "within", "wide"] { std.sys.Fs.make_dir_all("$own/files/$name")? }
+        assert put_startup("$hooks/.zshenv", "$ZSH_HEAD${zsh_hooks()}")
+        std.sys.write_text("$own/.zshrc", "PROMPT='T> '\nunset HISTFILE\nautoload -Uz compinit\ncompinit -D\ncd '$own/files'\n")?
+        let ws = new_workspace(LaunchConfig {}, ("/bin/zsh", []), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
+        ws.shell_env = [("ZDOTDIR", hooks), ("TERM_ZDOTDIR", own.clone()), ("TERM_SIGNAL_ID", SIGNAL)]
+        ws.signal_id = SIGNAL
+        let opened = try { ws.open_tab(link, 1)? }
+        assert opened is .Ok(_)
+        scope {
+            let reader = fork { read_loop(0, link) }
+            while !ws.panes[0].editing { settle(mut ws, link, mut sh, 1) }
+            write_in(mut ws, "ls w", link, mut sh)
+            assert soon(mut ws, "ls w", link, mut sh) == "ls w"
+            press(mut ws, TAB, 0, link, mut sh)
+            while ws.panel is .None { settle(mut ws, link, mut sh, 1) }
+            assert offered(ws) == "wide/, with space/, within/"
+            write_in(mut ws, "it", link, mut sh)
+            assert offered(ws) == "with space/, within/"
+            press(mut ws, ui.engine.HOST_KEY_ENTER, 0, link, mut sh)
+            assert soon(mut ws, "ls with\\ space/", link, mut sh) == "ls with\\ space/"
+            write_in(mut ws, " wid", link, mut sh)
+            assert soon(mut ws, "ls with\\ space wid", link, mut sh) == "ls with\\ space wid"
+            press(mut ws, TAB, 0, link, mut sh)
+            assert soon(mut ws, "ls with\\ space wide/", link, mut sh) == "ls with\\ space wide/"
+            press(mut ws, 'u', CTRL, link, mut sh)
+            write_in(mut ws, "cd w", link, mut sh)
+            assert soon(mut ws, "cd w", link, mut sh) == "cd w"
+            press(mut ws, TAB, 0, link, mut sh)
+            while ws.panel is .None { settle(mut ws, link, mut sh, 1) }
+            write_in(mut ws, "x", link, mut sh)
+            assert ws.panel is .None && soon(mut ws, "cd wx", link, mut sh) == "cd wx"
+            link.with { mut h =>
+                h.stop = true
+                h.waker.wake()
+            }
+            std.tasks.Task.join_ok(move reader)
+        }
+        ws.destroy(mut sh)
+    }
+}

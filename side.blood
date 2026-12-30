@@ -1,0 +1,79 @@
+namespace term
+
+pub const SIDE_W: f32 = 224.0
+pub const SIDE_ROW_H: f32 = 36.0
+pub const SIDE_PAD: f32 = 8.0
+priv const SIDE_GAP: f32 = 2.0
+priv const LEFT_TABS: str = "left"
+priv const TOP_TABS: str = "top"
+
+pub fn Settings.side_w(s: Settings) -> f32 { if s.tabs == LEFT_TABS { SIDE_W } else { 0.0 } }
+
+pub fn Settings.check_tabs(s: Settings) fails { CliError } {
+    if !s.tabs.is_empty() && s.tabs != TOP_TABS && s.tabs != LEFT_TABS { fail CliError { message: "tabs: expected \"top\" or \"left\", found \"${s.tabs}\"" } }
+}
+
+pub fn Workspace.side_w(ws: Workspace) -> f32 { ws.setup.settings.side_w() }
+
+pub fn Workspace.in_chrome(ws: Workspace) -> bool { ws.y < TAB_BAR_H || ws.x < ws.side_w() }
+
+pub fn Workspace.side_rows(ws: Workspace) -> (u64, u64) {
+    let room = ws.win_h - TAB_BAR_H - SIDE_PAD * 2.0 - SIDE_ROW_H
+    let most = std.f32.max(room / (SIDE_ROW_H + SIDE_GAP), 1.0).to_u64()
+    let shown = std.num.min(most, ws.tabs.len())
+    (std.num.min(ws.active_tab.saturating_sub(shown / 2), ws.tabs.len() - shown), shown)
+}
+
+pub fn Workspace.chrome_hit(ws: Workspace) -> TabBarHit {
+    let bar = compute_tab_bar_metrics(ws.win_w, ws.tabs.len(), ws.active_tab, ws.show_zoom_pill())
+    if ws.side_w() == 0.0 { return hit_test_tab_bar(bar, ws.x, ws.y) }
+    if ws.y < TAB_BAR_H { return hit_test_tab_bar(TabBarMetrics { shown: 0, new_tab_x: 0.0 - ws.win_w, ..bar }, ws.x, ws.y) }
+    let (first, shown) = ws.side_rows()
+    let down = ws.y - TAB_BAR_H - SIDE_PAD
+    if down < 0.0 || ws.x < SIDE_PAD || ws.x >= SIDE_W - SIDE_PAD { return .None }
+    let k = (down / (SIDE_ROW_H + SIDE_GAP)).to_u64()
+    if k == shown { return .NewTab }
+    if k > shown { return .None }
+    if ws.x >= SIDE_W - SIDE_PAD - TAB_CLOSE_W - 4.0 { .CloseTab(first + k) } else { .Tab(first + k) }
+}
+
+pub fn Workspace.swap_side(mut ws: Workspace, mut sh: ui.Window, now: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    let place = if ws.side_w() > 0.0 { TOP_TABS } else { LEFT_TABS }
+    let source = ws.source()
+    ws.setup.settings.tabs = place.clone()
+    ws.relayout(now)
+    let .Some(was) = source else { return }
+    let next = toml.set_string_with(if was.text.is_empty() { settings_template() } else { was.text.clone() }, "tabs", place, .V1_1) catch {
+        e => {
+            ws.tell("Not saved. $e")
+            return
+        }
+    }
+    let _ = ws.store(was, next, mut sh, now)
+}
+
+pub fn draw_side(ws: Workspace, ch: ChromePalette, mut v: ui.View<u8>) {
+    let items = ws.tab_bar_items()
+    let (first, shown) = ws.side_rows()
+    let back = v.style(ui.Style { bg: .Some(c_ui(ch.bar_bg)), clip_children: true })
+    let line = v.style(ui.Style { bg: .Some(c_ui(ch.bar_border)) })
+    let wide = SIDE_W - SIDE_PAD * 2.0
+    v.row("side", ui.Box { w: .Fixed { pt: SIDE_W }, h: .Fill, gap: 0.0, style: back }) { mut v =>
+        v.col("side_tabs", ui.Box { w: .Fixed { pt: SIDE_W - 1.0 }, h: .Fill, gap: SIDE_GAP, pad: ui.Insets.all(SIDE_PAD) }) { mut v =>
+            for item in items[first..first + shown] { draw_tab_pill(ws, ch, item, wide, SIDE_ROW_H, mut v) }
+            draw_new_row(ch, wide, ws.hovered_tab_hit is TabBarHit.NewTab, mut v)
+        }
+        v.rect("side_line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: line })
+    }
+}
+
+priv fn draw_new_row(ch: ChromePalette, wide: f32, hovered: bool, mut v: ui.View<u8>) {
+    let back = v.style(ui.Style { bg: if hovered { .Some(c_ui(ch.tab_hover_bg)) } else { .None }, radius: 7.0, corners: .Squircle })
+    let color = c_ui(if hovered { ch.tab_text } else { ch.tab_muted })
+    let plus = v.style(ui.Style { color: .Some(color), font: ui.Font.aligned(18.0, ui.FACE_MEDIUM, .Center), text_trim: .Cap })
+    let name = v.style(ui.Style { color: .Some(color), font: ui.Font.sized(13.0, ui.FACE_REGULAR), text_trim: .Cap })
+    v.row("btn_new", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: SIDE_ROW_H }, align: .Center, gap: 6.0, pad: ui.Insets.xy(9.0, 0.0), style: back }) { mut v =>
+        v.text("g", "+", plus)
+        v.text("t", "New tab", name)
+    }
+}

@@ -9,7 +9,7 @@ priv const TAB_MAX_W: f32 = 200.0
 priv const TAB_FLOOR_W: f32 = 36.0
 priv const TAB_LABEL_W: f32 = 60.0
 priv const TAB_GAP: f32 = 4.0
-priv const TAB_CLOSE_W: f32 = 24.0
+pub const TAB_CLOSE_W: f32 = 24.0
 priv const TAB_CHROME_W: f32 = 56.0
 priv const TITLE_CHAR_W: f32 = 7.5
 priv const NEW_TAB_BTN_W: f32 = 34.0
@@ -42,6 +42,7 @@ pub struct TabBarItem {
     pub active: bool,
     pub bell: bool,
     pub zoomed: bool,
+    pub together: bool,
 }
 
 @derive(Copy, Eq, Show)
@@ -201,7 +202,10 @@ pub fn draw_workspace(ws: Workspace, mut v: ui.View<u8>) {
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
         v.col("base", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
             draw_tab_bar(ws, ch, mut v)
-            draw_active_tab_body(ws, ch, mut v)
+            v.row("middle", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                if ws.side_w() > 0.0 { draw_side(ws, ch, mut v) }
+                draw_active_tab_body(ws, ch, mut v)
+            }
         }
         if ws.panel is .Some(p) { draw_panel(ws, p, ch, mut v) }
     }
@@ -227,13 +231,18 @@ priv fn draw_tab_bar(ws: Workspace, ch: ChromePalette, mut v: ui.View<u8>) {
             pad: ui.Insets { left: BAR_LEFT, top: 0.0, right: BAR_PAD_X, bottom: 0.0 },
             gap: 0.0,
         }) { mut v =>
-            v.row("tabs", ui.Box { w: .Hug, h: .Fixed { pt: BAR_ITEM_H }, align: .Center, gap: TAB_GAP }) { mut v =>
-                for item in items[metrics.first..metrics.first + metrics.shown] {
-                    draw_tab_pill(ws, ch, item, metrics.tab_w, mut v)
+            if ws.side_w() > 0.0 {
+                let quiet = v.style(ui.Style { color: .Some(c_ui(ch.tab_muted)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM), text_trim: .Cap })
+                v.text("title", truncate_label(ws.heading(), std.f32.max((metrics.split_r_x - BAR_LEFT) / TITLE_CHAR_W, 1.0).to_u64()), quiet)
+            } else {
+                v.row("tabs", ui.Box { w: .Hug, h: .Fixed { pt: BAR_ITEM_H }, align: .Center, gap: TAB_GAP }) { mut v =>
+                    for item in items[metrics.first..metrics.first + metrics.shown] {
+                        draw_tab_pill(ws, ch, item, metrics.tab_w, BAR_ITEM_H, mut v)
+                    }
                 }
+                v.spacer("sp_new", .Fixed { pt: BAR_GAP }, .Hug)
+                draw_new_tab_pill(mut v, ch, ws.hovered_tab_hit is TabBarHit.NewTab)
             }
-            v.spacer("sp_new", .Fixed { pt: BAR_GAP }, .Hug)
-            draw_new_tab_pill(mut v, ch, ws.hovered_tab_hit is TabBarHit.NewTab)
             v.spacer("sp_mid", .Fill, .Hug)
             v.row("tools", ui.Box { w: .Hug, h: .Fixed { pt: BAR_ITEM_H }, align: .Center, gap: BAR_GAP }) { mut v =>
                 draw_split_pill(mut v, "btn_split_r", .Horizontal, ch, ws.hovered_tab_hit is TabBarHit.SplitRight)
@@ -249,7 +258,7 @@ priv fn draw_tab_bar(ws: Workspace, ch: ChromePalette, mut v: ui.View<u8>) {
     }
 }
 
-priv fn draw_tab_pill(ws: Workspace, ch: ChromePalette, item: TabBarItem, tab_w: f32, mut v: ui.View<u8>) {
+pub fn draw_tab_pill(ws: Workspace, ch: ChromePalette, item: TabBarItem, tab_w: f32, tab_h: f32, mut v: ui.View<u8>) {
     let hovered_tab = match ws.hovered_tab_hit {
         .Tab(i) => i == item.index,
         .CloseTab(i) => i == item.index,
@@ -286,7 +295,7 @@ priv fn draw_tab_pill(ws: Workspace, ch: ChromePalette, item: TabBarItem, tab_w:
 
     v.row_ix(item.index, ui.Box {
         w: .Fixed { pt: tab_w },
-        h: .Fixed { pt: BAR_ITEM_H },
+        h: .Fixed { pt: tab_h },
         align: .Center,
         justify: if tiny { .Center } else { .Start },
         gap: 6.0,
@@ -324,6 +333,8 @@ priv fn draw_tab_pill(ws: Workspace, ch: ChromePalette, item: TabBarItem, tab_w:
 
         let full_title = if item.zoomed {
             "⤢ ${item.title}"
+        } else if item.together {
+            "⇉ ${item.title} (${item.pane_count})"
         } else if item.pane_count > 1 {
             "${item.title} (${item.pane_count})"
         } else {
@@ -488,8 +499,7 @@ priv fn draw_grid_badge(ws: Workspace, ch: ChromePalette, mut v: ui.View<u8>) {
 }
 
 priv fn draw_active_tab_body(ws: Workspace, ch: ChromePalette, mut v: ui.View<u8>) {
-    let body_w = std.f32.max(1.0, ws.win_w)
-    let body_h = std.f32.max(1.0, ws.win_h - TAB_BAR_H)
+    let PaneRect { w: body_w, h: body_h, .. } = ws.body()
     if ws.tabs.is_empty() || ws.active_tab >= ws.tabs.len() {
         v.rect("empty", ui.Box { w: .Fill, h: .Fill })
         return
@@ -566,9 +576,10 @@ priv fn draw_leaf_pane(
         ui.terminal.view_pane(pane.state, mut v)
         draw_blocks(pane, ch, w, mut v)
 
-        if show_focus_bar && is_active {
+        let together = ws.types_together()
+        if show_focus_bar && (is_active || together) {
             let accent_st = v.style(ui.Style {
-                bg: .Some(c_ui(ch.accent, 0.90)),
+                bg: .Some(c_ui(if together { ch.bell } else { ch.accent }, 0.90)),
                 overlay: true,
                 blocks_input: false,
             })

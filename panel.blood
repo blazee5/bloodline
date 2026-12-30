@@ -32,6 +32,7 @@ pub enum PanelKind {
     Actions
     History
     Lines
+    Menu
 }
 
 @derive(Copy)
@@ -40,11 +41,13 @@ pub enum Act {
     Theme(u64)
     Command
     Row { block: u64, row: u64 }
+    Match(u64)
 }
 
 pub struct Choice {
     pub label: str
     pub text: str = ""
+    pub note: str = ""
     pub act: Act = .Command
 }
 
@@ -68,6 +71,17 @@ pub struct Panel {
     pub block: u64 = 0
     pub seen: LinesSeen = LinesSeen {}
     pub look_at: u64 = 0
+    pub shell: str = ""
+    pub base: str = ""
+    pub name_cols: u64 = 0
+    pub note_cols: u64 = 0
+}
+
+@derive(Copy)
+pub enum EraseSpan {
+    Letter
+    Word
+    All
 }
 
 @derive(Copy, Eq, Show)
@@ -78,6 +92,7 @@ pub enum PanelStep {
     Copy
     Choose { run: bool }
     Pass
+    Leave
 }
 
 priv fn hot(label: str, code: i32, mods: u32) -> Choice {
@@ -103,6 +118,7 @@ pub fn actions(setup: Setup) -> Vec<Choice> {
         hot("Next split", ']', CMD),
         hot("Previous split", '[', CMD),
         hot("Zoom split", ui.engine.HOST_KEY_ENTER, CMD | SHIFT),
+        hot("Type into all panes of the tab", 'i', CMD | OPT),
         hot("Find in scrollback", 'f', CMD),
         hot("Select previous block", ui.engine.HOST_KEY_UP, CMD),
         hot("Select previous failed command", ui.engine.HOST_KEY_UP, CMD | SHIFT),
@@ -113,6 +129,7 @@ pub fn actions(setup: Setup) -> Vec<Choice> {
         hot("Select the whole command line", 'a', CMD),
         hot("Undo in the command line", 'z', CMD),
         hot("Redo in the command line", 'z', CMD | SHIFT),
+        hot("Tabs on the left or on top", 'l', CMD | SHIFT),
         hot("Clear scrollback", 'k', CMD),
         hot("Filter selected or last output", 'f', CMD | SHIFT),
         hot("Bookmark selected or last command", 'b', CMD),
@@ -229,7 +246,7 @@ priv fn Panel.ranked(p: Panel, terms: [str]) -> Vec<(i64, u64)> {
 }
 
 pub fn Panel.refresh(mut p: Panel) {
-    let kept = p.ranked(words(p.query).view_of())
+    let kept = if p.kind is .Menu { p.menu_ranked() } else { p.ranked(words(p.query).view_of()) }
     p.hits.clear()
     for pair in kept { p.hits.push(pair.1) }
     p.at = 0
@@ -280,15 +297,15 @@ priv fn Panel.typed(mut p: Panel, text: str) {
     p.refresh()
 }
 
-priv fn Panel.erase(mut p: Panel, all: bool, word: bool) {
+pub fn Panel.erase(mut p: Panel, span: EraseSpan) {
     let n = p.query.len()
-    if all {
-        n = 0
-    } else if word {
-        while n > 0 && p.query.byte(n - 1) == ' ' { n -= 1 }
-        while n > 0 && p.query.byte(n - 1) != ' ' { n -= 1 }
-    } else if n > 0 {
-        n = p.query.floor_char_boundary(n - 1)
+    match span {
+        .All => { n = 0 }
+        .Word => {
+            while n > 0 && p.query.byte(n - 1) == ' ' { n -= 1 }
+            while n > 0 && p.query.byte(n - 1) != ' ' { n -= 1 }
+        }
+        .Letter => { if n > 0 { n = p.query.floor_char_boundary(n - 1) } }
     }
     p.query = p.query[0..n].clone()
     p.refresh()
@@ -297,7 +314,7 @@ priv fn Panel.erase(mut p: Panel, all: bool, word: bool) {
 pub fn Panel.step(mut p: Panel, ev: ui.engine.HostEvent, ime: str, x: f32, y: f32, r: PanelRect) -> PanelStep {
     if ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_DOWN {
         let inside = x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
-        let row = (y - r.y - PANEL_HEAD_H) / PANEL_ROW_H
+        let row = (y - r.y - r.head) / PANEL_ROW_H
         let on_row = inside && row >= 0.0 && p.top + row.to_u64() < std.num.min(p.hits.len(), p.top + r.rows)
         if on_row { p.at = p.top + row.to_u64() }
         if ev.kind == ui.engine.EV_MOVE { return .Stay }
@@ -315,15 +332,17 @@ pub fn Panel.step(mut p: Panel, ev: ui.engine.HostEvent, ime: str, x: f32, y: f3
     }
     if ev.kind == ui.engine.EV_COMMIT {
         p.typed(ime)
-        return .Stay
+        return p.rest()
     }
     if ev.kind == ui.engine.EV_TEXT {
         if ev.b >= 32 && ev.b != 127 && !(ev.b >= 0xF700 && ev.b <= 0xF8FF) { p.typed(std.text.from_scalar(ev.b.to_u32())) }
-        return .Stay
+        return p.rest()
     }
-    if ev.kind == ui.engine.EV_KEY { return p.press(ev, r.rows) }
+    if ev.kind == ui.engine.EV_KEY { return if p.kind is .Menu { p.menu_press(ev, r.rows) } else { p.press(ev, r.rows) } }
     if ev.kind == ui.engine.EV_FOCUS || ev.kind == ui.engine.EV_BLUR { .Pass } else { .Stay }
 }
+
+priv fn Panel.rest(p: Panel) -> PanelStep { if p.kind is .Menu && p.hits.is_empty() { .Close } else { .Stay } }
 
 priv fn readline_key(a: i32) -> i32 {
     match a | 32 {
@@ -341,6 +360,7 @@ priv fn Panel.press(mut p: Panel, ev: ui.engine.HostEvent, rows: u64) -> PanelSt
         .Actions => 'p'
         .History => 'r'
         .Lines => 'f'
+        .Menu => 0
     }
     let a = if mods.ctrl && !mods.super_key { readline_key(ev.a) } else { ev.a }
     let closes = a == ui.engine.HOST_KEY_ESCAPE || (mods.super_key && (p.kind is .Actions || mods.shift == (p.kind is .Lines)) && (a | 32) == own)
@@ -359,11 +379,11 @@ priv fn Panel.press(mut p: Panel, ev: ui.engine.HostEvent, rows: u64) -> PanelSt
     } else if a == ui.engine.HOST_KEY_PAGE_DOWN {
         p.select(p.at + rows, rows)
     } else if a == ui.engine.HOST_KEY_BACKSPACE {
-        p.erase(mods.super_key, mods.alt)
+        p.erase(if mods.super_key { .All } else if mods.alt { .Word } else { .Letter })
     } else if mods.ctrl && (a | 32) == 'u' {
-        p.erase(true, false)
+        p.erase(.All)
     } else if mods.ctrl && (a | 32) == 'w' {
-        p.erase(false, true)
+        p.erase(.Word)
     } else if mods.super_key && (a | 32) == 'v' {
         return .Paste
     } else if mods.super_key && (a | 32) == 'c' {
@@ -384,9 +404,11 @@ pub struct PanelRect {
     pub h: f32
     pub rows: u64
     pub below: f32 = 0.0
+    pub head: f32 = PANEL_HEAD_H
 }
 
 pub fn Workspace.panel_rect(ws: Workspace, p: Panel) -> PanelRect {
+    if p.kind is .Menu { return ws.menu_rect(p) }
     let w = std.f32.min(PANEL_MAX_W, ws.win_w - 32.0)
     let y = TAB_BAR_H + PANEL_TOP
     let space = ws.win_h - y - PANEL_HEAD_H - PANEL_FOOT_H - 16.0
@@ -438,6 +460,7 @@ pub fn Workspace.open_panel(mut ws: Workspace, kind: PanelKind) needs { std.sys.
             p.seen = ws.panes[i].lines_seen(b.id)
             p
         }
+        .Menu => return
     })
     ws.dirty = true
 }
@@ -461,15 +484,26 @@ pub fn Workspace.panel_event(mut ws: Workspace, ev: ui.engine.HostEvent, link: v
     let lines = ws.preview(panel, r).len()
     if lines > 0 { r.below = PANEL_GAP + preview_h(lines) }
     let step = panel.step(ev, read_ime(sh, ev.kind), ws.x, ws.y, r)
+    if step is .Leave {
+        ws.end_menu(panel, .None, now)
+        return false
+    }
     if ev.kind == ui.engine.EV_KEY && !ws.swallowed.contains(ev.a) { ws.swallowed.push(ev.a) }
     match step {
-        .Close => return true
+        .Close => {
+            ws.end_menu(panel, .None, now)
+            return true
+        }
         .Pass => {
             if ev.kind == ui.engine.EV_KEY && ws.shortcut(ev, link, mut sh, now) { return true }
             ws.panel = .Some(move panel)
             return ev.kind == ui.engine.EV_KEY
         }
         .Choose { run } => {
+            if panel.items[panel.hits[panel.at]].act is .Match(n) {
+                ws.end_menu(panel, .Some(n), now)
+                return true
+            }
             ws.choose(panel.pane, panel.items[panel.hits[panel.at]], run, link, mut sh, now)
             return true
         }
@@ -484,8 +518,9 @@ pub fn Workspace.panel_event(mut ws: Workspace, ev: ui.engine.HostEvent, link: v
             }
         }
         .Paste => { if sh.clipboard_read() is .Some(clip) { panel.typed(clip) } }
-        .Stay => {}
+        .Stay | .Leave => {}
     }
+    if ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_TEXT || ev.kind == ui.engine.EV_PREEDIT || ev.kind == ui.engine.EV_COMMIT { ws.show_typed(panel, now) }
     ws.panel = .Some(move panel)
     true
 }
@@ -495,13 +530,18 @@ pub fn Workspace.choose(mut ws: Workspace, pane: u64, choice: Choice, run: bool,
         .Theme(at) => ws.pick_theme(ws.setup.themes[at].clone(), mut sh, now)
         .Key { code, mods } => {
             let press = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: code, b: 0, t_ns: now }
-            if !ws.shortcut(press, link, mut sh, now) && ws.active_index() is .Some(i) && !ws.panes[i].edit_key(press, "", now) && mods == CMD && (code == 'f' || code == 'v') { ws.panes[i].key(press, ws.x, ws.y, "", now) }
+            if ws.shortcut(press, link, mut sh, now) { return }
+            ws.mirror(press, "", now)
+            if ws.active_index() is .Some(i) && !ws.panes[i].edit_key(press, "", now) && mods == CMD && (code == 'f' || code == 'v') { ws.panes[i].key(press, ws.x, ws.y, "", now) }
         }
         .Command => {
             let .Some(i) = ws.pane_index(pane) else { return }
-            ws.panes[i].offer(choice.text, if run { .Run } else { .Insert }, now)
+            let mode: FillMode = if run { .Run } else { .Insert }
+            for other in ws.others() { ws.panes[other].offer(choice.text, mode, now) }
+            ws.panes[i].offer(choice.text, mode, now)
         }
         .Row { block, row } => { if ws.pane_index(pane) is .Some(i) { ws.panes[i].show_line(block, row) } }
+        .Match(_) => {}
     }
 }
 
@@ -537,7 +577,7 @@ priv fn letters(color: ui.Color, pt: f32, face: u8) -> ui.Style {
     ui.Style { color: .Some(color), font: ui.Font.sized(pt, face), text_trim: .Cap }
 }
 
-priv fn Workspace.panel_cols(ws: Workspace, r: PanelRect) -> u64 {
+pub fn Workspace.panel_cols(ws: Workspace, r: PanelRect) -> u64 {
     ((r.w - PANEL_PAD * 2.0) * ws.font_size_pt / (ws.metrics.cell_w * PANEL_PT)).to_u64()
 }
 
@@ -580,6 +620,10 @@ priv fn card_style(ch: ChromePalette) -> ui.Style {
 }
 
 pub fn draw_panel(ws: Workspace, p: Panel, ch: ChromePalette, mut v: ui.View<u8>) {
+    if p.kind is .Menu {
+        draw_menu(ws, p, ch, mut v)
+        return
+    }
     let r = ws.panel_rect(p)
     let place = v.style(ui.Style { pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0 } })
     let card = v.style(card_style(ch))
@@ -623,6 +667,7 @@ priv fn draw_query(p: Panel, query: str, ch: ChromePalette, mono: u8, mut v: ui.
                 .Actions => " Type an action"
                 .History => " Search command history"
                 .Lines => " Filter the output"
+                .Menu => ""
             }
             v.text("hint", hint, quiet)
         }
@@ -687,6 +732,21 @@ pub fn Panel.lights(p: Panel, label: str) -> Vec<bool> {
     if p.kind is .Lines { found_lit(label, terms.view_of()) } else { matched(label, terms.view_of()) }
 }
 
+pub fn draw_lit(label: str, on: [bool], start: u64, ink: ui.StyleId, hit: ui.StyleId, mut v: ui.View<u8>) {
+    let from: u64 = 0
+    while from < label.len() {
+        let to = std.text.next_grapheme(label, from)
+        let hot = lit(on, start + from, start + to)
+        while to < label.len() {
+            let next = std.text.next_grapheme(label, to)
+            if lit(on, start + to, start + next) != hot { break }
+            to = next
+        }
+        v.row_ix(from, ui.Box { w: .Hug, h: .Hug }) { mut v => v.text("t", label[from..to], if hot { hit } else { ink }) }
+        from = to
+    }
+}
+
 priv fn draw_choice(ws: Workspace, p: Panel, choice: Choice, k: u64, cols: u64, ch: ChromePalette, mono: u8, mut v: ui.View<u8>) {
     let picked = k == p.at
     let back = v.style(ui.Style { bg: if picked { .Some(c_ui(ch.tab_active_bg)) } else { .None } })
@@ -701,18 +761,7 @@ priv fn draw_choice(ws: Workspace, p: Panel, choice: Choice, k: u64, cols: u64, 
     for cut in std.num.min(start + kept, on.len())..on.len() { on[cut] = false }
     v.row_ix(k, ui.Box { w: .Fill, h: .Fixed { pt: PANEL_ROW_H }, align: .Center, gap: 0.0, pad: ui.Insets.xy(PANEL_PAD, 0.0), style: back }) { mut v =>
         if start > 0 { v.text("lead", lead, ink) }
-        let from: u64 = 0
-        while from < label.len() {
-            let to = std.text.next_grapheme(label, from)
-            let hot = lit(on.view_of(), start + from, start + to)
-            while to < label.len() {
-                let next = std.text.next_grapheme(label, to)
-                if lit(on.view_of(), start + to, start + next) != hot { break }
-                to = next
-            }
-            v.row_ix(from, ui.Box { w: .Hug, h: .Hug }) { mut v => v.text("t", label[from..to], if hot { hit } else { ink }) }
-            from = to
-        }
+        draw_lit(label, on.view_of(), start, ink, hit, mut v)
         if choice.act is .Key { code, mods } {
             v.spacer("gap", .Fill, .Hug)
             v.text("key", key_label(code, mods), v.style(letters(c_ui(ch.tab_muted), PANEL_PT, ui.FACE_REGULAR)))

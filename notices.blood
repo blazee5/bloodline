@@ -60,7 +60,7 @@ pub fn Workspace.show_pane(mut ws: Workspace, id: u64, now: u64) {
         let ids: Vec<u64> = []
         ws.tabs[t].root.collect_pane_ids(mut ids)
         if !ids.contains(id) { continue }
-        ws.panel = .None
+        ws.drop_panel(now)
         ws.select_tab(t, now)
         if ws.tabs[t].zoomed && ws.tabs[t].active_pane != id { ws.toggle_zoom(now) }
         ws.focus_pane(id, now)

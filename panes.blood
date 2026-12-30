@@ -74,6 +74,8 @@ pub linear struct TermPane {
     pub literal: bool = false
     pub keymap: str = ""
     pub asked: u64 = 0
+    pub completes: bool = false
+    pub menu_rows: str = ""
     pub told: Option<Told> = .None
     pub reach: Option<Reach> = .None
     pub shown_tools: Option<u64> = .None
@@ -87,6 +89,7 @@ pub struct Tab {
     pub root: SplitNode
     pub active_pane: u64
     pub zoomed: bool = false
+    pub together: bool = false
     pub panes: Vec<PaneRect> = []
     pub dividers: Vec<DividerRect> = []
 }
@@ -101,6 +104,7 @@ pub linear struct Workspace {
     pub given: Given = Given {}
     pub base_pt: f32 = DEFAULT_FONT_PT
     pub edit_settings: bool = false
+    pub hide: bool = false
     pub font_size_pt: f32
     pub metrics: ui.terminal.CellMetrics
     pub faces: Faces
@@ -272,6 +276,11 @@ pub fn Workspace.pane_label(ws: Workspace, id: u64) -> str {
     format_tab_title(ws.panes[i].title, ws.panes[i].cwd, ws.panes[i].program)
 }
 
+pub fn Workspace.heading(ws: Workspace) -> str {
+    let .Some(i) = ws.active_index() else { return ws.title.clone() }
+    if ws.panes[i].title.is_empty() { ws.pane_label(ws.panes[i].id) } else { ws.panes[i].title.clone() }
+}
+
 pub fn Workspace.tab_bar_items(ws: Workspace) -> Vec<TabBarItem> {
     let out: Vec<TabBarItem> = []
     for index in 0..ws.tabs.len() {
@@ -283,7 +292,7 @@ pub fn Workspace.tab_bar_items(ws: Workspace) -> Vec<TabBarItem> {
             if ws.pane_index(id) is .Some(i) && ws.panes[i].bell && !ws.panes[i].visible { bell = true }
         }
         let active = index == ws.active_tab
-        out.push(TabBarItem { index, title: ws.pane_label(tab.active_pane), pane_count: ids.len(), active, bell, zoomed: tab.zoomed })
+        out.push(TabBarItem { index, title: ws.pane_label(tab.active_pane), pane_count: ids.len(), active, bell, zoomed: tab.zoomed, together: tab.together })
     }
     out
 }
@@ -387,7 +396,7 @@ pub fn Workspace.add_demo_pane(mut ws: Workspace, rect: PaneRect) -> u64 {
 }
 
 pub fn Workspace.body(ws: Workspace) -> PaneRect {
-    PaneRect { pane_id: 0, x: 0.0, y: TAB_BAR_H, w: std.f32.max(1.0, ws.win_w), h: std.f32.max(1.0, ws.win_h - TAB_BAR_H) }
+    PaneRect { pane_id: 0, x: ws.side_w(), y: TAB_BAR_H, w: std.f32.max(1.0, ws.win_w - ws.side_w()), h: std.f32.max(1.0, ws.win_h - TAB_BAR_H) }
 }
 
 pub fn Workspace.push_tab(mut ws: Workspace, pane_id: u64, now: u64) {
@@ -466,7 +475,10 @@ pub fn Workspace.close_pane(mut ws: Workspace, link: view Mutex<Hub>, id: u64, m
         let root = std.mem.replace(mut ws.tabs[t].root, SplitNode.Leaf { pane_id: 0 })
         if root.remove_pane(id) is .Some(next) {
             if ws.tabs[t].active_pane == id { ws.tabs[t].active_pane = next.first_leaf() }
-            if next.pane_count() == 1 { ws.tabs[t].zoomed = false }
+            if next.pane_count() == 1 {
+                ws.tabs[t].zoomed = false
+                ws.tabs[t].together = false
+            }
             ws.tabs[t].root = next.clone()
         } else {
             let _ = ws.tabs.remove(t) catch { std.NotFound {} => return }
@@ -557,7 +569,7 @@ pub fn Workspace.place_panes(mut ws: Workspace, now: u64) {
 pub fn Workspace.sync_focus(mut ws: Workspace, now: u64) {
     if ws.active_tab >= ws.tabs.len() { return }
     let active = ws.tabs[ws.active_tab].active_pane
-    let split = ws.tabs[ws.active_tab].panes.len() > 1
+    let split = ws.tabs[ws.active_tab].panes.len() > 1 && !ws.types_together()
     let here: Attention = if ws.focused { .Focused } else { .Idle }
     let elsewhere: Attention = if split { .Dimmed } else { .Idle }
     each_pane(mut ws.panes) { mut p => p.attend(if p.id == active { here } else { elsewhere }, now) }
