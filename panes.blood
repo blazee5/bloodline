@@ -106,6 +106,7 @@ pub linear struct Workspace {
     pub base_pt: f32 = DEFAULT_FONT_PT
     pub edit_settings: bool = false
     pub hide: bool = false
+    pub hidden: bool = false
     pub font_size_pt: f32
     pub metrics: ui.terminal.CellMetrics
     pub faces: Faces
@@ -550,7 +551,6 @@ pub fn TermPane.place(mut p: TermPane, rects: [PaneRect], now: u64) {
 }
 
 pub fn Workspace.place_panes(mut ws: Workspace, now: u64) {
-    ws.fit_panel()
     if ws.active_tab >= ws.tabs.len() { return }
     let body = ws.body()
     let t = ws.active_tab
@@ -564,6 +564,8 @@ pub fn Workspace.place_panes(mut ws: Workspace, now: u64) {
     each_pane(mut ws.panes) { mut p => p.place(rects.view_of(), now) }
     ws.tabs[t].panes = move rects
     ws.tabs[t].dividers = move dividers
+    if !(ws.hovered_tab_hit is .None) { ws.hovered_tab_hit = ws.chrome_hit() }
+    ws.fit_panel()
     ws.dirty = true
 }
 

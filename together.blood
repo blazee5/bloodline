@@ -40,7 +40,7 @@ priv fn is_cut(ev: ui.engine.HostEvent) -> bool { ev.kind == ui.engine.EV_KEY &&
 pub fn Workspace.mirror(mut ws: Workspace, ev: ui.engine.HostEvent, ime: str, now: u64) {
     if !is_shared(ev) { return }
     let .Some(active) = ws.active_index() else { return }
-    if !(ws.panes[active].state.overlay is .None) || ws.panes[active].exit_status is .Some(_) { return }
+    if !(ws.panes[active].state.overlay is .None) || ws.panes[active].exit_status is .Some(_) || ws.panes[active].doubts(ev, now) || ws.panes[active].unselects(ev) { return }
     let secret = ws.panes[active].state.is_password_input()
     let others = ws.others().filter { i => ws.panes[i].state.is_password_input() == secret }
     let alone = others.any { i => ws.panes[i].selected() is .None && !ws.panes[i].waits() && !ws.panes[i].typed_line().is_empty() }

@@ -307,7 +307,8 @@ priv fn ui_loop(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, l
         if std.mem.replace(mut ws.edit_settings, false) { open_text(ws.setup.file) }
         if std.mem.replace(mut ws.hide, false) { hide_app() }
         ws.sync_cursor(mut sh)
-        if due && ws.wants_frame(sh) {
+        let next = last_frame + if ws.hidden { SECOND_NS } else { FRAME_NS }
+        if now >= next && ws.wants_frame(sh) {
             render(mut sh, mut scene, mut ws)
             last_frame = now
             if !shown {
@@ -318,7 +319,7 @@ priv fn ui_loop(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, l
         let wait = if arm(link) {
             0
         } else if ws.wants_frame(sh) {
-            wait_ms(now, .Some(last_frame + FRAME_NS))
+            wait_ms(now, .Some(if ws.hidden { std.num.max(now + FRAME_NS, std.num.min(next, ws.next_deadline(now) ?? next)) } else { last_frame + FRAME_NS }))
         } else {
             wait_ms(now, ws.next_deadline(now))
         }

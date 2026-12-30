@@ -286,6 +286,30 @@ test "the menu stands under the typed word, or above it at the bottom, inside th
     }
 }
 
+test "the menu keeps off the bars in a small window and beside tabs on the left" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let cases: Vec<(str, f32, f32, f32, u64)> = [("top", 480.0, MIN_WIN_H, 24.0, 2), ("left", 900.0, 500.0, 13.0, 1), ("left", 600.0, 500.0, 13.0, 1), ("left", 480.0, MIN_WIN_H, 24.0, 2)]
+        for case in cases {
+            let ws = typing_ws(link, mut sh, "/home/me/.zsh_history")?
+            ws.setup.settings.tabs = case.0.clone()
+            ws.win_w = case.1
+            ws.win_h = case.2
+            ws.set_font_size(case.3, sh, 1)
+            ws.relayout(1)
+            for _ in 0..case.4 { say(mut ws, "\r\n", 1) }
+            learned(mut ws, "$PROMPT_A${EDITS}s", 1)
+            learned(mut ws, offered_by("rows=-J|files|same|sample|sand -- a note that is long enough to make the menu as wide as it can ever be in any window&", if case.3 > 20.0 { "s" } else { "a-word-that-began-on-the-line-above" }), 1)
+            let .Some(p) = ws.panel else { assert false; return }
+            let r = ws.panel_rect(p)
+            assert r.y >= TAB_BAR_H && r.y + r.h <= ws.win_h && r.x >= ws.side_w() && r.x + r.w <= ws.win_w
+            ws.destroy(mut sh)
+        }
+    }
+}
+
 test "a real zsh completes from the menu" {
     provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.terminal.KittyTransferSys, ui.desktop.Host.Memory, HostWake, std.tasks.Tasks = std.tasks.PoolTasks } {
         let sh = ui.Window.headless(.Dark)

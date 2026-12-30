@@ -39,11 +39,14 @@ test "the hotkey hides the window in front, and a bad one is refused in the sett
             let press = ui.engine.HostEvent { kind: ui.engine.EV_HOTKEY, mods: 0, a: HOTKEY_ID.to_i32(), b: 0, t_ns: 0 }
             ws.focused = false
             ws.on_event(press, link, mut sh, 1)
-            assert !ws.hide
+            assert !ws.hide && !ws.hidden
             ws.focused = true
             ws.open_panel(.Actions)
             ws.on_event(press, link, mut sh, 1)
-            assert ws.hide && ws.panel is .Some(_)
+            assert ws.hide && ws.hidden && ws.panel is .Some(_)
+            ws.panel = .None
+            ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_FOCUS, mods: 0, a: 0, b: 0, t_ns: 0 }, link, mut sh, 1)
+            assert !ws.hidden
             ws.setup.file = HOME.clone()
             save("hotkey = \"ctrl+`\"\n")
             ws.reload_settings(mut sh, 1)

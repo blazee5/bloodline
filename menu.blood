@@ -209,9 +209,9 @@ pub fn Workspace.menu_rect(ws: Workspace, p: Panel) -> PanelRect {
     let start = col.saturating_sub(ui.tokens.str_width_with(p.base, .Unicode))
     let cell = m.cell_w * PANEL_PT / ws.font_size_pt
     let cols = p.name_cols + (if p.note_cols > 0 { NOTE_GAP + p.note_cols } else { 0 })
-    let w = std.f32.min(std.num.clamp(cols.to_f32() * cell + PANEL_PAD * 2.0, MENU_MIN_W, MENU_MAX_W), ws.win_w - MENU_PAD * 2.0)
+    let w = std.f32.min(std.num.clamp(cols.to_f32() * cell + PANEL_PAD * 2.0, MENU_MIN_W, MENU_MAX_W), ws.win_w - ws.side_w() - MENU_PAD * 2.0)
     let left = here.x + m.pad_x + start.to_f32() * m.cell_w - PANEL_PAD
-    let x = std.f32.floor(std.f32.max(MENU_PAD, std.f32.min(left, ws.win_w - w - MENU_PAD)))
+    let x = std.f32.floor(std.f32.max(ws.side_w() + MENU_PAD, std.f32.min(left, ws.win_w - w - MENU_PAD)))
     let line = here.y + m.pad_y + row.to_f32() * m.cell_h
     let under = line + m.cell_h + MENU_GAP
     let frame = MENU_PAD * 2.0 + MENU_FOOT_H
@@ -220,7 +220,8 @@ pub fn Workspace.menu_rect(ws: Workspace, p: Panel) -> PanelRect {
     let down = below >= whole || below >= above
     let most = std.num.clamp(std.f32.max(((if down { below } else { above }) - frame) / PANEL_ROW_H, 1.0).to_u64(), 1, MENU_ROWS)
     let h = frame + std.num.clamp(p.hits.len(), 1, most).to_f32() * PANEL_ROW_H
-    PanelRect { x, y: std.f32.floor(if down { under } else { line - MENU_GAP - h }), w, h, rows: most, head: MENU_PAD }
+    let y = std.f32.max(TAB_BAR_H, std.f32.min(if down { under } else { line - MENU_GAP - h }, ws.win_h - h - MENU_PAD))
+    PanelRect { x, y: std.f32.floor(y), w, h, rows: most, head: MENU_PAD }
 }
 
 pub fn draw_menu(ws: Workspace, p: Panel, ch: ChromePalette, mut v: ui.View<u8>) {
@@ -254,6 +255,9 @@ priv fn draw_match(ws: Workspace, p: Panel, k: u64, cols: u64, ch: ChromePalette
     let named = if p.note_cols > 0 { std.num.min(p.name_cols, cols * 2 / 3) } else { cols }
     let label = ui.tokens.fit(item.label, named, .Right)
     let on = matched(item.label, ["${p.base}${p.query}"])
+    if !on.contains(true) { on = matched(item.label, [p.query.clone()]) }
+    let kept = if label.len() == item.label.len() { on.len() } else { label.len().saturating_sub("…".len()) }
+    for cut in std.num.min(kept, on.len())..on.len() { on[cut] = false }
     let cell = ws.metrics.cell_w * PANEL_PT / ws.font_size_pt
     v.row_ix(k, ui.Box { w: .Fill, h: .Fixed { pt: PANEL_ROW_H }, align: .Center, gap: 0.0, pad: ui.Insets.xy(PANEL_PAD, 0.0), style: back }) { mut v =>
         v.row("name", ui.Box { w: .Fixed { pt: std.f32.ceil((named + (if p.note_cols > 0 { NOTE_GAP } else { 0 })).to_f32() * cell) }, h: .Hug, gap: 0.0 }) { mut v => draw_lit(label, on.view_of(), 0, ink, hit, mut v) }

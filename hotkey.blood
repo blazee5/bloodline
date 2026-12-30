@@ -13,12 +13,13 @@ pub struct Hotkey {
 extern service AppKit {
     fn class(name: std.ffi.CStr) -> u64 = "objc_getClass"
     fn selector(name: std.ffi.CStr) -> u64 = "sel_registerName"
-    fn send(target: u64, selector: u64, arg: u64) -> u64 = "objc_msgSend"
+    fn ask(target: u64, selector: u64) -> u64 = "objc_msgSend"
+    fn tell(target: u64, selector: u64, arg: u64) = "objc_msgSend"
 }
 
 pub fn hide_app() needs { AppKit } {
-    let app = AppKit.send(AppKit.class(c"NSApplication"), AppKit.selector(c"sharedApplication"), 0)
-    if app != 0 { let _ = AppKit.send(app, AppKit.selector(c"hide:"), 0) }
+    let app = AppKit.ask(AppKit.class(c"NSApplication"), AppKit.selector(c"sharedApplication"))
+    if app != 0 { AppKit.tell(app, AppKit.selector(c"hide:"), 0) }
 }
 
 priv fn key_code(name: str) -> Option<u32> {
@@ -66,5 +67,7 @@ pub fn Workspace.bind_hotkey(mut ws: Workspace, mut sh: ui.Window) needs { ui.Wi
 }
 
 pub fn Workspace.summon(mut ws: Workspace, mut sh: ui.Window) needs { ui.WindowHost } {
-    if ws.focused { ws.hide = true } else { sh.set_visible(true) }
+    ws.hide = ws.focused
+    ws.hidden = ws.focused
+    if !ws.focused { sh.set_visible(true) }
 }

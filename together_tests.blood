@@ -189,3 +189,29 @@ test "the whole line is selected, replaced and cut in all panes, a mouse selecti
         ws.destroy(mut sh)
     }
 }
+
+test "keys that one pane keeps to itself go nowhere else" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "/home/me/.zsh_history")?
+        let split = try { ws.split_active(link, .Horizontal, 1)? }
+        assert split is .Ok(_)
+        learned(mut ws, "echo old", 1)
+        ws.focus_pane(ws.panes[0].id, 1)
+        ws.join_panes(1)
+        ws.panes[0].outbox.clear()
+        ws.panes[1].outbox.clear()
+        let start = ws.panes[0].input_start() ?? vt.AbsPoint { abs_row: 0, col: 0 }
+        ws.panes[0].set_selection(.Some(vt.Selection { anchor: start, focus: vt.AbsPoint { abs_row: start.abs_row, col: start.col + 3 }, kind: .Char }))
+        ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, 1)
+        assert ws.panes[0].state.selection is .None && sent(ws.panes[0].outbox) == "" && sent(ws.panes[1].outbox) == ""
+        ws.panes[0].doubt = 10
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 1)
+        assert sent(ws.panes[0].outbox) == "" && sent(ws.panes[1].outbox) == ""
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 20)
+        assert sent(ws.panes[0].outbox) == "\r" && sent(ws.panes[1].outbox) == "\r"
+        ws.destroy(mut sh)
+    }
+}

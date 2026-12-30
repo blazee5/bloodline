@@ -80,6 +80,7 @@ pub fn Workspace.on_event(mut ws: Workspace, raw: ui.engine.HostEvent, link: vie
     ws.panes[i].key(ev, ws.x, ws.y, ime, now)
     if ev.kind == ui.engine.EV_FOCUS || ev.kind == ui.engine.EV_BLUR {
         ws.focused = ev.kind == ui.engine.EV_FOCUS
+        if ws.focused { ws.hidden = false }
         ws.dragging_divider = .None
         ws.grabbed_pane = .None
         ws.press = .None

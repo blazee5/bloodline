@@ -214,7 +214,7 @@ pub fn draw_workspace(ws: Workspace, mut v: ui.View<u8>) {
 priv fn draw_tab_bar(ws: Workspace, ch: ChromePalette, mut v: ui.View<u8>) {
     let items: Vec<TabBarItem> = ws.tab_bar_items()
     let show_zoom = ws.show_zoom_pill()
-    let metrics: TabBarMetrics = compute_tab_bar_metrics(ws.win_w, items.len(), ws.active_tab, show_zoom)
+    let metrics = ws.bar_metrics()
     let bar_st: ui.StyleId = v.style(ui.Style {
         bg: .Some(c_ui(ch.bar_bg)),
         clip_children: true,
@@ -233,7 +233,7 @@ priv fn draw_tab_bar(ws: Workspace, ch: ChromePalette, mut v: ui.View<u8>) {
         }) { mut v =>
             if ws.side_w() > 0.0 {
                 let quiet = v.style(ui.Style { color: .Some(c_ui(ch.tab_muted)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM), text_trim: .Cap })
-                v.text("title", truncate_label(ws.heading(), std.f32.max((metrics.split_r_x - BAR_LEFT) / TITLE_CHAR_W, 1.0).to_u64()), quiet)
+                v.text("title", truncate_label(ws.heading(), std.f32.max((metrics.split_r_x - BAR_LEFT - BAR_GAP) / TITLE_CHAR_W, 1.0).to_u64()), quiet)
             } else {
                 v.row("tabs", ui.Box { w: .Hug, h: .Fixed { pt: BAR_ITEM_H }, align: .Center, gap: TAB_GAP }) { mut v =>
                     for item in items[metrics.first..metrics.first + metrics.shown] {

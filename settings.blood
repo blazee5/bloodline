@@ -267,8 +267,11 @@ pub fn Workspace.pick_theme(mut ws: Workspace, theme: Theme, mut sh: ui.Window, 
         return
     }
     ws.set_theme(theme, mut sh)
-    let .Some(was) = source else { return }
-    let next = toml.set_string_with(if was.text.is_empty() { settings_template() } else { was.text.clone() }, "theme", theme.key, .V1_1) catch {
+    if source is .Some(was) { ws.save_string(was, "theme", theme.key, mut sh, now) }
+}
+
+pub fn Workspace.save_string(mut ws: Workspace, was: Setup, name: str, value: str, mut sh: ui.Window, now: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    let next = toml.set_string_with(if was.text.is_empty() { settings_template() } else { was.text.clone() }, name, value, .V1_1) catch {
         e => {
             ws.tell("Not saved. $e")
             return

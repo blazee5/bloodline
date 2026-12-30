@@ -582,6 +582,12 @@ pub fn TermPane.replay(mut p: TermPane, now: u64) -> bool {
     true
 }
 
+pub fn TermPane.doubts(p: TermPane, ev: ui.engine.HostEvent, now: u64) -> bool { runs(ev) && !p.literal && now < p.doubt && p.takes_edits() }
+
+pub fn TermPane.unselects(p: TermPane, ev: ui.engine.HostEvent) -> bool {
+    ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ESCAPE && p.state.selection is .Some(_) && p.takes_edits() && (p.input_start() is .Some(_) || p.paused > 0)
+}
+
 pub fn TermPane.key(mut p: TermPane, ev: ui.engine.HostEvent, x: f32, y: f32, ime: str, now: u64) {
     let presses = ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_TEXT || ev.kind == ui.engine.EV_COMMIT
     let mods = ui.terminal.mods_from_host(ev.mods)
@@ -594,7 +600,7 @@ pub fn TermPane.key(mut p: TermPane, ev: ui.engine.HostEvent, x: f32, y: f32, im
         p.hold(.Key(ev, ime.clone()))
         return
     }
-    if runs(ev) && !p.literal && now < p.doubt && p.takes_edits() {
+    if p.doubts(ev, now) {
         p.tell(CHANGED)
         return
     }
@@ -692,7 +698,7 @@ pub fn TermPane.edit_key(mut p: TermPane, ev: ui.engine.HostEvent, ime: str, now
         return true
     }
     if !editing { return false }
-    if key == ui.engine.HOST_KEY_ESCAPE && p.state.selection is .Some(_) {
+    if p.unselects(ev) {
         p.set_selection(.None)
         return true
     }

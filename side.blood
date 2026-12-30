@@ -24,8 +24,12 @@ pub fn Workspace.side_rows(ws: Workspace) -> (u64, u64) {
     (std.num.min(ws.active_tab.saturating_sub(shown / 2), ws.tabs.len() - shown), shown)
 }
 
+pub fn Workspace.bar_metrics(ws: Workspace) -> TabBarMetrics {
+    compute_tab_bar_metrics(ws.win_w, if ws.side_w() > 0.0 { 0 } else { ws.tabs.len() }, ws.active_tab, ws.show_zoom_pill())
+}
+
 pub fn Workspace.chrome_hit(ws: Workspace) -> TabBarHit {
-    let bar = compute_tab_bar_metrics(ws.win_w, ws.tabs.len(), ws.active_tab, ws.show_zoom_pill())
+    let bar = ws.bar_metrics()
     if ws.side_w() == 0.0 { return hit_test_tab_bar(bar, ws.x, ws.y) }
     if ws.y < TAB_BAR_H { return hit_test_tab_bar(TabBarMetrics { shown: 0, new_tab_x: 0.0 - ws.win_w, ..bar }, ws.x, ws.y) }
     let (first, shown) = ws.side_rows()
@@ -43,14 +47,7 @@ pub fn Workspace.swap_side(mut ws: Workspace, mut sh: ui.Window, now: u64) needs
     let source = ws.source()
     ws.setup.settings.tabs = place.clone()
     ws.relayout(now)
-    let .Some(was) = source else { return }
-    let next = toml.set_string_with(if was.text.is_empty() { settings_template() } else { was.text.clone() }, "tabs", place, .V1_1) catch {
-        e => {
-            ws.tell("Not saved. $e")
-            return
-        }
-    }
-    let _ = ws.store(was, next, mut sh, now)
+    if source is .Some(was) { ws.save_string(was, "tabs", place, mut sh, now) }
 }
 
 pub fn draw_side(ws: Workspace, ch: ChromePalette, mut v: ui.View<u8>) {
@@ -58,7 +55,7 @@ pub fn draw_side(ws: Workspace, ch: ChromePalette, mut v: ui.View<u8>) {
     let (first, shown) = ws.side_rows()
     let back = v.style(ui.Style { bg: .Some(c_ui(ch.bar_bg)), clip_children: true })
     let line = v.style(ui.Style { bg: .Some(c_ui(ch.bar_border)) })
-    let wide = SIDE_W - SIDE_PAD * 2.0
+    let wide = SIDE_W - 1.0 - SIDE_PAD * 2.0
     v.row("side", ui.Box { w: .Fixed { pt: SIDE_W }, h: .Fill, gap: 0.0, style: back }) { mut v =>
         v.col("side_tabs", ui.Box { w: .Fixed { pt: SIDE_W - 1.0 }, h: .Fill, gap: SIDE_GAP, pad: ui.Insets.all(SIDE_PAD) }) { mut v =>
             for item in items[first..first + shown] { draw_tab_pill(ws, ch, item, wide, SIDE_ROW_H, mut v) }

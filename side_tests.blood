@@ -61,7 +61,13 @@ test "the place of the tabs is kept in the settings file" {
             defer close_hub(move link)
             let ws = open_ws(link, "sleep 60", mut sh)?
             ws.setup.file = HOME.clone()
+            ws.on_event(pointer(ui.engine.EV_MOVE, 100.0, 20.0), link, mut sh, 1)
+            assert ws.hovered_tab_hit == .Tab(0)
             assert ws.shortcut(key('l', CMD | SHIFT), link, mut sh, 1) && ws.panes[0].rect.x == SIDE_W
+            assert ws.hovered_tab_hit is .None && ws.wanted_cursor() == .Default
+            for id in 100..120u64 { ws.push_tab(id, 1) }
+            assert ws.bar_metrics().has_grid
+            ws.select_tab(0, 1)
             assert read_setup(ws.setup.file).settings.tabs == "left"
             assert ws.shortcut(key('l', CMD | SHIFT | ui.engine.MOD_REPEAT), link, mut sh, 1) && ws.panes[0].rect.x == SIDE_W
             assert ws.shortcut(key('l', CMD | SHIFT), link, mut sh, 1) && ws.panes[0].rect.x == 0.0

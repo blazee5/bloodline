@@ -19,5 +19,5 @@ Package {
         Grant { source: .Blood, via: ["ui.terminal", "http", "tls"], caps: [.Fs] }
         Grant { source: .Blood, via: ["ui.terminal", "http", "tls.io"], caps: [.Fs, .Net] }
     ]
-    ffi: Ffi { symbols: ["blood_ui_post_event", "objc_getClass", "sel_registerName", "objc_msgSend", "NSApplication", "sharedApplication", "hide:"] }
+    ffi: Ffi { symbols: ["blood_ui_post_event", "objc_getClass", "sel_registerName", "objc_msgSend"] }
 }

@@ -190,7 +190,7 @@ __term_fill() {
 }
 __term_catch() {
     local -a __term_opts __term_out __term_note __term_group __term_got __term_label __term_keep
-    zparseopts -E -a __term_opts P: p: S: s: i: I: q r: R: Q U e f n W: F: M+: J+:=__term_group V+:=__term_group X+: x:=__term_out O:=__term_out A:=__term_out D:=__term_out d:=__term_note o:: E: l k a C 1 2
+    zparseopts -E -a __term_opts P: p: S: s: i: I: q r: R: Q U e f n=__term_out W: F: M+: J+:=__term_group V+:=__term_group X+: x:=__term_out O:=__term_out A:=__term_out D:=__term_out d:=__term_note o:: E: l k a C 1 2
     if (( ! $#__term_out )); then
         [[ "${__term_note[2]-}" == [a-zA-Z_]* ]] && __term_label=("${(@P)__term_note[2]}")
         builtin compadd -A __term_got -D __term_label "$@"
@@ -207,7 +207,7 @@ __term_catch() {
                     esac
                     __term_keep+=("$__term_opts[__term_k]" "$__term_opts[++__term_k]") ;;
                 -[EX]) (( __term_k++ )) ;;
-                -[qQUefn])
+                -[qQUef])
                     [[ "$__term_opts[__term_k]" == -Q ]] && __term_plain=0
                     [[ "$__term_opts[__term_k]" == -f ]] && __term_file=1
                     __term_keep+=("$__term_opts[__term_k]") ;;
@@ -223,7 +223,7 @@ __term_catch() {
             (( __term_plain )) || __term_label=("${(@Q)__term_label}")
             if (( __term_file )); then
                 for (( __term_k = 1; __term_k <= $#__term_label; __term_k++ )); do
-                    [[ -d "$__term_dir$__term_label[__term_k]" ]] && __term_label[__term_k]+=/
+                    [[ -d "$__term_dir$__term_lead$__term_label[__term_k]" ]] && __term_label[__term_k]+=/
                 done
             fi
         fi
@@ -248,6 +248,7 @@ __term_gather() {
 __term_put() {
     emulate -L zsh
     local -i k=1
+    [[ "$__term_choice" == <1-> ]] && (( __term_choice <= $#__term_word )) || return
     while (( __term_last[k] < __term_choice )); do (( k++ )); done
     local -a from=("${(@ps:\0:)__term_from[k]}") keep=("${(@ps:\0:)__term_sets[k]}")
     [[ -n "$__term_sets[k]" ]] || keep=()
