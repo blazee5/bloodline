@@ -132,6 +132,7 @@ pub fn Workspace.learn(mut ws: Workspace, i: u64, signal: vt.ContextSignal, now:
             "fill" => ws.panes[i].send_fill(signal.id, told_number(text), now)
             "menu" => ws.open_menu(i, signal.id, text, told.size)
             "tab" => {
+                ws.panes[i].drop_late(now)
                 ws.panes[i].completing = if text == "1" { now + MENU_WAIT_NS } else { 0 }
                 if text == "2" { ws.panes[i].native = true }
             }

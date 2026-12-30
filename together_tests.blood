@@ -158,14 +158,16 @@ priv fn mark(mut ws: Workspace, i: u64) {
 
 priv fn marked(ws: Workspace) -> str { std.text.join(ws.panes.map { p => if p.selected() is .Some(_) { "1" } else { "0" } }, "") }
 
+priv fn told_one(mut ws: Workspace, i: u64) {
+    let n = if ws.panes[i].asking is .Some(ask) { ask.n } else { 10 }
+    ws.panes[i].told = .Some(Told { text: "echo old", cursor: 8, size: 8, keys: "main" })
+    ws.panes[i].send_fill(SIGNAL, n, 1)
+    ws.panes[i].outbox.clear()
+    while ws.panes[i].replay(1) {}
+}
+
 priv fn told_all(mut ws: Workspace) {
-    for i in 0..2u64 {
-        let n = if ws.panes[i].asking is .Some(ask) { ask.n } else { 10 }
-        ws.panes[i].told = .Some(Told { text: "echo old", cursor: 8, size: 8, keys: "main" })
-        ws.panes[i].send_fill(SIGNAL, n, 1)
-        ws.panes[i].outbox.clear()
-        while ws.panes[i].replay(1) {}
-    }
+    for i in 0..2u64 { told_one(mut ws, i) }
 }
 
 test "a password never reaches a pane that shows what is typed" {
@@ -211,9 +213,9 @@ test "the whole line is selected, replaced and cut in all panes, a mouse selecti
         assert ws.panes[0].asking is .Some(a) && a.want is .All && ws.panes[1].asking is .Some(b) && b.want is .All
         ws.on_event(key('x', CMD), link, mut sh, 1)
         assert ws.panes[0].held[0].act is .Key(cut, _) && cut.a == 'x'
-        assert ws.panes[1].held[0].act is .Want(rub) && rub.want is .Erase
+        assert ws.panes[1].held[0].act is .Want(rub) && rub.want == .Cut { copies: false }
         told_all(mut ws)
-        assert ws.panes[0].asking is .Some(c) && c.want is .Cut && ws.panes[1].asking is .Some(d) && d.want is .Erase
+        assert ws.panes[0].asking is .Some(c) && c.want == .Cut { copies: true } && ws.panes[1].asking is .Some(d) && d.want == .Cut { copies: false }
         told_all(mut ws)
         ws.on_event(key('a', CMD), link, mut sh, 1)
         told_all(mut ws)
@@ -253,6 +255,82 @@ test "a selection made before typing is shared is let go, and a cut without one 
         ws.on_event(key('x', CMD), link, mut sh, 1)
         told_all(mut ws)
         assert heard(mut ws) == "|" && ws.panes[1].asking is .None
+        ws.destroy(mut sh)
+    }
+}
+
+test "Escape and a new start of sharing reach a selection still on its way" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = duo(link, mut sh)?
+        ws.on_event(key('a', CMD), link, mut sh, 1)
+        told_one(mut ws, 0)
+        assert marked(ws) == "10"
+        ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, 1)
+        told_all(mut ws)
+        assert marked(ws) == "00" && heard(mut ws) == "|"
+        ws.join_panes(1)
+        ws.on_event(key('a', CMD), link, mut sh, 1)
+        ws.on_event(key(LEFT, SHIFT), link, mut sh, 1)
+        assert ws.panes[0].asking is .Some(a) && a.want is .All && ws.panes[0].held.len() == 1
+        ws.join_panes(1)
+        let _ = heard(mut ws)
+        ws.on_event(letter('x'), link, mut sh, 1)
+        assert heard(mut ws) == "|x"
+        told_all(mut ws)
+        assert heard(mut ws) == "x|" && marked(ws) == "00" && ws.panes[0].asking is .None
+        ws.destroy(mut sh)
+    }
+}
+
+test "a cut takes the selection from all panes in vi command mode too, and only as Cmd+X" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = duo(link, mut sh)?
+        for i in 0..2u64 {
+            ws.panes[i].keymap = VI_COMMAND
+            ws.panes[i].vi = true
+        }
+        ws.on_event(key('a', CMD), link, mut sh, 1)
+        told_all(mut ws)
+        assert marked(ws) == "11"
+        for mods in [CMD | SHIFT, CMD | OPT] {
+            ws.on_event(key('x', mods), link, mut sh, 1)
+            assert ws.panes[0].asking is .None && ws.panes[1].asking is .None
+        }
+        let _ = heard(mut ws)
+        ws.on_event(key('x', CMD), link, mut sh, 1)
+        let _ = heard(mut ws)
+        for i in 0..2u64 {
+            let n = if ws.panes[i].asking is .Some(ask) { ask.n } else { 10 }
+            ws.panes[i].told = .Some(Told { text: "echo old", cursor: 8, size: 8, keys: VI_COMMAND })
+            ws.panes[i].send_fill(SIGNAL, n, 1)
+            assert sent(ws.panes[i].outbox).contains(";e0,8,\x1e") && (copied(ws) == "echo old") == (i == 0)
+            ws.panes[0].outbox.clear()
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "a mouse selection over a line that was selected by keys is still one of the mouse" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = duo(link, mut sh)?
+        ws.on_event(key('a', CMD), link, mut sh, 1)
+        told_all(mut ws)
+        ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, 1)
+        let start = ws.panes[0].input_start() ?? vt.AbsPoint { abs_row: 0, col: 0 }
+        drag(mut ws, (start.abs_row, start.col), (start.abs_row, start.col + 7), link, mut sh)
+        assert chosen(ws) == "echo old" && marked(ws) == "10"
+        let _ = heard(mut ws)
+        ws.on_event(letter('x'), link, mut sh, 1)
+        assert heard(mut ws) == "x|x" && marked(ws) == "00"
         ws.destroy(mut sh)
     }
 }

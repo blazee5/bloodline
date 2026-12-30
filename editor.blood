@@ -27,7 +27,7 @@ pub enum Want {
     Type
     Erase
     Put
-    Cut
+    Cut { copies: bool }
     Place(vt.AbsPoint)
     Go(Motion)
     Reach(Motion)
@@ -36,6 +36,7 @@ pub enum Want {
     All
     Undo
     Redo
+    Unselect
 }
 
 pub struct Ask {
@@ -381,8 +382,9 @@ priv fn TermPane.answer(mut p: TermPane, ask: Ask) -> (str, bool) {
             if span is .None { return ("", false) }
         }
         .Put => if span is .None { return ("t${ask.text}", sure) }
-        .Cut => {
-            if sel is .Some(_) { p.outbox.push(.CopyText(if seen is .Some(line) && span is .Some(cut) { line.slice(cut.0, cut.1) } else { shown })) }
+        .Unselect => return ("", true)
+        .Cut { copies } => {
+            if copies && sel is .Some(_) { p.outbox.push(.CopyText(if seen is .Some(line) && span is .Some(cut) { line.slice(cut.0, cut.1) } else { shown })) }
             if span is .None { return ("", sure) }
         }
         .Wipe(_) => if !sure { return ("", false) }
@@ -448,7 +450,11 @@ pub fn TermPane.request(mut p: TermPane, move ask: Ask, now: u64) {
         p.hold(.Want(move ask))
         return
     }
-    if ask.want is .Erase && p.selected() is .None { return }
+    if ask.want is .Unselect {
+        p.unselect()
+        return
+    }
+    if ask.want is .Cut { .. } && p.selected() is .None { return }
     if !p.editing || p.literal || !(p.state.term.modes().screen is .Primary) {
         p.pass_over(ask, now)
         return
@@ -534,6 +540,7 @@ priv fn TermPane.distrust(mut p: TermPane, now: u64) {
     p.doubt = now + LOOK_NS
     for k in 0..p.held.len() {
         if p.held[k].act is .Key(ev, _) && runs(ev) {
+            p.refused = .Some(ev.a)
             p.held = p.held[0..k].to_vec()
             p.tell(CHANGED)
             return
@@ -587,13 +594,49 @@ pub fn TermPane.replay(mut p: TermPane, now: u64) -> bool {
     true
 }
 
-pub fn TermPane.doubts(p: TermPane, ev: ui.engine.HostEvent, now: u64) -> bool { runs(ev) && !p.literal && now < p.doubt && p.takes_edits() }
+priv fn repeats(ev: ui.engine.HostEvent) -> bool { ev.kind == ui.engine.EV_KEY && (ev.mods & ui.engine.MOD_REPEAT) != 0 }
+
+pub fn TermPane.drop_repeats(mut p: TermPane, code: i32) {
+    let kept: Vec<Held> = []
+    let down = true
+    for held in p.held {
+        if held.act is .Key(ev, _) && ev.a == code {
+            if down && repeats(ev) { continue }
+            down = false
+        }
+        kept.push(held.clone())
+    }
+    p.held = move kept
+}
+
+priv fn TermPane.unselect(mut p: TermPane) {
+    if p.input_selection() is .Some(_) { p.set_selection(.None) }
+}
+
+pub fn TermPane.forget_picks(mut p: TermPane) {
+    p.unselect()
+    if p.asking is .Some(ask) && ask.want.picks() { p.asking = .Some(Ask { want: .Unselect, n: ask.n, until: ask.until }) }
+    p.held = p.held.filter { held => !(held.act is .Key(ev, _) && picks(ev)) && !(held.act is .Want(ask) && ask.want.picks()) }
+}
+
+priv fn picks(ev: ui.engine.HostEvent) -> bool {
+    let mods = ui.terminal.mods_from_host(ev.mods)
+    ev.kind == ui.engine.EV_KEY && ((mods.shift && motion_of(ev.a, mods) is .Some(_)) || (mods.super_key && (ev.a == 'a' || ev.a == 'A')))
+}
+
+pub fn TermPane.doubts(p: TermPane, ev: ui.engine.HostEvent, now: u64) -> bool {
+    (p.refused == .Some(ev.a) && repeats(ev)) || (runs(ev) && !p.literal && now < p.doubt && p.takes_edits())
+}
 
 pub fn TermPane.unselects(p: TermPane, ev: ui.engine.HostEvent) -> bool {
     ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ESCAPE && p.state.selection is .Some(_) && p.takes_edits() && (p.input_start() is .Some(_) || p.paused > 0)
 }
 
 pub fn TermPane.key(mut p: TermPane, ev: ui.engine.HostEvent, x: f32, y: f32, ime: str, now: u64) {
+    if p.refused == .Some(ev.a) && (ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_KEY_UP) {
+        if repeats(ev) { return }
+        p.refused = .None
+    }
     let presses = ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_TEXT || ev.kind == ui.engine.EV_COMMIT
     let mods = ui.terminal.mods_from_host(ev.mods)
     let stops = ev.kind == ui.engine.EV_KEY && mods.ctrl && !mods.super_key && (ev.a == 'c' || ev.a == 'C')
@@ -606,6 +649,7 @@ pub fn TermPane.key(mut p: TermPane, ev: ui.engine.HostEvent, x: f32, y: f32, im
         return
     }
     if p.doubts(ev, now) {
+        p.refused = .Some(ev.a)
         p.tell(CHANGED)
         return
     }
@@ -726,7 +770,7 @@ pub fn TermPane.edit_key(mut p: TermPane, ev: ui.engine.HostEvent, ime: str, now
             return true
         }
         if key == 'x' && selected {
-            p.request(Ask { want: .Cut }, now)
+            p.request(Ask { want: .Cut { copies: true } }, now)
             return true
         }
         return false

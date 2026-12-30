@@ -154,6 +154,7 @@ priv fn Workspace.on_pointer(mut ws: Workspace, ev: ui.engine.HostEvent, link: v
     let .Some(i) = under else { return }
     if ev.kind == ui.engine.EV_DOWN {
         ws.press = ws.plain_press(ev, i)
+        ws.panes[i].reach = .None
         ws.focus_pane(ws.panes[i].id, now)
         ws.grabbed_pane = .Some(ws.panes[i].id)
     }

@@ -14,10 +14,10 @@ pub fn Workspace.join_panes(mut ws: Workspace, now: u64) {
     ws.tabs[t].together = !ws.tabs[t].together
     if ws.tabs[t].together { ws.tabs[t].zoomed = false }
     ws.relayout(now)
-    for i in ws.others() {
-        if ws.panes[i].selected() is .Some(_) { ws.panes[i].set_selection(.None) }
+    if ws.types_together() {
+        for i in ws.others() { ws.panes[i].forget_picks() }
+        if ws.active_index() is .Some(i) { ws.panes[i].forget_picks() }
     }
-    if ws.types_together() && ws.active_index() is .Some(i) && ws.panes[i].selected() is .Some(_) { ws.panes[i].set_selection(.None) }
     ws.tell(if ws.tabs[t].together { "Typing goes to all $count panes, ⌥⌘I stops it" } else { "Typing goes to this pane only" })
 }
 
@@ -39,7 +39,10 @@ priv fn is_shared(ev: ui.engine.HostEvent) -> bool {
     keys.contains(ev.a)
 }
 
-priv fn is_cut(ev: ui.engine.HostEvent) -> bool { ev.kind == ui.engine.EV_KEY && (ev.a == 'x' || ev.a == 'X') && ui.terminal.mods_from_host(ev.mods).super_key }
+priv fn is_cut(ev: ui.engine.HostEvent) -> bool {
+    let mods = ui.terminal.mods_from_host(ev.mods)
+    ev.kind == ui.engine.EV_KEY && (ev.a == 'x' || ev.a == 'X') && mods.super_key && !(mods.shift || mods.ctrl || mods.alt)
+}
 
 pub fn TermPane.hides_input(p: TermPane) -> bool needs { pty.PtySys } {
     if p.session is .Some(s) { s.line_mode().is_password_prompt() } else { false }
@@ -56,7 +59,7 @@ pub fn Workspace.mirror(mut ws: Workspace, ev: ui.engine.HostEvent, ime: str, no
     }
     if ws.panes[active].unselects(ev) {
         for i in others {
-            if ws.panes[i].unselects(ev) { ws.panes[i].key(ev, 0.0, 0.0, ime, now) }
+            if ws.panes[i].unselects(ev) || ws.panes[i].waits() { ws.panes[i].request(Ask { want: .Unselect }, now) }
         }
         return
     }
@@ -66,7 +69,7 @@ pub fn Workspace.mirror(mut ws: Workspace, ev: ui.engine.HostEvent, ime: str, no
         if !is_cut(ev) {
             ws.panes[i].key(ev, 0.0, 0.0, ime, now)
         } else if ws.panes[i].selected() is .Some(_) || ws.panes[i].waits() {
-            ws.panes[i].request(Ask { want: .Erase }, now)
+            ws.panes[i].request(Ask { want: .Cut { copies: false } }, now)
         }
     }
 }

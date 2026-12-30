@@ -243,8 +243,7 @@ __term_gather() {
         zstyle -d ':completion:*' list-grouped
         [[ -z "$__term_was" ]] || eval "$__term_was"
     }
-    if (( ${#__term_word[@]} > 1 )) && __term_fits; then
-        __term_asks=1
+    if (( ${#__term_word[@]} > 1 )) && __term_fits && __term_ask; then
         compstate[insert]= compstate[list]=
     elif (( compstate[nmatches] > 1 )); then
         __term_tell 'tab=2'
@@ -254,14 +253,6 @@ __term_fits() {
     emulate -L zsh -o extendedglob
     __term_typed="$(__blood_term_urlencode "${(Q)__term_typed}")"
     (( $#__term_word <= 6000 && $#__term_typed <= 4000 && !PENDING && !KEYS_QUEUED_COUNT ))
-}
-__term_again() {
-    emulate -L zsh
-    local -i k from=1
-    for (( k = 1; k <= $#__term_last; k++ )); do
-        __term_add "$k" "$from" "$__term_last[k]"
-        (( from = __term_last[k] + 1 ))
-    done
 }
 __term_add() {
     local -a at=("${(@ps:\0:)__term_from[$1]}") keep=("${(@ps:\0:)__term_sets[$1]}")
@@ -280,24 +271,16 @@ __term_put() {
 __term_ask() {
     emulate -L zsh -o extendedglob
     local raw
-    POSTDISPLAY=
     zle -R
     while [[ -n "$__term_rows" ]]; do
         __term_tell "rows=${__term_rows[1,4000]}"
         __term_rows="${__term_rows[4001,-1]}"
     done
     __term_tell "size=$#__term_word;menu=$__term_typed"
+    __term_raw=.
     __term_hear m
-    case "$raw" in
-        p*)
-            __term_choice="${raw#p}"
-            zle __term_put ;;
-        t*) LBUFFER+="${raw#t}" ;;
-        n)
-            __term_tell 'tab=2'
-            zle __term_again ;;
-    esac
-    return 0
+    __term_raw="$raw"
+    [[ "$raw" != n ]]
 }
 __term_complete() {
     local __term_how="$(bindkey -M "$KEYMAP" '^I')"
@@ -312,13 +295,17 @@ __term_complete() {
         return 0
     fi
     local -a __term_sets __term_from __term_word __term_last
-    local __term_rows= __term_typed= __term_was_line="$BUFFER" __term_choice= __term_asks=
+    local __term_rows= __term_typed= __term_was_line="$BUFFER" __term_tail="$POSTDISPLAY" __term_choice= __term_raw=
+    POSTDISPLAY=
     zle "__term-$__term_how"
-    if [[ -n "$__term_asks" ]]; then
-        __term_ask
-    elif [[ "$BUFFER" != "$__term_was_line" ]]; then
-        POSTDISPLAY=
-    fi
+    case "$__term_raw" in
+        p*)
+            __term_choice="${__term_raw#p}"
+            zle __term_put ;;
+        t*) LBUFFER+="${__term_raw#t}" ;;
+        .) zle .send-break ;;
+    esac
+    [[ "$BUFFER" != "$__term_was_line" ]] || POSTDISPLAY="$__term_tail"
     return 0
 }
 __term_tab() {
@@ -364,7 +351,6 @@ __term_hello() {
     zle -N __term_drop
     zle -N __term_tab
     for n in complete-word expand-or-complete menu-complete menu-expand-or-complete; do zle -C "__term-$n" ".$n" __term_gather; done
-    zle -C __term_again .complete-word __term_again
     zle -C __term_put .complete-word __term_put
     zle -N __term_edit_begin
     zle -N __term_edit_end

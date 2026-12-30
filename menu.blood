@@ -177,12 +177,7 @@ pub fn Workspace.forget_menu(mut ws: Workspace, i: u64, now: u64) {
 
 pub fn Workspace.feed_menu(mut ws: Workspace, i: u64, now: u64) -> bool {
     let open = ws.panel is .Some(seen) && seen.kind is .Menu && seen.pane == ws.panes[i].id
-    if ws.panes[i].held.is_empty() || (!open && ws.panes[i].waits()) { return false }
-    if ws.panes[i].held[0].act is .Key(ev, _) && ws.swallow(ev) {
-        ws.panes[i].held = ws.panes[i].held[1..].to_vec()
-        return true
-    }
-    if !open { return false }
+    if !open || ws.panes[i].held.is_empty() { return false }
     let .Some(p) = std.mem.replace(mut ws.panel, .None) else { return false }
     ws.dirty = true
     if ws.panes[i].held[0].act is .Key(ev, ime) {
@@ -203,6 +198,7 @@ pub fn Workspace.feed_menu(mut ws: Workspace, i: u64, now: u64) -> bool {
             ws.panel = .Some(move p)
         }
         ws.panes[i].held = ws.panes[i].held[1..].to_vec()
+        if ws.panel is .None { ws.panes[i].drop_repeats(ev.a) }
         return true
     }
     ws.end_menu(p, .None, now)

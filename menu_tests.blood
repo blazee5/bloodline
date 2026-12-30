@@ -221,6 +221,12 @@ test "a key that picked from the menu and is still down runs nothing" {
             for _ in 0..early { ws.on_event(key(ENTER, ui.engine.MOD_REPEAT), link, mut sh, 1) }
             learned(mut ws, offered_by("rows=-J|files|aaa|abc&", "a"), 1)
             catch_up(mut ws)
+            if early == 3 {
+                ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_KEY_UP, ..key(ENTER, 0) }, link, mut sh, 1)
+                assert said_back(mut ws) == "<p1>" && ws.panel is .None
+                ws.destroy(mut sh)
+                continue
+            }
             assert said_back(mut ws) == "<p1>" && ws.panel is .None
             ws.on_event(key(ENTER, ui.engine.MOD_REPEAT), link, mut sh, 1)
             assert said_back(mut ws) == ""
@@ -229,6 +235,41 @@ test "a key that picked from the menu and is still down runs nothing" {
             assert said_back(mut ws) == "\r"
             ws.destroy(mut sh)
         }
+    }
+}
+
+test "an Enter that came too late runs nothing, however long it is held" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ENTER: i32 = ui.engine.HOST_KEY_ENTER
+        let late = ASK_WAIT_NS + 1
+        for by in ["tick", "tab=0", "tab=1"] {
+            let ws = typing_ws(link, mut sh, "")?
+            learned(mut ws, "ls a", 1)
+            ws.on_event(key(TAB, 0), link, mut sh, 1)
+            ws.panes[0].outbox.clear()
+            ws.on_event(key(ENTER, 0), link, mut sh, 1)
+            if by == "tick" { ws.panes[0].tick(true, late) } else { learned(mut ws, tells(by), late) }
+            assert ws.panes[0].held.is_empty() && ws.panes[0].notice == CHANGED
+            ws.on_event(key(ENTER, ui.engine.MOD_REPEAT), link, mut sh, late + LOOK_NS)
+            assert sent(ws.panes[0].outbox) == "" && ws.panes[0].held.is_empty()
+            learned(mut ws, tells("tab=0"), late + LOOK_NS)
+            ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_KEY_UP, ..key(ENTER, 0) }, link, mut sh, late + LOOK_NS)
+            ws.on_event(key(ENTER, 0), link, mut sh, late + LOOK_NS)
+            assert sent(ws.panes[0].outbox) == "\r"
+            ws.on_event(key(ENTER, ui.engine.MOD_REPEAT), link, mut sh, late + LOOK_NS)
+            assert sent(ws.panes[0].outbox) == "\r\r"
+            ws.destroy(mut sh)
+        }
+        let ws = typing_ws(link, mut sh, "")?
+        ws.panes[0].doubt = LOOK_NS
+        for (at, mods) in [(1u64, 0u32), (LOOK_NS + 1, ui.engine.MOD_REPEAT)] {
+            ws.on_event(key(ENTER, mods), link, mut sh, at)
+            assert sent(ws.panes[0].outbox) == ""
+        }
+        ws.destroy(mut sh)
     }
 }
 
