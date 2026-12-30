@@ -71,6 +71,11 @@ test "panes that are not in sight, have ended or search are left out" {
         ws.on_event(letter('b'), link, mut sh, 1)
         assert heard(mut ws) == "||b|" && ws.panes[1].state.overlay is .Find(bar) && bar.query.is_empty()
         ws.panes[0].exit_status = .None
+        ws.panes[2].exit_status = .Some("gone")
+        ws.on_event(letter('b'), link, mut sh, 1)
+        ws.panes[2].outbox.clear()
+        assert heard(mut ws) == "|||"
+        ws.panes[2].exit_status = .None
         ws.panes[1].state.overlay = .None
         ws.on_event(key('f', CMD), link, mut sh, 1)
         assert ws.panes[0].state.overlay is .None && ws.panes[1].state.overlay is .None && !(ws.panes[2].state.overlay is .None)
@@ -128,6 +133,59 @@ test "a command from the palette goes to all panes, and Tab opens no menu there"
         ws.panes[0].outbox.clear()
         learned(mut ws, "\x1b]3008;start=$SIGNAL;rows=-J|files|a|b&\x07\x1b]3008;start=$SIGNAL;menu=\x07", 1)
         assert ws.panel is .None && sent(ws.panes[0].outbox).contains(";m;n\x1e")
+        ws.destroy(mut sh)
+    }
+}
+
+test "a password never reaches a pane that shows what is typed" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = trio(link, mut sh)?
+        ws.join_panes(1)
+        ws.panes[1].state.set_password_input(true)
+        ws.panes[2].state.set_password_input(true)
+        let _ = heard(mut ws)
+        ws.on_event(letter('s'), link, mut sh, 1)
+        assert heard(mut ws) == "|s|s|"
+        ws.focus_pane(ws.panes[0].id, 1)
+        let _ = heard(mut ws)
+        ws.on_event(letter('l'), link, mut sh, 1)
+        assert heard(mut ws) == "l|||"
+        ws.destroy(mut sh)
+    }
+}
+
+test "the whole line is selected, replaced and cut in all panes, a mouse selection in none" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "/home/me/.zsh_history")?
+        let split = try { ws.split_active(link, .Horizontal, 1)? }
+        assert split is .Ok(_)
+        let actions: Vec<ui.terminal.PaneAction> = []
+        ws.panes[1].state.feed("${PROMPT_A}echo old", 1, mut actions)
+        ws.panes[1].start_editing()
+        learned(mut ws, "echo old", 1)
+        ws.focus_pane(ws.panes[0].id, 1)
+        ws.join_panes(1)
+        ws.on_event(key('a', CMD), link, mut sh, 1)
+        assert ws.panes[0].asking is .Some(a) && a.want is .All && ws.panes[1].asking is .Some(b) && b.want is .All
+        ws.on_event(key('x', CMD), link, mut sh, 1)
+        assert ws.panes[0].held[0].act is .Key(cut, _) && cut.a == 'x'
+        assert ws.panes[1].held[0].act is .Key(rub, _) && rub.a == ui.engine.HOST_KEY_BACKSPACE && rub.mods == 0
+        for i in 0..2u64 {
+            ws.panes[i].asking = .None
+            ws.panes[i].held = []
+            ws.panes[i].outbox.clear()
+        }
+        let start = ws.panes[0].input_start() ?? vt.AbsPoint { abs_row: 0, col: 0 }
+        ws.panes[0].set_selection(.Some(vt.Selection { anchor: start, focus: vt.AbsPoint { abs_row: start.abs_row, col: start.col + 3 }, kind: .Char }))
+        assert ws.panes[0].selected() is .Some(_)
+        ws.on_event(letter('x'), link, mut sh, 1)
+        assert sent(ws.panes[0].outbox) == "x" && sent(ws.panes[1].outbox) == "x" && ws.panes[0].selected() is .None
         ws.destroy(mut sh)
     }
 }

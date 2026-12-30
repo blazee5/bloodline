@@ -11,7 +11,7 @@ priv const NOTE_GAP: u64 = 3
 priv const NOTE_MARK: str = " -- "
 priv const MENU_BYTES: u64 = 4_194_304
 pub const MENU_ASK: str = "\x1b[7781~"
-priv const MENU_KEY: str = "m"
+pub const MENU_KEY: str = "m"
 
 pub fn TermPane.add_rows(mut p: TermPane, text: str) {
     if p.menu_rows.len() + text.len() <= MENU_BYTES { p.menu_rows.push(text) }
@@ -28,7 +28,7 @@ priv fn split_note(label: str) -> (str, str) {
     (label[0..at].trim().clone(), label[at + NOTE_MARK.len()..].trim().clone())
 }
 
-pub fn menu_choices(rows: str) -> Vec<Choice> {
+pub fn menu_choices(rows: str) -> (Vec<Choice>, u64) {
     let shelves: Vec<Shelf> = []
     let seen: Set<str> = Set.new<str>()
     let n: u64 = 0
@@ -54,7 +54,7 @@ pub fn menu_choices(rows: str) -> Vec<Choice> {
         if sorted { items.sort_by { a, b => std.text.lower(a.label).cmp(std.text.lower(b.label)) } }
         out.append_move(move items)
     }
-    out
+    (out, n)
 }
 
 pub fn Panel.menu_ranked(p: Panel) -> Vec<(i64, u64)> {
@@ -117,9 +117,11 @@ pub fn Panel.menu_press(mut p: Panel, ev: ui.engine.HostEvent, rows: u64) -> Pan
     .Stay
 }
 
-pub fn Workspace.open_menu(mut ws: Workspace, i: u64, id: str, base: str) {
-    let items = menu_choices(std.mem.replace(mut ws.panes[i].menu_rows, ""))
-    let free = ws.panel is .None && ws.grabbed_pane is .None && ws.dragging_divider is .None && ws.active_index() == .Some(i) && !ws.types_together() && ws.panes[i].input_start() is .Some(_)
+pub fn Workspace.offers_menu(ws: Workspace) -> bool { ws.setup.settings.completion_menu && !ws.types_together() }
+
+pub fn Workspace.open_menu(mut ws: Workspace, i: u64, id: str, base: str, count: u64) {
+    let (items, listed) = menu_choices(std.mem.replace(mut ws.panes[i].menu_rows, ""))
+    let free = listed == count && ws.panel is .None && ws.panes[i].state.overlay is .None && ws.grabbed_pane is .None && ws.dragging_divider is .None && ws.active_index() == .Some(i) && !ws.types_together() && ws.panes[i].input_start() is .Some(_)
     if items.is_empty() || !free {
         ws.panes[i].reply(id, MENU_KEY, "n")
         return
@@ -143,6 +145,7 @@ pub fn Workspace.open_menu(mut ws: Workspace, i: u64, id: str, base: str) {
     p.name_cols = std.num.min(names, MENU_NAME_COLS)
     p.note_cols = notes
     ws.panel = .Some(move p)
+    ws.panes[i].completing = std.u64.MAX
     ws.dirty = true
 }
 
@@ -156,12 +159,47 @@ pub fn Workspace.show_typed(mut ws: Workspace, p: Panel, now: u64) {
 pub fn Workspace.end_menu(mut ws: Workspace, p: Panel, picked: Option<u64>, now: u64) {
     if !(p.kind is .Menu) { return }
     let .Some(i) = ws.pane_index(p.pane) else { return }
+    ws.panes[i].completing = now + ASK_WAIT_NS
     ws.panes[i].state.handle_input(.Preedit { text: "", cursor: 0 }, now, mut ws.panes[i].outbox)
     ws.panes[i].reply(p.shell, MENU_KEY, if picked is .Some(n) { "p$n" } else if p.query.is_empty() { "" } else { "t${p.query}" })
 }
 
 pub fn Workspace.drop_panel(mut ws: Workspace, now: u64) {
     if std.mem.replace(mut ws.panel, .None) is .Some(p) { ws.end_menu(p, .None, now) }
+}
+
+pub fn Workspace.forget_menu(mut ws: Workspace, i: u64, now: u64) {
+    if !(ws.panel is .Some(p) && p.kind is .Menu && p.pane == ws.panes[i].id) { return }
+    ws.panel = .None
+    ws.dirty = true
+    ws.panes[i].state.handle_input(.Preedit { text: "", cursor: 0 }, now, mut ws.panes[i].outbox)
+}
+
+pub fn Workspace.feed_menu(mut ws: Workspace, i: u64, now: u64) -> bool {
+    if ws.panes[i].held.is_empty() || !(ws.panel is .Some(open) && open.kind is .Menu && open.pane == ws.panes[i].id) { return false }
+    let .Some(p) = std.mem.replace(mut ws.panel, .None) else { return false }
+    ws.dirty = true
+    if ws.panes[i].held[0].act is .Key(ev, ime) {
+        if ev.kind != ui.engine.EV_KEY_UP {
+            let r = ws.panel_rect(p)
+            let step = p.step(ev, ime, ws.x, ws.y, r)
+            if step is .Choose { .. } && p.items[p.hits[p.at]].act is .Match(n) {
+                ws.end_menu(p, .Some(n), now)
+            } else if step is .Close || step is .Leave {
+                ws.end_menu(p, .None, now)
+            } else {
+                ws.show_typed(p, now)
+                ws.panel = .Some(move p)
+            }
+            if step is .Leave { return true }
+        } else {
+            ws.panel = .Some(move p)
+        }
+        ws.panes[i].held = ws.panes[i].held[1..].to_vec()
+        return true
+    }
+    ws.end_menu(p, .None, now)
+    true
 }
 
 pub fn Workspace.menu_rect(ws: Workspace, p: Panel) -> PanelRect {

@@ -54,7 +54,7 @@ pub fn TermPane.flush_tx(mut p: TermPane) -> bool needs { pty.PtySys, std.os.Lib
 
 pub fn Workspace.dispatch(mut ws: Workspace, sh: ui.Window, now: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Stdio } {
     for i in 0..ws.panes.len() {
-        while !ws.panes[i].outbox.is_empty() || ws.panes[i].replay(now) {
+        while !ws.panes[i].outbox.is_empty() || ws.feed_menu(i, now) || ws.panes[i].replay(now) {
             let batch = std.mem.replace(mut ws.panes[i].outbox, [])
             for action in move batch {
                 ws.act(i, move action, sh, now) catch { std.sys.IoError { kind, .. } => report("pty write failed", kind) }
@@ -138,6 +138,7 @@ pub fn Workspace.pump(mut ws: Workspace, link: view Mutex<Hub>, mut sh: ui.Windo
             ws.close_pane(link, id, mut sh, now)
         } else if ws.pane_index(id) is .Some(i) {
             detach(link, id)
+            ws.forget_menu(i, now)
             ws.panes[i].finish(now)
             ws.dirty = true
         }

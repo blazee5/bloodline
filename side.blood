@@ -32,6 +32,7 @@ pub fn Workspace.chrome_hit(ws: Workspace) -> TabBarHit {
     let down = ws.y - TAB_BAR_H - SIDE_PAD
     if down < 0.0 || ws.x < SIDE_PAD || ws.x >= SIDE_W - SIDE_PAD { return .None }
     let k = (down / (SIDE_ROW_H + SIDE_GAP)).to_u64()
+    if down - k.to_f32() * (SIDE_ROW_H + SIDE_GAP) >= SIDE_ROW_H { return .None }
     if k == shown { return .NewTab }
     if k > shown { return .None }
     if ws.x >= SIDE_W - SIDE_PAD - TAB_CLOSE_W - 4.0 { .CloseTab(first + k) } else { .Tab(first + k) }

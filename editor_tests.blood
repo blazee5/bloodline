@@ -175,6 +175,7 @@ test "typing, erasing and pasting replace the selected part of the command line"
             press(mut ws, code, mods, link, mut sh)
             assert ws.panes[0].state.selection is .None && ws.panes[0].asking is .None && !sent(ws.panes[0].outbox).is_empty()
         }
+        learned(mut ws, tells("tab=0"), std.sys.Clock.now())
         ws.panes[0].outbox.clear()
         drag(mut ws, (2, 7), (2, 11), link, mut sh)
         ws.panes[0].offer("ls", .Insert, std.sys.Clock.now())

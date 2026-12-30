@@ -202,7 +202,7 @@ priv fn Workspace.adopt(mut ws: Workspace, next: Setup, mut sh: ui.Window, now: 
         ws.base_pt = new.font_size ?? DEFAULT_FONT_PT
         ws.set_font_size(ws.base_pt, sh, now)
     }
-    if new.tabs != old.tabs { ws.relayout(now) }
+    if new.tabs != old.tabs { ws.relayout(now) } else { ws.sync_focus(now) }
     if new.hotkey != old.hotkey { ws.bind_hotkey(mut sh) }
     ws.dirty = true
 }

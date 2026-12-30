@@ -5,10 +5,16 @@ priv const FOUND: str = "rows=-J|files|src%2F|README.md|sample file&-V|others|-a
 
 priv fn tells(fields: str) -> str { "\x1b]3008;start=$SIGNAL;$fields\x07" }
 
+priv fn offered_by(rows: str, base: str) -> str { "${tells(rows)}${tells("size=${menu_choices(rows[5..].clone()).1};menu=$base")}" }
+
+priv fn catch_up(mut ws: Workspace) {
+    while ws.feed_menu(0, 1) || ws.panes[0].replay(1) {}
+}
+
 priv fn menu_ws(link: view Mutex<Hub>, mut sh: ui.Window, rows: str, base: str) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
     let ws = typing_ws(link, mut sh, "/home/me/.zsh_history")?
     learned(mut ws, "ls $base", 1)
-    learned(mut ws, "${tells(rows)}${tells("menu=$base")}", 1)
+    learned(mut ws, offered_by(rows, base), 1)
     ws
 }
 
@@ -20,7 +26,11 @@ priv fn offered(ws: Workspace) -> str {
 priv fn over(ws: Workspace) -> str { if ws.panes[0].state.ime is .Preedit { text, .. } { text.clone() } else { "" } }
 
 priv fn said_back(mut ws: Workspace) -> str {
-    let out = sent(ws.panes[0].outbox).replace("\x1b[7780~$SIGNAL;m;", "<").replace("\x1e", ">")
+    let first = sent(ws.panes[0].outbox)
+    ws.panes[0].outbox.clear()
+    if ws.panel is .None { learned(mut ws, tells("tab=0"), 1) }
+    catch_up(mut ws)
+    let out = "$first${sent(ws.panes[0].outbox)}".replace("\x1b[7780~$SIGNAL;m;", "<").replace("\x1e", ">")
     ws.panes[0].outbox.clear()
     out
 }
@@ -64,10 +74,10 @@ test "a program that never stops listing cannot fill the memory" {
 }
 
 test "the menu lists what zsh found, group by group, each once" {
-    let items = menu_choices(FOUND[5..].clone())
+    let (items, listed) = menu_choices(FOUND[5..].clone())
     assert std.text.join(items.map { c => "${c.label}/${c.note}" }, ",") == "Assets//,README.md/,sample file/,src//,-a/all,--long/show|all"
     assert items[0].act is .Match(6) && items[3].act is .Match(1) && items[5].act is .Match(5)
-    assert menu_choices("").is_empty() && menu_choices("-J|x&|&-J").is_empty()
+    assert listed == 7 && menu_choices("").0.is_empty() && menu_choices("-J|x&|&-J").0.is_empty()
 }
 
 test "letters filter the menu, and keys pick, leave or close it" {
@@ -116,7 +126,7 @@ test "what is typed over the menu stays in the line" {
         let _ = said_back(mut ws)
         type_in(mut ws, "xe", link, mut sh)
         assert ws.panel is .None && over(ws) == "" && said_back(mut ws) == "<tax>e"
-        learned(mut ws, "${tells("rows=-J|options|-a|-A|-la&")}${tells("menu=-")}", 1)
+        learned(mut ws, offered_by("rows=-J|options|-a|-A|-la&", "-"), 1)
         type_in(mut ws, "A", link, mut sh)
         assert offered(ws) == "-A, -a"
         ws.on_event(key(ui.engine.HOST_KEY_BACKSPACE, 0), link, mut sh, 1)
@@ -124,7 +134,7 @@ test "what is typed over the menu stays in the line" {
         assert offered(ws) == "-a, -A, -la"
         ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, 1)
         assert said_back(mut ws) == "<ta>"
-        learned(mut ws, "${tells("rows=-J|files|same|sample|Sand&")}${tells("menu=s")}", 1)
+        learned(mut ws, offered_by("rows=-J|files|same|sample|Sand&", "s"), 1)
         ws.on_event(key('t', CMD), link, mut sh, 1)
         assert ws.tabs.len() == 2 && said_back(mut ws) == "<>"
         ws.destroy(mut sh)
@@ -143,18 +153,105 @@ test "zsh always gets an answer" {
         }
         let ws = typing_ws(link, mut sh, "/home/me/.zsh_history")?
         ws.open_panel(.Actions)
-        learned(mut ws, "${tells("rows=-J|files|one|two&")}${tells("menu=")}", 1)
+        learned(mut ws, offered_by("rows=-J|files|one|two&", ""), 1)
         assert said_back(mut ws) == "<n>" && ws.panel is .Some(p) && p.kind is .Actions
         ws.panel = .None
         assert (try ws.open_tab(link, 1)) is .Ok(_)
-        learned(mut ws, "${tells("rows=-J|files|one|two&")}${tells("menu=")}", 1)
+        learned(mut ws, offered_by("rows=-J|files|one|two&", ""), 1)
         assert said_back(mut ws) == "<n>" && ws.panel is .None
         ws.select_tab(0, 1)
-        learned(mut ws, "${tells("rows=-J|files|one|two&")}${tells("menu=")}", 1)
+        learned(mut ws, offered_by("rows=-J|files|one|two&", ""), 1)
         assert ws.panel is .Some(_)
         ws.show_pane(ws.panes[1].id, 1)
         assert said_back(mut ws) == "<>" && ws.panel is .None
         ws.destroy(mut sh)
+    }
+}
+
+test "keys pressed before the menu comes go to it, and none get past it" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        for case in [
+            ("menu", "p", "<p2>"),
+            ("menu", "zz", "<tz>z\r"),
+            ("none", "p", "p\r"),
+            ("late", "p", "p\r"),
+        ] {
+            let ws = typing_ws(link, mut sh, "/home/me/.zsh_history")?
+            learned(mut ws, "ls al", 1)
+            ws.panes[0].outbox.clear()
+            ws.on_event(key(TAB, 0), link, mut sh, 1)
+            assert sent(ws.panes[0].outbox) == MENU_ASK
+            ws.panes[0].outbox.clear()
+            type_in(mut ws, case.1, link, mut sh)
+            ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 1)
+            catch_up(mut ws)
+            assert ws.panes[0].outbox.is_empty() && ws.panes[0].next_late() == 1 + ASK_WAIT_NS
+            if case.0 == "late" {
+                ws.panes[0].drop_late(1 + ASK_WAIT_NS)
+            } else {
+                learned(mut ws, tells("tab=1"), 1)
+                assert ws.panes[0].next_late() == 1 + MENU_WAIT_NS
+                if case.0 == "menu" { learned(mut ws, offered_by("rows=-J|files|alone|alp&", "al"), 1) }
+            }
+            catch_up(mut ws)
+            assert said_back(mut ws) == case.2 && ws.panel is .None
+            ws.destroy(mut sh)
+        }
+    }
+}
+
+test "a menu whose shell is gone closes without a word to the next one" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        for end in [EDITS, tells("save=1;cmdline=ls")] {
+            let ws = menu_ws(link, mut sh, "rows=-J|files|same|sample&", "s")?
+            assert ws.panel is .Some(_)
+            type_in(mut ws, "a", link, mut sh)
+            ws.panes[0].outbox.clear()
+            learned(mut ws, end, 1)
+            assert ws.panel is .None && over(ws) == "" && ws.panes[0].outbox.is_empty() && !ws.panes[0].waits()
+            ws.destroy(mut sh)
+        }
+    }
+}
+
+test "a request that cannot be shown whole or in the right place is given back to zsh" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        for case in [("size=2;menu=%FF", false), ("size=3;menu=s", false), ("menu=s", false), ("size=2;menu=s", true)] {
+            let ws = typing_ws(link, mut sh, "/home/me/.zsh_history")?
+            learned(mut ws, "ls s", 1)
+            ws.panes[0].outbox.clear()
+            if case.1 { ws.on_event(key('f', CMD), link, mut sh, 1) }
+            learned(mut ws, "${tells("rows=-J|files|same|sample&")}${tells(case.0)}", 1)
+            assert ws.panel is .None && sent(ws.panes[0].outbox).contains(";m;n\x1e")
+            ws.destroy(mut sh)
+        }
+    }
+}
+
+test "turning the menu off in the settings counts for the prompt already there" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        provide { std.sys.MemFs } {
+            let sh = ui.Window.headless(.Dark)
+            let link = open_hub()?
+            defer close_hub(move link)
+            let ws = typing_ws(link, mut sh, "")?
+            ws.setup.file = HOME.clone()
+            save("completion-menu = false\n")
+            ws.reload_settings(mut sh, 1)
+            ws.panes[0].outbox.clear()
+            ws.on_event(key(TAB, 0), link, mut sh, 1)
+            assert sent(ws.panes[0].outbox) == "\t"
+            ws.destroy(mut sh)
+        }
     }
 }
 
@@ -167,7 +264,7 @@ test "the menu stands under the typed word, or above it at the bottom, inside th
             let ws = typing_ws(link, mut sh, "/home/me/.zsh_history")?
             for _ in 0..down { say(mut ws, "\r\n", 1) }
             learned(mut ws, "$PROMPT_A${EDITS}ls s", 1)
-            learned(mut ws, "${tells("rows=-J|files|same|sample|sand|s1|s2|s3|s4|s5|s6|s7&")}${tells("menu=s")}", 1)
+            learned(mut ws, offered_by("rows=-J|files|same|sample|sand|s1|s2|s3|s4|s5|s6|s7&", "s"), 1)
             let .Some(p) = ws.panel else { assert false; return }
             let r = ws.panel_rect(p)
             let m = ws.metrics

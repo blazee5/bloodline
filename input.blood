@@ -187,7 +187,7 @@ priv fn Workspace.finish_press(mut ws: Workspace, i: u64, now: u64) {
         let here = ws.panes[i].cell_at(ws.x, ws.y)
         if ws.panes[i].in_input(here) {
             ws.panes[i].pick(.None)
-            ws.panes[i].request(Ask { want: if at.shift { .Stretch(here) } else { .Place(here) } }, now)
+            if !ws.types_together() { ws.panes[i].request(Ask { want: if at.shift { .Stretch(here) } else { .Place(here) } }, now) }
         } else if at.clean && !at.shift {
             let b = ws.panes[i].block_at(ws.y)
             ws.panes[i].pick(if b is .Some(found) { .Some(found.id) } else { .None })

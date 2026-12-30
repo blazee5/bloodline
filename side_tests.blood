@@ -22,6 +22,8 @@ test "tabs on the left take a column, and a click there works like one on the ba
         assert ws.tabs.len() == 3 && ws.active_tab == 2
         ws.on_event(pointer(ui.engine.EV_MOVE, 40.0, row_y(4)), link, mut sh, 1)
         assert ws.hovered_tab_hit is .None
+        ws.on_event(pointer(ui.engine.EV_DOWN, SIDE_W - 20.0, row_y(0) + SIDE_ROW_H * 0.5 + 1.0), link, mut sh, 1)
+        assert ws.tabs.len() == 3 && ws.active_tab == 2
         ws.on_event(pointer(ui.engine.EV_DOWN, SIDE_W - 20.0, row_y(0)), link, mut sh, 1)
         assert ws.tabs.len() == 2 && ws.active_tab == 1
         ws.on_event(pointer(ui.engine.EV_DOWN, SIDE_W + 30.0, row_y(0)), link, mut sh, 1)

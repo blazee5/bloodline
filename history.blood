@@ -100,18 +100,25 @@ pub fn Workspace.learn(mut ws: Workspace, i: u64, signal: vt.ContextSignal, now:
             continue
         }
         let text = ""
-        std.url.decode_component(field.value, mut text) catch { std.Malformed { .. } => return }
+        std.url.decode_component(field.value, mut text) catch {
+            std.Malformed { .. } => {
+                if field.key == "menu" { ws.panes[i].reply(signal.id, MENU_KEY, "n") }
+                return
+            }
+        }
         match field.key {
             "save" => { save = text == "1" && !guest }
             "cmdline" => {
                 if save { ws.recall(text) }
+                ws.forget_menu(i, now)
                 ws.panes[i].stop_editing(now)
                 ws.panes[i].hear(text, guest)
             }
             "edit" => {
+                ws.forget_menu(i, now)
                 ws.panes[i].stop_editing(now)
                 if text == "1" { ws.panes[i].start_editing() }
-                ws.panes[i].completes = ws.setup.settings.completion_menu
+                ws.panes[i].completes = ws.offers_menu()
                 ws.panes[i].plain = if text == "2" { .Some(ws.panes[i].newest_mark()) } else { .None }
                 ws.panes[i].keymap = ""
                 ws.panes[i].cross(if rank is .Some(k) { k + 1 } else { 0 })
@@ -122,7 +129,8 @@ pub fn Workspace.learn(mut ws: Workspace, i: u64, signal: vt.ContextSignal, now:
             "keys" => { told.keys = text }
             "buffer" => { ws.panes[i].told = .Some(Told { text, cursor: told.cursor, size: told.size, keys: told.keys.clone() }) }
             "fill" => ws.panes[i].send_fill(signal.id, told_number(text), now)
-            "menu" => ws.open_menu(i, signal.id, text)
+            "menu" => ws.open_menu(i, signal.id, text, told.size)
+            "tab" => { ws.panes[i].completing = if text == "1" { now + MENU_WAIT_NS } else { 0 } }
             "boot" if woken => ws.panes[i].pick_hooks(text, now)
             "keymap" => {
                 if text == VI_COMMAND { ws.panes[i].vi = true }

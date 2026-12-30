@@ -75,6 +75,7 @@ pub linear struct TermPane {
     pub keymap: str = ""
     pub asked: u64 = 0
     pub completes: bool = false
+    pub completing: u64 = 0
     pub menu_rows: str = ""
     pub told: Option<Told> = .None
     pub reach: Option<Reach> = .None
@@ -572,7 +573,11 @@ pub fn Workspace.sync_focus(mut ws: Workspace, now: u64) {
     let split = ws.tabs[ws.active_tab].panes.len() > 1 && !ws.types_together()
     let here: Attention = if ws.focused { .Focused } else { .Idle }
     let elsewhere: Attention = if split { .Dimmed } else { .Idle }
-    each_pane(mut ws.panes) { mut p => p.attend(if p.id == active { here } else { elsewhere }, now) }
+    let offers = ws.offers_menu()
+    each_pane(mut ws.panes) { mut p =>
+        p.attend(if p.id == active { here } else { elsewhere }, now)
+        p.completes = offers
+    }
     ws.dirty = true
 }
 

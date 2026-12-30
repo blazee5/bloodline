@@ -233,22 +233,17 @@ __term_catch() {
     builtin compadd "$@"
 }
 __term_gather() {
-    local -a __term_was
-    local -i __term_had=0
-    zstyle -g __term_was ':completion:*' list-grouped && __term_had=1
+    local __term_was="$(zstyle -L ':completion:*' list-grouped)"
     {
         zstyle ':completion:*' list-grouped false
         compadd() { __term_catch "$@" }
         COLUMNS=500 _main_complete "$@"
     } always {
         (( ${+functions[compadd]} )) && unfunction compadd
-        if (( __term_had )); then
-            zstyle ':completion:*' list-grouped "${__term_was[@]}"
-        else
-            zstyle -d ':completion:*' list-grouped
-        fi
+        zstyle -d ':completion:*' list-grouped
+        [[ -z "$__term_was" ]] || eval "$__term_was"
     }
-    [[ ${#__term_word} == 1 ]] || compstate[insert]= compstate[list]=
+    (( ${#__term_word[@]} < 2 )) || compstate[insert]= compstate[list]=
 }
 __term_put() {
     emulate -L zsh
@@ -262,9 +257,9 @@ __term_put() {
 }
 __term_ask() {
     emulate -L zsh -o extendedglob
-    local raw
-    if (( ! $#__term_word || $#__term_word > 6000 || PENDING || KEYS_QUEUED_COUNT )); then
-        zle -U $'\t'
+    local raw typed="$(__blood_term_urlencode "${(Q)__term_typed}")"
+    if (( $#__term_word > 6000 || $#typed > 4000 || PENDING || KEYS_QUEUED_COUNT )); then
+        zle "$1"
         return
     fi
     POSTDISPLAY=
@@ -273,31 +268,43 @@ __term_ask() {
         __term_tell "rows=${__term_rows[1,4000]}"
         __term_rows="${__term_rows[4001,-1]}"
     done
-    __term_tell "menu=$(__blood_term_urlencode "${(Q)__term_typed}")"
+    __term_tell "size=$#__term_word;menu=$typed"
     __term_hear m
     case "$raw" in
         p*)
             __term_choice="${raw#p}"
             zle __term_put ;;
         t*) LBUFFER+="${raw#t}" ;;
-        n) zle -U $'\t' ;;
+        n) zle "$1" ;;
     esac
     return 0
 }
-__term_tab() {
-    if [[ "$(bindkey '^I')" != *\ ((menu-|)expand-or-complete(-prefix|-with-dots|)|(menu-|)complete(-word|)) || ${+functions[_main_complete]} == 0 || ${+_comps} == 0 ]]; then
+__term_complete() {
+    local __term_how=__term_gather __term_plain=complete-word
+    case "$(bindkey '^I')" in
+        *' expand-or-complete'|*' expand-or-complete-with-dots') __term_how=__term_expand ;;
+        *' menu-expand-or-complete') __term_how=__term_expand __term_plain=menu-complete ;;
+        *' menu-complete') __term_plain=menu-complete ;;
+        *' complete-word') ;;
+        *) __term_how= ;;
+    esac
+    if [[ -z "$__term_how" || ${+functions[_main_complete]} == 0 || ${+_comps} == 0 || ${+functions[compadd]} == 1 ]]; then
         zle -U $'\t'
-        return
+        return 0
     fi
     local -a __term_sets __term_from __term_word __term_last
-    local __term_rows __term_typed __term_was_line="$BUFFER" __term_choice
-    zle __term_gather
+    local __term_rows= __term_typed= __term_was_line="$BUFFER" __term_choice=
+    zle "$__term_how"
     if [[ "$BUFFER" != "$__term_was_line" ]]; then
         POSTDISPLAY=
-    elif [[ ${#__term_word} != 1 ]]; then
-        __term_ask
+    elif (( ${#__term_word[@]} > 1 )); then
+        __term_ask "$__term_plain"
     fi
     return 0
+}
+__term_tab() {
+    __term_tell 'tab=1'
+    { __term_complete } always { __term_tell 'tab=0' }
 }
 __term_refill() {
     zle -U -- "$KEYS"
@@ -337,7 +344,8 @@ __term_hello() {
     zle -N __term_refill
     zle -N __term_drop
     zle -N __term_tab
-    zle -C __term_gather .expand-or-complete __term_gather
+    zle -C __term_gather .complete-word __term_gather
+    zle -C __term_expand .expand-or-complete __term_gather
     zle -C __term_put .complete-word __term_put
     zle -N __term_edit_begin
     zle -N __term_edit_end
