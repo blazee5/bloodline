@@ -51,6 +51,8 @@ pub linear struct TermPane {
     pub copied: Option<BlockPart> = .None
     pub running: Option<Run> = .None
     pub took: Vec<Run> = []
+    pub clocked: u64 = 0
+    pub heard: u64 = 0
     pub ended: Option<Run> = .None
     pub typed: Vec<Said> = []
     pub said: Vec<Said> = []

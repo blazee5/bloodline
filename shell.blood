@@ -208,7 +208,10 @@ if ($global:__term_read) {
 
 priv fn zsh_hooks() -> str {
     let marks = ui.terminal.shell_integration_script(.Zsh)
-    let head = r##"__term_end=$'%{\e]133;D\a%}'
+    let head = r##"zmodload zsh/datetime 2>/dev/null
+autoload -Uz +X add-zsh-hook
+add-zsh-hook precmd __term_mark_time
+__term_end=$'%{\e]133;D\a%}'
 __term_tell() { printf '\033]3008;start=%s;%s\007' "$__term_id" "$1" }
 __term_saves() {
     [[ "$__term_live" == 0 ]] || return
@@ -223,6 +226,15 @@ __term_mark_end() {
     (( ${#line} > 4000 )) && line=
     __term_saves "$line" && save=1
     __term_tell "save=$save;cmdline=$(__blood_term_urlencode "$line")"
+    __term_began="${EPOCHREALTIME-}"
+}
+__term_mark_time() {
+    setopt localoptions noerrexit noerrreturn nowarncreateglobal nowarnnestedvar
+    [[ -n "${__term_began-}" ]] || return 0
+    integer took
+    (( took = (EPOCHREALTIME - __term_began) * 1000000 ))
+    __term_began=
+    (( took < 0 )) || __term_tell "took=$took"
 }
 __term_edit_begin() { [[ "$CONTEXT" == start ]] && __term_tell 'edit=1'; return 0 }
 __term_edit_end() { __term_tell 'edit=0' }

@@ -6,7 +6,7 @@ A native terminal for macOS, Linux and Windows, written in [Blood](https://blood
 
 ## What it does
 
-- **Command blocks.** Every command and its output is one block with an exit code and a duration. Jump between failed ones, copy the output, filter it, bookmark it, run it again.
+- **Command blocks.** Every command and its output is one block with an exit code. The time it took stands right after the command and counts while it runs. Jump between failed ones, copy the output, filter it, bookmark it, run it again.
 - **Completion menu.** Tab in zsh opens a list with descriptions. Type to filter, Enter picks. Your own zsh completions and plugins keep working.
 - **A command line you can edit.** Click to move the cursor, select with Shift or the mouse, undo, add lines. It is still the line editor of zsh.
 - **Splits.** Type into all splits of a tab at once.
@@ -98,11 +98,11 @@ Bloodline adds its hooks when it starts a shell. It does not change your `.zshrc
 
 ## Numbers
 
-Measured on an Apple M5 Pro with macOS, version 0.12.0. Size and tests are for 0.13.0:
+Measured on an Apple M5 Pro with macOS, version 0.12.0. Size and tests are for 0.13.1:
 
 - **Output:** 139 MB/s, the median of six runs, 120 MiB of colored text through a real PTY.
-- **Size:** 4.7 MB binary, 7,720 lines of Blood and 5,249 lines of tests.
-- **Tests:** 161, among them sessions in a real zsh, bash and PowerShell.
+- **Size:** 4.7 MB binary, 7,873 lines of Blood and 5,323 lines of tests.
+- **Tests:** 163, among them sessions in a real zsh, bash and PowerShell.
 
 ## Status
 

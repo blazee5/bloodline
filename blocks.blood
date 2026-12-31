@@ -10,7 +10,8 @@ priv const TOOL_OUTPUT_W: f32 = 102.0
 priv const TOOL_PAD: f32 = 3.0
 priv const TOOL_RIGHT: f32 = 14.0
 priv const NOTE_W: f32 = 180.0
-priv const NOTE_MIN_NS: u64 = 100_000_000
+priv const NOTE_PT: f32 = 13.0
+priv const NOTE_CHAR_W: f32 = 8.2
 priv const NOTICE_NS: u64 = 2_500_000_000
 priv const NOTICE_BYTE_NS: u64 = 70_000_000
 pub const SECOND_NS: u64 = 1_000_000_000
@@ -54,10 +55,18 @@ pub struct Run {
     pub ns: u64
 }
 
+@derive(Eq, Show)
+pub struct ShownTime {
+    pub text: str
+    pub at: Option<(u64, u64)>
+}
+
 pub struct Said {
     pub id: u64
     pub text: str
     pub abroad: bool = false
+    pub shell: str = ""
+    pub ns: Option<u64> = .None
 }
 
 @derive(Copy, Eq, Show)
@@ -158,6 +167,7 @@ pub fn TermPane.track(mut p: TermPane, now: u64) {
     if newest > 0 && newest < p.newest {
         p.forget_blocks()
         let _ = collect_blocks(p.state.term.primary, .None, mut p.blocks)
+        p.clocked = if p.blocks.is_empty() { 0 } else { p.blocks[p.blocks.len() - 1].id }
     }
     if newest > 0 { p.newest = newest }
     if p.running is .Some(run) && p.block(run.id) is .None && (p.state.term.primary.marks.sequence_at(0) ?? std.u64.MAX) > run.id {
@@ -167,6 +177,7 @@ pub fn TermPane.track(mut p: TermPane, now: u64) {
     if p.cut is .Some(id) && p.block(id) is .None { p.cut = .None }
     p.match_typed()
     if p.running is .Some(run) && p.live() != .Some(run.id) { p.end_timer(now) }
+    p.settle_times()
     p.start_timer(now)
     if p.took.len() > p.blocks.len() + 64 {
         let oldest = if p.blocks.is_empty() { std.u64.MAX } else { p.blocks[0].id }
@@ -185,6 +196,30 @@ priv fn TermPane.live(p: TermPane) -> Option<u64> {
     if p.blocks.is_empty() || p.exit_status is .Some(_) { return .None }
     let last = p.blocks[p.blocks.len() - 1]
     if last.done { .None } else { .Some(last.id) }
+}
+
+priv fn TermPane.settle_times(mut p: TermPane) {
+    let i = p.blocks.len()
+    let newest = p.clocked
+    while i > 0 && p.blocks[i - 1].id > p.clocked {
+        i -= 1
+        let b = p.blocks[i]
+        if !b.done { continue }
+        newest = std.num.max(newest, b.id)
+        let seen = p.duration(b.id)
+        let ns = p.told_time(b.id) ?? seen ?? 0
+        if seen == .Some(ns) { continue }
+        p.took = p.took.filter { run => run.id != b.id }
+        p.took.push(Run { id: b.id, ns })
+    }
+    p.clocked = newest
+}
+
+priv fn TermPane.told_time(p: TermPane, id: u64) -> Option<u64> {
+    for said in p.said {
+        if said.id == id { return said.ns }
+    }
+    .None
 }
 
 priv fn TermPane.start_timer(mut p: TermPane, now: u64) {
@@ -216,9 +251,21 @@ priv fn TermPane.forget_blocks(mut p: TermPane) {
     p.hovered = .None
 }
 
-pub fn TermPane.hear(mut p: TermPane, command: str, abroad: bool) {
+pub fn TermPane.hear(mut p: TermPane, command: str, abroad: bool, shell: str) {
     if p.typed.len() >= TYPED_MAX { p.typed = p.typed[1..].to_vec() }
-    p.typed.push(Said { id: 0, text: command.clone(), abroad })
+    p.typed.push(Said { id: 0, text: command.clone(), abroad, shell: shell.clone() })
+    p.heard = 0
+}
+
+pub fn TermPane.hear_time(mut p: TermPane, shell: str, ns: u64) {
+    let last = p.typed.len()
+    if last > 0 {
+        if p.typed[last - 1].shell == shell { p.typed[last - 1].ns = .Some(ns) }
+        return
+    }
+    for i in 0..p.said.len() {
+        if p.heard > 0 && p.said[i].id == p.heard && p.said[i].shell == shell { p.said[i].ns = .Some(ns) }
+    }
 }
 
 priv fn TermPane.match_typed(mut p: TermPane) {
@@ -229,7 +276,9 @@ priv fn TermPane.match_typed(mut p: TermPane) {
         newest = std.num.max(newest, p.blocks[i].id)
         if k == 0 { continue }
         k -= 1
-        if shows_all(p.shown_command(p.blocks[i]), p.typed[k].text, p.blocks[i].input is .Some(_)) { p.said.push(Said { id: p.blocks[i].id, ..p.typed[k].clone() }) }
+        if !shows_all(p.shown_command(p.blocks[i]), p.typed[k].text, p.blocks[i].input is .Some(_)) { continue }
+        p.said.push(Said { id: p.blocks[i].id, ..p.typed[k].clone() })
+        if k + 1 == p.typed.len() { p.heard = p.blocks[i].id }
     }
     if newest > p.matched { p.typed = [] }
     p.matched = newest
@@ -610,28 +659,76 @@ pub fn format_duration(ns: u64) -> str {
 }
 
 pub fn TermPane.block_note(p: TermPane, b: Block) -> str {
-    if p.marked.contains(b.id) { "★ ${p.run_note(b)}".trim().clone() } else { p.run_note(b) }
+    let (note, time) = (p.end_note(b), p.block_time(b))
+    if note.is_empty() { time } else if time.is_empty() { note } else { "$note · $time" }
 }
 
-priv fn TermPane.run_note(p: TermPane, b: Block) -> str {
+pub fn TermPane.end_note(p: TermPane, b: Block) -> str {
+    let exit = if b.failed() { "exit ${b.exit_code ?? 0}" } else { "" }
+    if p.marked.contains(b.id) { "★ $exit".trim().clone() } else { exit }
+}
+
+pub fn TermPane.block_time(p: TermPane, b: Block) -> str {
     if p.running is .Some(run) && run.id == b.id {
         return if p.elapsed == 0 { "" } else if p.elapsed < 60 { "${p.elapsed}s" } else { format_duration(p.elapsed * SECOND_NS) }
     }
-    let failed = b.failed()
-    let took = p.duration(b.id) ?? 0
-    let time = if took >= NOTE_MIN_NS { format_duration(took) } else { "" }
-    if !failed { return time }
-    let exit = "exit ${b.exit_code ?? 0}"
-    if time.is_empty() { exit } else { "$exit · $time" }
+    let ns = p.duration(b.id) ?? return ""
+    if ns >= 60 * SECOND_NS { return format_duration(ns) }
+    if ns == 0 { return "<0.01s" }
+    if ns < SECOND_NS {
+        let ms = std.num.min((ns + 999_999) / 1_000_000, 999)
+        return "0.${ms / 100}${ms / 10 % 10}${ms % 10}s"
+    }
+    let cents = ns / 10_000_000
+    "${cents / 100}.${cents / 10 % 10}${cents % 10}s"
+}
+
+pub fn TermPane.time_spot(p: TermPane, b: Block, len: u64) -> Option<(u64, u64)> {
+    let top = p.top_row()
+    let row = std.num.max(b.start + 1, b.output ?? b.end) - 1
+    while row > b.start && row >= top && p.row_end(row - top) == 0 { row -= 1 }
+    if len == 0 || row < top || row >= top + p.state.snap.size.rows { return .None }
+    let cols = p.state.snap.size.cols
+    let end = p.row_end(row - top)
+    if end + 1 + len <= cols { return .Some((row, end + 1)) }
+    let words = p.written(row - top)
+    for k in 1..words.len() {
+        if words[k].0 >= words[k - 1].1 + len + 2 { return .Some((row, words[k - 1].1 + 1)) }
+    }
+    .None
+}
+
+priv fn TermPane.written(p: TermPane, row: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if row >= p.state.snap.rows.len() { return out }
+    for run in p.state.snap.rows[row].runs {
+        if run.pinned {
+            if !run.text.trim().is_empty() { out.push((run.start_col, run.end_col)) }
+            continue
+        }
+        for i in 0..run.text.len() {
+            if run.text.byte(i) == ' ' { continue }
+            let col = run.start_col + i
+            if !out.is_empty() && out[out.len() - 1].1 == col { out[out.len() - 1].1 = col + 1 } else { out.push((col, col + 1)) }
+        }
+    }
+    out
 }
 
 priv fn TermPane.row_end(p: TermPane, row: u64) -> u64 {
-    let end: u64 = 0
-    if row >= p.state.snap.rows.len() { return 0 }
-    for run in p.state.snap.rows[row].runs {
-        if !run.text.trim().is_empty() { end = std.num.max(end, run.end_col) }
+    let words = p.written(row)
+    if words.is_empty() { 0 } else { words[words.len() - 1].1 }
+}
+
+pub fn TermPane.shown_time(p: TermPane, b: Block, w: f32) -> ShownTime {
+    let time = p.block_time(b)
+    let text = if time.is_empty() { "" } else { "($time)" }
+    let at = p.time_spot(b, text.len())
+    if at is .Some((row, col)) && row == b.start && p.hovered == .Some(b.id) {
+        let tools = TOOL_RIGHT + TOOL_PAD * 2.0 + TOOL_AGAIN_W + TOOL_COMMAND_W + TOOL_OUTPUT_W + (p.end_note(b).len() + 2).to_f32() * NOTE_CHAR_W
+        if p.state.metrics.pad_x + (col + text.len()).to_f32() * p.state.metrics.cell_w > w - tools { at = .None }
     }
-    end
+    ShownTime { text, at }
 }
 
 pub fn draw_blocks(p: TermPane, ch: ChromePalette, w: f32, mut v: ui.View<u8>) {
@@ -658,21 +755,30 @@ pub fn draw_blocks(p: TermPane, ch: ChromePalette, w: f32, mut v: ui.View<u8>) {
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y0, if marked { 3.0 } else { 2.0 }, y1 - y0), fill: c_ui(if marked { ch.bell } else if failed { ch.danger } else { ch.tab_muted }) })
             }
             if b.start > top && !picked { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y0, w, 1.0), fill: c_ui(ch.divider) }) }
+            let time = p.shown_time(b, w)
+            if time.at is .Some((row, col)) {
+                let _ = v.paint_text(time.text, ui.PaintText {
+                    at: ui.Rect.new(m.pad_x + col.to_f32() * m.cell_w, m.pad_y + (row - top).to_f32() * m.cell_h, time.text.len().to_f32() * m.cell_w + 2.0, m.cell_h)
+                    color: c_ui(ch.tab_muted)
+                    font: ui.Font.sized(p.state.font_size_pt, p.state.mono_face)
+                })
+            }
             if b.start >= top {
-                let note = p.block_note(b)
-                let free_from = m.pad_x + (p.row_end(b.start - top) + 2).to_f32() * m.cell_w
-                if !note.is_empty() && p.hovered != .Some(b.id) && free_from < w - TOOL_RIGHT - note.len().to_f32() * 7.5 {
+                let note = p.end_note(b)
+                let taken = if time.at is .Some((row, col)) && row == b.start { col + time.text.len() } else { 0 }
+                let free_from = m.pad_x + (std.num.max(p.row_end(b.start - top), taken) + 2).to_f32() * m.cell_w
+                if !note.is_empty() && p.hovered != .Some(b.id) && free_from < w - TOOL_RIGHT - note.len().to_f32() * NOTE_CHAR_W {
                     let _ = v.paint_text(note, ui.PaintText {
                         at: ui.Rect.new(w - TOOL_RIGHT - NOTE_W, y0, NOTE_W, m.cell_h)
                         color: c_ui(if failed { ch.danger } else { ch.tab_muted })
-                        font: ui.Font.aligned(12.0, ui.FACE_TABULAR_MONO, .Right)
+                        font: ui.Font.aligned(NOTE_PT, ui.FACE_TABULAR_MONO, .Right)
                     })
                 }
             }
         }
     }
     if p.pinned() is .Some(b) { draw_pinned(p, b, ch, w, mut v) }
-    if p.hovered is .Some(id) && p.takes_clicks() && p.block(id) is .Some(b) && b.end > top && b.start < bottom { draw_tools(p, b, ch, mut v) }
+    if p.hovered is .Some(id) && p.takes_clicks() && p.block(id) is .Some(b) && b.end > top && b.start < bottom { draw_tools(p, b, ch, w, mut v) }
 }
 
 priv fn draw_pinned(p: TermPane, b: Block, ch: ChromePalette, w: f32, mut v: ui.View<u8>) {
@@ -688,14 +794,14 @@ priv fn draw_pinned(p: TermPane, b: Block, ch: ChromePalette, w: f32, mut v: ui.
         v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: PIN_H - 1.0 }, align: .Center, gap: 0.0, style: back }) { mut v =>
             v.text("command", ui.tokens.fit(one_line(p.command_text(b)), std.num.max(cols, 1), .Right), v.style(ui.Style { color: .Some(c_ui(ch.tab_text)), font: ui.Font.sized(pt, p.state.mono_face) }))
             v.spacer("gap", .Fill, .Hug)
-            if !note.is_empty() { v.text("note", note, v.style(ui.Style { color: .Some(color), font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO) })) }
+            if !note.is_empty() { v.text("note", note, v.style(ui.Style { color: .Some(color), font: ui.Font.sized(NOTE_PT, ui.FACE_TABULAR_MONO) })) }
         }
         v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line })
     }
 }
 
-priv fn draw_tools(p: TermPane, b: Block, ch: ChromePalette, mut v: ui.View<u8>) {
-    let note = p.block_note(b)
+priv fn draw_tools(p: TermPane, b: Block, ch: ChromePalette, w: f32, mut v: ui.View<u8>) {
+    let note = if p.shown_time(b, w).at is .Some(_) { p.end_note(b) } else { p.block_note(b) }
     let place = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: p.tools_y(b), right: TOOL_RIGHT, bottom: 0.0 } })
     let pill = v.style(ui.Style {
         bg: .Some(c_ui(ch.bar_bg))
@@ -710,7 +816,7 @@ priv fn draw_tools(p: TermPane, b: Block, ch: ChromePalette, mut v: ui.View<u8>)
     let failed = b.failed()
     let note_st = v.style(ui.Style {
         color: .Some(c_ui(if failed { ch.danger } else { ch.tab_muted }))
-        font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO)
+        font: ui.Font.sized(NOTE_PT, ui.FACE_TABULAR_MONO)
         text_trim: .Cap
         pad: ui.Insets.xy(6.0, 0.0)
     })

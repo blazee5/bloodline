@@ -377,7 +377,7 @@ test "each command and its output become a block with its status and time" {
         assert ws.panes[0].block_text(blocks[0], .Output) == "one\ntwo"
         assert ws.panes[0].block_text(blocks[0], .Both) == "ls -la\none\ntwo"
         assert ws.panes[0].block_text(blocks[1], .Both) == "false"
-        assert ws.panes[0].block_note(blocks[0]) == "2.5s" && ws.panes[0].block_note(blocks[1]) == "exit 2"
+        assert ws.panes[0].block_note(blocks[0]) == "2.50s" && ws.panes[0].block_note(blocks[1]) == "exit 2 · <0.01s"
         ws.destroy(mut sh)
     }
 }
@@ -522,7 +522,7 @@ test "late output stays out of a silent command and a reset starts from nothing"
         say(mut ws, "${PROMPT_A}sleep 1$RUN_C", 1)
         say(mut ws, "$END_OK\r\nbackground\r\n$PROMPT_A", 1_000_000_001)
         assert ws.panes[0].block_text(ws.panes[0].blocks[0], .Output) == ""
-        assert ws.panes[0].block_note(ws.panes[0].blocks[0]) == "1.0s"
+        assert ws.panes[0].block_note(ws.panes[0].blocks[0]) == "1.00s"
         say(mut ws, "\x1bc${PROMPT_A}true$RUN_C$END_OK", 1_000_000_002)
         assert ws.panes[0].blocks.len() == 1 && ws.panes[0].block_note(ws.panes[0].blocks[0]) == ""
         ws.destroy(mut sh)
@@ -585,6 +585,7 @@ test "a real zsh with a prompt theme reports each command once and in full" {
         assert ws.panes[0].block_text(blocks[1], .Both) == "false"
         assert ws.panes[0].block_text(blocks[2], .Both) == "echo 'one%41\ntwo'\none%41\ntwo"
         assert ws.panes[0].block_text(blocks[3], .Both) == "true"
+        assert ws.panes[0].said.filter { said => said.ns is .Some(ns) && ns < 60 * SECOND_NS }.map { said => said.id } == blocks.map { b => b.id }
         assert ws.panes[0].history == HistorySource { file: "$own/hist $$1", live: true } && ws.recent.is_empty()
         ws.destroy(mut sh)
     }
@@ -660,7 +661,7 @@ test "erasing the screen never hands one command's status or time to another" {
         assert ws.panes[0].blocks.len() == 1 && ws.panes[0].blocks[0].exit_code is .None
         say(mut ws, "$END_OK$PROMPT_A", 5_010_000_000)
         assert ws.panes[0].blocks.len() == 1 && ws.panes[0].block_text(ws.panes[0].blocks[0], .Command) == "fast"
-        assert ws.panes[0].blocks[0].exit_code == .Some(0) && ws.panes[0].block_note(ws.panes[0].blocks[0]) == ""
+        assert ws.panes[0].blocks[0].exit_code == .Some(0) && ws.panes[0].block_note(ws.panes[0].blocks[0]) == "0.010s"
         say(mut ws, "build$RUN_C${lines(80, "x")}$END_BAD${PROMPT_A}clear -x$RUN_C", 6_000_000_000)
         say(mut ws, "\x1b[H\x1b[2J$END_OK$PROMPT_A", 6_000_000_001)
         let last = ws.panes[0].blocks[ws.panes[0].blocks.len() - 1]
@@ -1133,7 +1134,7 @@ test "a running command counts its seconds and wakes the window only once a seco
         ws.select_tab(0, t0 + 82 * SECOND_NS)
         ws.panes[0].finish(t0 + 83 * SECOND_NS)
         ws.panes[0].track(t0 + 90 * SECOND_NS)
-        assert ws.panes[0].timed() is .None && ws.panes[0].block_note(ws.panes[0].blocks[1]) == "3.0s"
+        assert ws.panes[0].timed() is .None && ws.panes[0].block_note(ws.panes[0].blocks[1]) == "3.00s"
         ws.destroy(mut sh)
     }
 }

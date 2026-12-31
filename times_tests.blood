@@ -1,0 +1,73 @@
+namespace bloodline
+
+priv fn said(command: str) -> str {
+    "\x1b]3008;start=$SIGNAL;cmdline=$command\x07$command$RUN_C"
+}
+
+priv fn took(us: u64) -> str {
+    "\x1b]3008;start=$SIGNAL;took=$us\x07$END_OK$PROMPT_A"
+}
+
+priv fn times(p: TermPane) -> Vec<str> {
+    p.blocks.map { b => p.block_time(b) }
+}
+
+test "the time a shell tells stays with its own command" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        learned(mut ws, "$PROMPT_A${said("ls")}", SECOND_NS)
+        learned(mut ws, "out\r\n${took(4_200)}", 4 * SECOND_NS)
+        learned(mut ws, "${said("one")}${took(1_329_000)}${said("two")}${took(61_000_000)}${said("three")}$END_OK$PROMPT_A", 5 * SECOND_NS)
+        assert times(ws.panes[0]) == ["0.005s", "1.32s", "1m 1s", "<0.01s"]
+        learned(mut ws, said("cls"), 6 * SECOND_NS)
+        learned(mut ws, "\x1b[H\x1b[2J\x1b[3J", 6 * SECOND_NS)
+        learned(mut ws, took(70_000_000), 7 * SECOND_NS)
+        learned(mut ws, said("next"), 10 * SECOND_NS)
+        learned(mut ws, "$END_OK$PROMPT_A", 12 * SECOND_NS)
+        assert ws.panes[0].blocks.len() == 1 && times(ws.panes[0]) == ["2.00s"]
+        learned(mut ws, said("exit"), 13 * SECOND_NS)
+        ws.panes[0].hear_time("another shell", 900 * SECOND_NS)
+        learned(mut ws, "$END_OK$PROMPT_A", 14 * SECOND_NS)
+        assert times(ws.panes[0]) == ["2.00s", "1.00s"]
+        ws.destroy(mut sh)
+    }
+}
+
+test "the time stands right after the command and never on top of text" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        look(mut ws, mut sh, 1)
+        let cols = ws.panes[0].state.snap.size.cols
+        let clock = "\x1b[s\x1b[${cols - 4}G12:04\x1b[u"
+        let commands: Vec<str> = [
+            "ls"
+            "echo ${"x".repeat(cols)}"
+            "for i in 1\r\n> do done"
+            "ls -la$clock"
+            "${"y".repeat(cols - 12)}$clock"
+            "z".repeat(cols - 3)
+            "w".repeat(cols - 14)
+        ]
+        for text in commands { learned(mut ws, "$PROMPT_A$text$RUN_C$END_OK", 1) }
+        learned(mut ws, "\x1b]133;A\x07~/code\r\n> \x1b]133;B\x07ls$RUN_C$END_OK$PROMPT_A", 1)
+        look(mut ws, mut sh, 2)
+        let p = ws.panes[0]
+        let spots = p.blocks.map { b => p.time_spot(b, 8) }
+        let at = p.blocks.map { b => b.start }
+        assert spots[0] == .Some((at[0], 5)) && spots[1] == .Some((at[1] + 1, 8)) && spots[2] == .Some((at[2] + 1, 10))
+        assert spots[3] == .Some((at[3], 9)) && spots[4] is .None && spots[5] is .None && spots[7] == .Some((at[7] + 1, 5))
+        let (short, long) = (p.blocks[0], p.blocks[6])
+        assert p.shown_time(short, 800.0).at is .Some(_) && p.shown_time(long, 800.0).at is .Some(_)
+        ws.panes[0].hovered = .Some(long.id)
+        assert ws.panes[0].shown_time(long, 800.0).at is .None
+        ws.panes[0].hovered = .Some(short.id)
+        assert ws.panes[0].shown_time(short, 800.0) == ShownTime { text: "(<0.01s)", at: spots[0] }
+        ws.destroy(mut sh)
+    }
+}

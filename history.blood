@@ -129,8 +129,9 @@ pub fn Workspace.learn(mut ws: Workspace, i: u64, signal: vt.ContextSignal, now:
                 if save { ws.recall(text) }
                 ws.forget_menu(i, now)
                 ws.panes[i].stop_editing(now)
-                ws.panes[i].hear(text, guest)
+                ws.panes[i].hear(text, guest, signal.id)
             }
+            "took" => ws.panes[i].hear_time(signal.id, told_number(text).saturating_mul(1000))
             "edit" => {
                 ws.forget_menu(i, now)
                 ws.panes[i].stop_editing(now)

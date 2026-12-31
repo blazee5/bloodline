@@ -91,7 +91,7 @@ test "bookmarks are set on a command, shown beside it and visited from the botto
         ws.on_event(key('b', CMD | SHIFT), link, mut sh, 1)
         assert ws.panes[0].picked is .None && !ws.panes[0].notice.is_empty()
         ws.on_event(key('b', CMD), link, mut sh, 1)
-        assert ws.panes[0].marked == [ids[3]] && ws.panes[0].block_note(ws.panes[0].blocks[3]) == "★" && ws.panes[0].block_note(ws.panes[0].blocks[1]).is_empty()
+        assert ws.panes[0].marked == [ids[3]] && ws.panes[0].end_note(ws.panes[0].blocks[3]) == "★" && ws.panes[0].end_note(ws.panes[0].blocks[1]).is_empty()
         ws.panes[0].picked = .Some(ids[1])
         ws.on_event(key('b', CMD), link, mut sh, 1)
         ws.panes[0].picked = .None
