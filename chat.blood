@@ -1,7 +1,9 @@
 namespace bloodline
 
 priv const READY_NS: u64 = 2_000_000_000
-priv const START_NS: u64 = 3_000_000_000
+pub const START_NS: u64 = 3_000_000_000
+priv const UNSEEN: str = "see the terminal"
+priv const REFUSED: str = "the shell did not take it"
 priv const FULL_NS: u64 = 1_200_000_000
 priv const SHOW_NS: u64 = 700_000_000
 priv const STOP_NS: u64 = 3_000_000_000
@@ -114,6 +116,7 @@ pub struct Own {
     pub pane: u64
     pub text: str
     pub from: u64
+    pub since: u64
     pub block: Option<u64> = .None
 }
 
@@ -603,7 +606,11 @@ priv fn Chat.work_run(mut c: Chat, mut p: TermPane, auto: bool, now: u64) needs 
                 c.mark_step(job.call, .Runs, "", .Some((p.id, b.id)))
                 return
             }
-            if now.saturating_sub(job.since) > START_NS { c.close_job("The command was typed, but its output cannot be told apart. ${p.standing(now)}\nThe screen:\n${p.told_screen()}", .Done, "") }
+            if now.saturating_sub(job.since) > START_NS && p.drop_refused(job.text, from) {
+                c.close_job("The shell did not take the command, it was not run. It is taken away from the prompt.\nThe screen:\n${p.told_screen()}", .Failed, REFUSED)
+                return
+            }
+            if now.saturating_sub(job.since) > START_NS { c.close_job("The command was typed, but its output cannot be told apart. ${p.standing(now)}\nThe screen:\n${p.told_screen()}", .Done, UNSEEN) }
         }
         .Runs { block } => {
             let .Some(b) = p.block(block) else {
@@ -707,7 +714,11 @@ pub fn TermPane.take_back(mut p: TermPane, text: str) {
     p.held = p.held.filter { held => !(held.act is .Want(ask) && ask.want is .Fill(_) && ask.text == text) }
 }
 
-pub fn Chat.follow_own(mut c: Chat, p: TermPane) {
+priv fn TermPane.drop_refused(mut p: TermPane, text: str, from: u64) -> bool {
+    p.plain is .Some(_) && p.newest_mark() > from && squeezed(p.typed_line()) == squeezed(text) && p.fill_plain("", .Insert)
+}
+
+pub fn Chat.follow_own(mut c: Chat, mut p: TermPane, now: u64) {
     let left: Vec<Own> = []
     for own in c.own {
         if own.pane != p.id {
@@ -724,6 +735,10 @@ pub fn Chat.follow_own(mut c: Chat, p: TermPane) {
             }
             if block is .None && (p.unsent || p.exit_status is .Some(_)) {
                 c.mark_step(own.call, .Failed, "not run", .None)
+                continue
+            }
+            if block is .None && p.at_prompt() && now.saturating_sub(own.since) >= START_NS {
+                if p.drop_refused(own.text, own.from) { c.mark_step(own.call, .Failed, REFUSED, .None) } else { c.mark_step(own.call, .Done, UNSEEN, .None) }
                 continue
             }
         }

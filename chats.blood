@@ -90,7 +90,7 @@ pub fn Workspace.hand_over(mut ws: Workspace, now: u64) -> bool {
     true
 }
 
-priv fn Workspace.take_handed(mut ws: Workspace, now: u64) {
+pub fn Workspace.take_handed(mut ws: Workspace, now: u64) {
     for p in 0..ws.panes.len() {
         let .Some(text) = std.mem.replace(mut ws.panes[p].handed, .None) else { continue }
         if ws.active_index() != .Some(p) || !ws.open_chat(.None, now) {
@@ -212,16 +212,18 @@ priv fn Workspace.run_own(mut ws: Workspace, i: u64, text: str, now: u64) -> boo
     let call = "$OWN${ws.chats[i].talks.len()}"
     ws.chats[i].up = 0.0
     ws.chats[i].push(.Did(Step { call: call.clone(), tool: RUN_TOOL, what: text.clone() }))
-    ws.chats[i].own.push(Own { call, pane: ws.panes[p].id, text: text.clone(), from: ws.panes[p].newest_mark() })
+    ws.chats[i].own.push(Own { call, pane: ws.panes[p].id, text: text.clone(), from: ws.panes[p].newest_mark(), since: now })
     ws.panes[p].unsent = false
     ws.panes[p].offer(text, .Again, now)
     true
 }
 
-priv fn Workspace.follow_own(mut ws: Workspace, i: u64) {
+priv fn Workspace.follow_own(mut ws: Workspace, i: u64, now: u64) {
     if ws.chats[i].own.is_empty() { return }
     ws.chats[i].own = ws.chats[i].own.filter { own => ws.pane_index(own.pane) is .Some(_) }
-    for p in 0..ws.panes.len() { ws.chats[i].follow_own(ws.panes[p]) }
+    let had = ws.chats[i].own.len()
+    for p in 0..ws.panes.len() { ws.chats[i].follow_own(mut ws.panes[p], now) }
+    if ws.chats[i].own.len() != had { ws.dirty = true }
 }
 
 priv fn Workspace.drop_chats(mut ws: Workspace) needs { std.sys.Process } {
@@ -289,7 +291,7 @@ pub fn Workspace.think(mut ws: Workspace, now: u64) needs { std.sys.Env, std.sys
             if ws.chats[i].link.runs() { ws.chats[i].wanted = false } else { ws.chats[i].start(if at is .Some(p) { ws.panes[p].path } else { "" }, model, now) }
             ws.dirty = true
         }
-        ws.follow_own(i)
+        ws.follow_own(i, now)
         if !ws.chats[i].link.runs() { continue }
         let lines: Vec<str> = []
         let alive = ws.chats[i].link.listen(mut lines)
@@ -331,6 +333,7 @@ pub fn Workspace.chat_due(ws: Workspace, now: u64) -> Option<u64> {
     let best: Option<u64> = .None
     for i in 0..ws.chats.len() {
         let c = ws.chats[i]
+        for own in c.own { if own.block is .None && own.since + START_NS > now { best = .Some(std.num.min(own.since + START_NS, best ?? std.u64.MAX)) } }
         let at = if c.wanted || c.drop { now } else if c.link.runs() && c.busy { now + LISTEN_NS } else if c.link.runs() { c.rest_at } else { continue }
         best = .Some(std.num.min(at, best ?? at))
     }

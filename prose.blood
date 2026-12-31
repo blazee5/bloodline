@@ -59,6 +59,7 @@ pub struct Ruler {
     pub known: Map<str, f32> = Map.new<str, f32>()
     pub mono: u8 = ui.FACE_MONO
     pub cell: f32 = 7.5
+    pub title: f32 = 52.0
 }
 
 @derive(Copy, Eq)

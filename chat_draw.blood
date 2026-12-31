@@ -56,11 +56,12 @@ priv fn Workspace.draw_title(ws: Workspace, i: u64, plan: ChatPlan, b: Brush, mu
     let x = if plan.covers { CHAT_PAD - 6.0 + BACK_W + 16.0 } else { CHAT_PAD }
     let end = plan.r.w - CHAT_PAD
     for pair in plan.spots { if pair.0 is .Beside | .Fresh || (pair.0 is .Close && !plan.covers) { end = std.f32.min(end, pair.1.x - 8.0) } }
-    if end - x < 56.0 { return }
-    b.ink("Claude", spot(x, 0.0, 56.0, CHAT_HEAD_H), c_ui(b.ch.tab_text), ui.Font.sized(15.0, ui.FACE_SEMIBOLD), mut v)
+    let own = ws.ruler.title + 6.0
+    if end - x < own { return }
+    b.ink("Claude", spot(x, 0.0, own, CHAT_HEAD_H), c_ui(b.ch.tab_text), title_font(), mut v)
     let folder = if ws.chats[i].folder.is_empty() && ws.chat_home(i) is .Some(p) { ws.panes[p].cwd.clone() } else { ws.chats[i].folder.clone() }
-    let cols = std.f32.max(0.0, (end - x - 64.0) / 7.4).to_u64()
-    if cols >= 8 { b.ink(ui.tokens.fit(path_basename(folder, std.path.host_flavor()), cols, .Right), spot(x + 62.0, 1.0, end - x - 62.0, CHAT_HEAD_H), c_ui(b.ch.tab_muted), ui.Font.sized(13.5, ui.FACE_REGULAR), mut v) }
+    let cols = std.f32.max(0.0, (end - x - own - 8.0) / 7.4).to_u64()
+    if cols >= 8 { b.ink(ui.tokens.fit(path_basename(folder, std.path.host_flavor()), cols, .Right), spot(x + own + 6.0, 1.0, end - x - own - 6.0, CHAT_HEAD_H), c_ui(b.ch.tab_muted), ui.Font.sized(13.5, ui.FACE_REGULAR), mut v) }
 }
 
 priv fn Brush.edge(b: Brush, h: f32, mut v: ui.View<u8>) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 1.0, h), fill: c_ui(b.ch.bar_border) }) }

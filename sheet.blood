@@ -566,7 +566,7 @@ priv fn Workspace.draw_spot(ws: Workspace, sheet: Sheet, b: Brush, s: Spot, mut 
             b.ink("×", s, c_ui(if over { b.ch.tab_text } else { b.ch.tab_muted }), ui.Font.aligned(18.0, ui.FACE_REGULAR, .Center), mut v)
         }
         .Mind { own } => b.button(if own { "On its own" } else { "Asks first" }, s, look_of(own == set.on_its_own(), over), mut v)
-        .Place { beside } => b.button(if beside { "Beside the terminal" } else { "In place of it" }, s, look_of(beside == set.ai_beside, over), mut v)
+        .Place { beside } => b.button(if beside { "Beside the terminal" } else { "Over the terminal" }, s, look_of(beside == set.ai_beside, over), mut v)
         .Model(i) => b.button(model_label(ai_models()[i]), s, look_of(i == set.model_index(), over), mut v)
         .Remove(_) => b.button("Remove", s, look_of(false, over), mut v)
         .File => b.button("Open the file", s, look_of(false, over), mut v)

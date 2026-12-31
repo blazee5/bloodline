@@ -530,7 +530,7 @@ pub fn TermPane.has_draft(p: TermPane) -> bool {
     !p.typed_line().is_empty() || !(after.trim().is_empty() || after.starts_with("   "))
 }
 
-priv fn TermPane.fill_plain(mut p: TermPane, text: str, mode: FillMode) -> bool {
+pub fn TermPane.fill_plain(mut p: TermPane, text: str, mode: FillMode) -> bool {
     let wrap = p.state.term.modes().bracketed_paste
     if !p.at_plain_prompt() || (text.contains("\n") && !wrap) || (mode is .Again && p.has_draft()) { return false }
     let raw: [u8] = text

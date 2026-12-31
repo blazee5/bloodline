@@ -119,6 +119,7 @@ pub fn Workspace.lay_chat(mut ws: Workspace, sh: ui.Window) needs { ui.WindowHos
     let talk_w = std.f32.min(w, TALK_MOST)
     ws.ruler.mono = ws.faces.regular
     ws.ruler.cell = ws.ruler.width("0", tone_font(.Block, ws.ruler.mono), sh)
+    ws.ruler.title = ws.ruler.width("Claude", title_font(), sh)
     ws.catch_tails(i)
     let was = ws.chats[i].tall
     let tall: f32 = 0.0
@@ -164,6 +165,8 @@ priv fn fit_rows(room: f32, all: u64) -> u64 {
     let whole = std.f32.max(0.0, room / CODE_LINE_H).to_u64()
     if whole >= all { all } else { std.f32.max(0.0, (room - CARD_NOTE_H) / CODE_LINE_H).to_u64() }
 }
+
+pub fn title_font() -> ui.Font { ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }
 
 pub fn privacy_lines(w: f32) -> Vec<str> { fold(PRIVACY, (w / 6.6).to_u64()) }
 

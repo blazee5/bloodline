@@ -562,7 +562,7 @@ test "after a stop nothing more is asked or run, and a yes for a program is not 
 }
 
 test "the typed line goes to Claude and leaves the prompt, a program keeps its key" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.desktop.Host.Memory } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
         let sh = ui.Window.headless(.Dark)
         let link = open_hub()?
         defer close_hub(move link)
@@ -575,7 +575,7 @@ test "the typed line goes to Claude and leaves the prompt, a program keeps its k
         ws.panes[0].outbox.clear()
         learned(mut ws, "\x1b]3008;start=$SIGNAL;cursor=3;size=14;keys=main;buffer=why%20is%20it%20slow\x07${takes(n)}", 3)
         assert framed(ws, n) == "i"
-        ws.think(3)
+        ws.take_handed(3)
         assert ws.chat_types() && ws.chats[0].busy && ws.chats[0].talks.any({ talk => talk.entry is .You { text, .. } && text == "why is it slow" })
         ws.chats[0].end_turn("", 4)
         ws.close_chat(4)
@@ -617,6 +617,45 @@ test "a command after ! runs as the user's own, with its output in the conversat
         assert ws.chats[0].talks[0].h() > STEP_H + CODE_LINE_H * 11.0
         tap_chat(mut ws, .Step(0), link, mut sh)
         assert ws.shown_chat() is .None && ws.panes[0].picked == .Some(ws.panes[0].blocks[0].id)
+        ws.destroy(mut sh)
+    }
+}
+
+test "a line the shell did not take does not look as if it still runs" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = chatting(link, mut sh)?
+        ws.chats[0].draft.set("!cat (")
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 3)
+        assert ws.chat_due(4) == .Some(3 + START_NS)
+        ws.think(2 + START_NS)
+        assert ws.chats[0].talks[0].entry is .Did(step) && step.state is .Runs
+        ws.dirty = false
+        ws.think(3 + START_NS)
+        assert ws.chats[0].talks[0].entry is .Did(over) && over.state is .Done && over.note == "see the terminal"
+        assert ws.dirty && ws.chats[0].own.is_empty() && ws.chat_due(4 + START_NS) is .None
+        let prompt = "\x1b]133;A\x07${NEAR}> \x1b]133;B\x07"
+        learned(mut ws, "\r\n$prompt", 5)
+        for (k, own) in [(1u64, true), (2, false)] {
+            ws.panes[0].outbox.clear()
+            if own {
+                ws.chats[0].draft.set("!cat (")
+                ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 5)
+            } else {
+                ws.chats[0].hear(.Uses { call: "t1", tool: "mcp__terminal__run", input: "{\"command\":\"cat (\"}" }, true, 5)
+                ws.chats[0].hear(asked_run("cat ("), true, 5)
+                ws.chats[0].work(mut ws.panes[0], true, 5)
+            }
+            assert sent(ws.panes[0].outbox) == "${CLEAR_LINE}cat (\r"
+            learned(mut ws, "cat (\r\nbad line\r\n${prompt}cat (", 6)
+            ws.panes[0].outbox.clear()
+            if own { ws.think(6 + START_NS) } else { ws.chats[0].work(mut ws.panes[0], true, 6 + START_NS) }
+            assert ws.chats[0].talks[k].entry is .Did(bad) && bad.state is .Failed && bad.note == "the shell did not take it"
+            assert sent(ws.panes[0].outbox) == CLEAR_LINE
+            learned(mut ws, "\r\n$prompt", 6)
+        }
         ws.destroy(mut sh)
     }
 }
