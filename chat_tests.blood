@@ -295,14 +295,14 @@ test "a stop takes back a command that the shell has not run yet, a foreign one 
                 _ => {
                     ws.chats[0].hear(.Gone("r1"), true, 4)
                     assert !ws.chats[0].undone.is_empty()
-                    ws.panes[0].take_back(ws.chats[0].undone[0])
+                    assert ws.panes[0].take_back(ws.chats[0].undone[0].text)
                 }
             }
             assert ws.panes[0].asking is .None
             ws.panes[0].outbox.clear()
             learned(mut ws, takes(n), 4)
             assert framed(ws, n).is_empty() && !sent(ws.panes[0].outbox).contains("make")
-            ws.renew_chat(0)
+            ws.renew_chat(0, 5)
         }
         ws.chats[0].folder = ws.panes[0].cwd.clone()
         ws.chats[0].busy = true
@@ -347,6 +347,12 @@ test "what is typed into a program reaches that program only" {
         ws.chats[0].hear(says("no", "enter"), false, 5)
         for _ in 0..2 { ws.chats[0].work(mut ws.panes[0], false, 5) }
         assert ws.chats[0].questions.is_empty() && sent(ws.panes[0].outbox) == "no\r"
+        ws.chats[0].jobs = []
+        ws.panes[0].outbox.clear()
+        ws.chats[0].hear(says("no\ntouch marker", "enter"), false, 5)
+        ws.chats[0].work(mut ws.panes[0], false, 5)
+        assert ws.chats[0].questions.len() == 1 && ws.chats[0].questions[0].heads.is_empty() && ws.panes[0].outbox.is_empty()
+        ws.chats[0].questions = []
         for next in ["", "${ENTERED}\x1b]3008;start=$SIGNAL;save=0;cmdline=bash\x07${RUN_C}"] {
             ws.chats[0].jobs = []
             ws.chats[0].allowed = []
@@ -501,6 +507,7 @@ test "a whole talk goes through the program, which is started once and continued
 }
 
 test "it is told whether the shell has run the very command that was sent" {
+    assert ran_same("cat a b", .Some("cat ab"), "") == .Some(false) && ran_same("for i in 1\ndo x\ndone", .Some("for i in 1; do x; done"), "") == .Some(true) && ran_same("ls  -la", .Some("ls -la"), "") == .Some(true)
     assert ran_same("make test", .Some("make  test"), "") == .Some(true)
     assert ran_same("for i in 1 2\ndo echo $$i\ndone", .Some("for i in 1 2; do echo $$i; done"), "") == .Some(true)
     assert ran_same("make test", .Some("make test-all"), "make test-all") == .Some(false)
@@ -655,6 +662,77 @@ test "a line the shell did not take does not look as if it still runs" {
             assert ws.chats[0].talks[k].entry is .Did(bad) && bad.state is .Failed && bad.note == "the shell did not take it"
             assert sent(ws.panes[0].outbox) == CLEAR_LINE
             learned(mut ws, "\r\n$prompt", 6)
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "a command that starts after the stop is stopped, one of the user is left alone" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        for own in [true, false] {
+            let ws = chatting(link, mut sh)?
+            ws.chats[0].busy = true
+            ws.chats[0].folder = ws.panes[0].cwd.clone()
+            ws.chats[0].hear(asked_run("make test"), true, 3)
+            ws.chats[0].work(mut ws.panes[0], true, 3)
+            assert accepted(mut ws, 3) == "amake test"
+            ws.on_event(key('c', CTRL), link, mut sh, 4)
+            assert ws.panes[0].unwanted is .Some(_) && !sent(ws.panes[0].outbox).contains("\x03")
+            let text = if own { "make test" } else { "make all" }
+            learned(mut ws, "$text$ENTERED\x1b]3008;start=$SIGNAL;save=0;cmdline=${text.replace(" ", "%20")}\x07${RUN_C}two\r\n", 5)
+            ws.panes[0].outbox.clear()
+            ws.think(5)
+            assert ws.panes[0].unwanted is .None && (sent(ws.panes[0].outbox) == "\x03") == own
+            ws.destroy(mut sh)
+        }
+    }
+}
+
+test "a question is not seen while the window is hidden, and what is typed is not told when it holds a key" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = chatting(link, mut sh)?
+        ws.chats[0].busy = true
+        ws.focused = false
+        ws.chats[0].hear(asked_run("make test"), false, 3)
+        ws.chats[0].work(mut ws.panes[0], false, 3)
+        ws.lay_chat(sh)
+        ws.saw_card(3)
+        assert ws.chats[0].questions.len() == 1 && !ws.chats[0].is_seen(3 + START_NS)
+        ws.focused = true
+        ws.saw_card(4 + START_NS)
+        assert !ws.chats[0].is_seen(4 + START_NS) && ws.chats[0].is_seen(4 + START_NS * 2)
+        ws.renew_chat(0, 5)
+        ws.chats[0].busy = true
+        for (typed, told) in [("export API_KEY=abc", false), ("make te", true)] {
+            learned(mut ws, "\r\n$PROMPT_A$EDITS$typed", 5)
+            let _ = written_to(mut ws.chats[0])
+            ws.chats[0].hear(.Calls { request: "r1", rpc: "7", call: "t1", tool: "look", input: "{}" }, true, 5)
+            ws.chats[0].work(mut ws.panes[0], true, 5)
+            let back = written_to(mut ws.chats[0])
+            assert back.contains(typed) == told && back.contains("can hold a key") != told
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "a plain prompt gives the whole line, without what the shell suggests or shows at the right" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = chatting(link, mut sh)?
+        for (text, want) in [
+            ("explain this", "explain this"), ("explain this\x1b[4D", "explain this"), ("explain this\x1b[12D", "explain this"), ("git st\x1b[90match\x1b[39m\x1b[4D", "git st"), ("git st\x1b[38;2;85;85;85match\x1b[39m\x1b[4D", "git st"), ("git st\x1b[2match\x1b[22m\x1b[4D", "git st"),
+            ("ls\x1b[30C12:30\x1b[35D", "ls"), ("ls -la\x1b[30C12:30\x1b[38D", "ls -la"), ("one\r\n  two\x1b[A\x1b[3D", "one\n  two"), ("", ""), ("\x1b[90mls\x1b[39m\x1b[2D", ""),
+        ] {
+            learned(mut ws, "\x1b[2J\x1b[H\x1b]133;A\x07${NEAR}> \x1b]133;B\x07$text", 5)
+            assert ws.panes[0].typed_line() == want
         }
         ws.destroy(mut sh)
     }

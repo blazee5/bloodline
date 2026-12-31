@@ -65,7 +65,7 @@ jobs:
       - run: blood check
       - name: Folders zsh trusts
         run: zsh -fc 'autoload -Uz compaudit; compaudit' | grep '^/' | xargs -r sudo chmod go-w || true
-      - run: blood test
+      - run: blood test --timeout 60
       - run: sh app/linux.sh
       - name: Window
         run: |
@@ -115,7 +115,7 @@ jobs:
           open $app --args --fresh -- /bin/sh -c 'ls /Applications | head -5; sleep 60'; sleep 6
           screencapture -x look-window.png
           pgrep -x bloodline
-      - run: blood test
+      - run: blood test --timeout 60
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

@@ -540,9 +540,34 @@ pub fn TermPane.typed_line(p: TermPane) -> str {
     let .Some(mark) = p.prompt_end() else { return "" }
     let screen = p.state.term.primary
     let at = vt.AbsPoint { abs_row: screen.live_abs_row(screen.cursor.row), col: screen.cursor.col }
-    if at.abs_row < mark.abs_row || (at.abs_row == mark.abs_row && at.col <= mark.col) { return "" }
+    if at.abs_row < mark.abs_row || (at.abs_row == mark.abs_row && at.col < mark.col) { return "" }
+    if p.plain is .Some(_) && p.typed_end(at) is .Some(end) { return p.text_between(mark, end).trim().clone() }
+    if at == mark { return "" }
     let to = if at.col > 0 { vt.AbsPoint { abs_row: at.abs_row, col: at.col - 1 } } else { vt.AbsPoint { abs_row: at.abs_row.saturating_sub(1), col: p.state.term.cols().saturating_sub(1) } }
     p.text_between(mark, to).trim().clone()
+}
+
+priv fn TermPane.typed_end(p: TermPane, at: vt.AbsPoint) -> Option<vt.AbsPoint> {
+    let screen = p.state.term.primary
+    let last = p.state.term.cols().saturating_sub(1)
+    let after = tints_of(vt.selection_extract_html(screen, vt.Selection { anchor: at, focus: vt.AbsPoint { abs_row: at.abs_row, col: last }, kind: .Char }, p.state.term.palette))
+    let text = ""
+    for tint in after { text.push(tint.text) }
+    if text.trim().is_empty() || text.starts_with("   ") { return .None }
+    for tint in after {
+        if tint.text.trim().is_empty() { continue }
+        if tint.faint || tint.ink is .Some(ink) && (ink == p.state.term.palette.base_ansi[8] || is_grey(ink)) { return .None }
+        break
+    }
+    let end = vt.AbsPoint { abs_row: at.abs_row, col: at.col + ui.tokens.str_width_with(text[0..text.find("   ") catch { NotFound {} => text.len() }].trim_end(), .Unicode).saturating_sub(1) }
+    let bottom = screen.live_abs_row(p.state.term.rows().saturating_sub(1))
+    while end.abs_row < bottom && !row_text(screen, end.abs_row + 1, 0, last).trim().is_empty() { end = vt.AbsPoint { abs_row: end.abs_row + 1, col: last } }
+    .Some(end)
+}
+
+priv fn is_grey(ink: vt.Rgb) -> bool {
+    let (low, high) = (std.num.min(ink.r, std.num.min(ink.g, ink.b)), std.num.max(ink.r, std.num.max(ink.g, ink.b)))
+    high - low < 16 && low > 60 && high < 160
 }
 
 pub fn TermPane.copy_command(mut p: TermPane, text: str, why: str) {

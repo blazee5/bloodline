@@ -111,6 +111,13 @@ pub struct Letter {
     pub pane: Option<u64> = .None
 }
 
+@derive(Eq, Show)
+pub struct Unwanted {
+    pub text: str
+    pub from: u64
+    pub until: u64 = 0
+}
+
 pub struct Own {
     pub call: str
     pub pane: u64
@@ -142,7 +149,7 @@ pub linear struct Chat {
     pub ground: str = ""
     pub ground_far: bool = false
     pub left_at: str = ""
-    pub undone: Vec<str> = []
+    pub undone: Vec<Unwanted> = []
     pub seen: str = ""
     pub ripe: u64 = 0
     pub model: str = ""
@@ -201,7 +208,7 @@ pub fn tool_words(tool: str, input: str, folder: str) -> str {
         "Edit" => "Edit $near${if std.json.Cursor.new(input).bool_or("replace_all", false) ?? false { ", every occurrence" } else { "" }}"
         "Write" => "Write $near"
         "Glob" => "Find ${str_of(input, "pattern")}"
-        "Grep" => "Search “${str_of(input, "pattern")}”${if near.is_empty() { "" } else { " in $near" }}"
+        "Grep" => "Search “${str_of(input, "pattern")}”${if near.is_empty() { "" } else { " in $near" }}${if str_of(input, "glob").is_empty() { "" } else { " (${str_of(input, "glob")})" }}"
         "WebSearch" => "Search the web for “${str_of(input, "query")}”"
         "WebFetch" => "Open ${str_of(input, "url")}"
         _ => tool.clone()
@@ -290,6 +297,8 @@ priv fn TermPane.told_output(p: TermPane, b: Block, head: u64, tail: u64) -> str
 
 priv fn TermPane.told_screen(p: TermPane) -> str {
     if p.running is .Some(run) && p.block(run.id) is .Some(b) && (is_private(p.command_text(b)) || shows_keys(p.command_text(b))) { return "(the screen is not shown, it can hold keys)" }
+    let typed = if p.running is .None { p.typed_line() } else { "" }
+    if !typed.is_empty() && (is_private(typed) || shows_keys(typed)) { return "(the screen is not shown, the user has typed something there that can hold a key)" }
     p.screen_text()
 }
 
@@ -410,7 +419,7 @@ pub fn Chat.hear(mut c: Chat, heard: Heard, auto: bool, now: u64) needs { std.sy
     }
 }
 
-pub fn Chat.undo_jobs(mut c: Chat, which: Job -> bool) { for job in c.jobs { if which(job) && job.stage is .Typed { .. } { c.undone.push(job.text.clone()) } } }
+pub fn Chat.undo_jobs(mut c: Chat, which: Job -> bool) { for job in c.jobs { if which(job) && job.stage is .Typed { from } { c.undone.push(Unwanted { text: job.text.clone(), from }) } } }
 
 pub fn Chat.end_turn(mut c: Chat, trouble: str, now: u64) {
     c.settle()
@@ -433,7 +442,8 @@ priv fn Chat.weigh(mut c: Chat, question: Question, auto: bool) needs { std.sys.
     let folders: Vec<str> = [c.folder.clone()]
     if !c.ground_far && !c.ground.is_empty() { folders.push(c.ground.clone()) }
     let path = tool_target(question.tool, question.input)
-    let ruling = judge_tool(question.tool, path, Place { at: c.folder.clone(), folders })
+    let place = Place { at: c.folder.clone(), folders }
+    let ruling = if question.tool == "Grep" { judge_search(str_of(question.input, "glob"), path, place) } else { judge_tool(question.tool, path, place) }
     if ruling.risk is .Reads || (ruling.risk is .Changes && (auto || ruling.heads.all({ head => c.trusted.contains(head) }))) {
         c.link.allow(question.request, question.input)
         return
@@ -522,7 +532,7 @@ priv fn Chat.ask_first(mut c: Chat, p: TermPane, what: str, auto: bool, now: u64
     let types = job.tool == "type"
     let ruling = judge(job.text, c.place(p))
     let own = if !types { ruling.heads.clone() } else { Vec.new<str>() }
-    if types && !(ruling.risk is .Harms) && job.aim is .Some(block) { own.push("type in ${p.id}/$block") }
+    if types && !(ruling.risk is .Harms) && !job.text.contains("\n") && job.aim is .Some(block) { own.push("type in ${p.id}/$block") }
     let known = !own.is_empty() && own.all({ head => c.allowed.contains(head) })
     if (ruling.risk is .Reads && !types) || (!(ruling.risk is .Harms) && (auto || known)) {
         c.jobs[0].stage = .Ready
@@ -536,10 +546,16 @@ priv fn Chat.ask_first(mut c: Chat, p: TermPane, what: str, auto: bool, now: u64
 }
 
 pub fn ran_same(sent: str, said: Option<str>, shown: str) -> Option<bool> {
+    if said is .Some(text) { return .Some(spaced_out(text) == spaced_out(sent)) }
     let want = squeezed(sent)
-    if said is .Some(text) { return .Some(squeezed(text) == want) }
     let seen = squeezed(shown)
     if seen == want || shows_all(shown, sent, true) { .Some(true) } else if seen.is_empty() || seen.contains(want) { .None } else { .Some(false) }
+}
+
+priv fn spaced_out(text: str) -> str {
+    let out = text.clone()
+    for mark in ["\n", "\t", "\r", ";"] { out = out.replace(mark, " ") }
+    std.text.join(out.split(" ").filter({ word => !word.is_empty() }), " ")
 }
 
 priv fn squeezed(text: str) -> str {
@@ -709,9 +725,27 @@ pub fn Chat.asked(c: Chat) -> str {
 
 pub fn TermPane.program_id(p: TermPane) -> Option<u64> { if p.running is .Some(run) { .Some(run.id) } else { .None } }
 
-pub fn TermPane.take_back(mut p: TermPane, text: str) {
-    if p.asking is .Some(ask) && ask.want is .Fill(_) && ask.text == text { p.asking = .None }
+pub fn TermPane.take_back(mut p: TermPane, text: str) -> bool {
+    let had = p.held.len()
     p.held = p.held.filter { held => !(held.act is .Want(ask) && ask.want is .Fill(_) && ask.text == text) }
+    if p.asking is .Some(ask) && ask.want is .Fill(_) && ask.text == text {
+        p.asking = .None
+        return true
+    }
+    p.held.len() < had
+}
+
+pub fn TermPane.stop_unwanted(mut p: TermPane, now: u64) {
+    let .Some(job) = p.unwanted.clone() else { return }
+    for b in p.blocks {
+        if b.id < job.from { continue }
+        let same = ran_same(job.text, p.said_text(b.id), p.command_text(b))
+        if same is .None && now < job.until { return }
+        if same == .Some(true) && p.program_id() == .Some(b.id) { p.send_text("\x03") }
+        p.unwanted = .None
+        return
+    }
+    if now >= job.until || p.exit_status is .Some(_) { p.unwanted = .None }
 }
 
 priv fn TermPane.drop_refused(mut p: TermPane, text: str, from: u64) -> bool {

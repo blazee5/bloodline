@@ -271,6 +271,7 @@ priv fn Chat.lost(mut c: Chat, now: u64) needs { std.sys.Process } {
 pub fn Workspace.think(mut ws: Workspace, now: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     ws.take_handed(now)
     if ws.chats.is_empty() { return }
+    each_pane(mut ws.panes) { mut p => p.stop_unwanted(now) }
     ws.drop_chats()
     let auto = ws.setup.settings.on_its_own()
     let model = ws.setup.settings.ai_model.clone()
@@ -302,7 +303,7 @@ pub fn Workspace.think(mut ws: Workspace, now: u64) needs { std.sys.Env, std.sys
                 ws.dirty = true
             }
         }
-        ws.undo_typed(i)
+        ws.undo_typed(i, now)
         if at is .Some(p) { ws.chats[i].work(mut ws.panes[p], auto, now) } else if !ws.chats[i].jobs.is_empty() { ws.chats[i].drop_jobs() }
         if !alive || !ws.chats[i].link.flush() || (ws.chats[i].stopping > 0 && now >= ws.chats[i].stopping) {
             ws.chats[i].lost(now)
@@ -340,34 +341,35 @@ pub fn Workspace.chat_due(ws: Workspace, now: u64) -> Option<u64> {
     best
 }
 
-priv fn Workspace.undo_typed(mut ws: Workspace, i: u64) {
+priv fn Workspace.undo_typed(mut ws: Workspace, i: u64, now: u64) {
     if ws.chats[i].undone.is_empty() { return }
-    let texts = std.mem.take(mut ws.chats[i].undone)
+    let jobs = std.mem.take(mut ws.chats[i].undone)
     let .Some(p) = ws.pane_index(ws.chats[i].pane) else { return }
-    for text in texts { ws.panes[p].take_back(text) }
+    for job in jobs { if !ws.panes[p].take_back(job.text) { ws.panes[p].unwanted = .Some(Unwanted { until: now + START_NS, ..job.clone() }) } }
+    ws.panes[p].stop_unwanted(now)
 }
 
-priv fn Workspace.halt(mut ws: Workspace, i: u64) {
+priv fn Workspace.halt(mut ws: Workspace, i: u64, now: u64) {
     ws.chats[i].undo_jobs({ _ => true })
-    ws.undo_typed(i)
+    ws.undo_typed(i, now)
     let .Some(p) = ws.pane_index(ws.chats[i].pane) else { return }
     if ws.chats[i].running_block() is .Some(block) && ws.panes[p].program_id() == .Some(block) { ws.panes[p].send_text("\x03") }
 }
 
-pub fn Workspace.renew_chat(mut ws: Workspace, i: u64) {
-    ws.halt(i)
+pub fn Workspace.renew_chat(mut ws: Workspace, i: u64, now: u64) {
+    ws.halt(i, now)
     ws.chats[i].begin_anew()
 }
 
 pub fn Workspace.saw_card(mut ws: Workspace, now: u64) {
     let .Some(i) = ws.shown_chat() else { return }
-    if ws.chats[i].seen == ws.chats[i].card_of { return }
+    if !ws.focused || ws.chats[i].seen == ws.chats[i].card_of { return }
     ws.chats[i].seen = ws.chats[i].card_of.clone()
     ws.chats[i].ripe = now + RIPE_NS
 }
 
 pub fn Workspace.stop_chat(mut ws: Workspace, i: u64, now: u64) {
-    ws.halt(i)
+    ws.halt(i, now)
     ws.chats[i].stop(now)
     ws.dirty = true
 }

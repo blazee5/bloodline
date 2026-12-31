@@ -71,6 +71,7 @@ pub linear struct TermPane {
     pub asking: Option<Ask> = .None
     pub unsent: bool = false
     pub handed: Option<str> = .None
+    pub unwanted: Option<Unwanted> = .None
     pub held: Vec<Held> = []
     pub seen: Option<Seen> = .None
     pub paused: u64 = 0

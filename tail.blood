@@ -13,6 +13,7 @@ pub struct Tint {
     pub ink: Option<vt.Rgb> = .None
     pub back: Option<vt.Rgb> = .None
     pub bold: bool = false
+    pub faint: bool = false
 }
 
 pub struct Tail {
@@ -43,6 +44,7 @@ priv fn Tint.wears(mut t: Tint, style: str) -> bool {
         if part.starts_with("color:#") { t.ink = vt.osc_ext_parse_color(part["color:".len()..]) }
         if part.starts_with("background-color:#") { t.back = vt.osc_ext_parse_color(part["background-color:".len()..]) }
         if part == "font-weight:bold" { t.bold = true }
+        if part.starts_with("opacity:") { t.faint = true }
         if part == "visibility:hidden" { hidden = true }
     }
     hidden

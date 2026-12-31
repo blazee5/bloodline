@@ -92,6 +92,31 @@ test "keys and passwords are not read without a question" {
     }
 }
 
+test "a second reading of a line by the shell finds nothing that was not judged" {
+    if on_windows() { return }
+    provide { std.sys.MemFs } {
+        fill_work()?
+        assert all_are("Harms Outside", work(), [
+            "echo hi >/else/report.txt>/dev/null", "echo hi>/else/x>a.txt", "echo hi >/dev/null>/else/x", "echo hi >! /else/x", "echo hi >&! /else/x", "echo hi >& /else/x", "echo hi &>/else/x", "cat <>/else/x", "echo hi >&2>/else/x", "echo x >(touch /else/y)",
+            "cd li* && touch report.txt", "cd li*; touch x", "git checkout ':/'", "cd $$X && touch x", "link && touch x", "../else && touch x", "cd +1 && touch x", "cd work else && touch x", "python3 < /else/a.py",
+            "echo ok # Tom's note\ntouch /else/x # that's all", "echo $$'\\'' ; touch /else/x ; echo $$'\\''",
+        ]) == ""
+        assert all_are("Changes Outside", work(), ["cd li* && cat report.txt", "tr a b < ../else/report.txt", "cat <../else/report.txt", "tr a b </else/report.txt>/dev/null"]) == ""
+        assert all_are("Harms Keys", work(), ["tr a a < .env", "tr a a <.env", "cat < src/key.pem", "< .env", "tr a a < .e*", "cat <.env >a.txt", "tr a a < $$HOME/.ssh/config"]) == ""
+        assert all_are("Changes Plain", work(), [
+            "echo ok # Tom's note\ntouch proof # that's all", "echo ok # note", "echo 'a\\'b' ; touch proof ; echo '", "echo \"\\\"\" ; touch proof ; echo \\\"", "echo hi >&1file", "echo hi >a.txt>/dev/null", "cat <<< text", "python3 < a.py", "cat <", "echo hi 2>&1 >x", "sort < $$F",
+        ]) == ""
+        assert all_are("Reads Plain", work(), ["sort < a.txt", "tr a b <a.txt", "wc -l < src/token.rs", "ls 2>&1", "ls 2>&1 | head -3", "ls >/dev/null 2>&1", "ls 2>&-", "echo \"a\\\"b\"", "echo a#b", "grep '#' a.txt", "echo \"\\$$x\""]) == ""
+        assert all_are("Harms Danger", work(), [
+            "git clean -fd -enode_modules", "git clean -fd -e -n", "git clean -fd --exclude -n", "git clean -fd -- -n", "git checkout '*.txt'", "git checkout 'n*'", "git restore -sS a.txt", "git restore -s -S a.txt", "git checkout-index -af", "echo hi >!x",
+        ]) == ""
+        for text in ["python3 < a.py", "sort < /else/report.txt", "echo ok # note", "npm test # note"] { assert heads_of(text).is_empty() }
+        assert shows_keys("tr a a < .env") && !shows_keys("tr a a < a.txt")
+        for glob in [".env", "*.pem", "**/.env*", ".e*", "{a.txt,.env}", "*.env", "id_*", "src/*.key"] { assert "$glob ${judged(judge_search(glob, "", work()))}" == "$glob Harms Keys" }
+        for glob in ["", "*", "**/*", "*.rs", "src/**/*.{ts,tsx}", "!.env", "*.json"] { assert "$glob ${judged(judge_search(glob, "", work()))}" == "$glob Reads Plain" }
+    }
+}
+
 test "what is allowed once for a chat covers the same command only" {
     if on_windows() { return }
     provide { std.sys.MemFs } {

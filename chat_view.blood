@@ -538,7 +538,7 @@ pub fn Workspace.push_chat(mut ws: Workspace, i: u64, knob: ChatKnob, mut sh: ui
     ws.dirty = true
     match knob {
         .Close => ws.close_chat(now)
-        .Fresh => ws.renew_chat(i)
+        .Fresh => ws.renew_chat(i, now)
         .Beside => { if ws.chat_fits() { ws.pick_ai_place(!ws.setup.settings.ai_beside, mut sh, now) } }
         .Mode(auto) => ws.turn_mode(i, auto, mut sh, now)
         .Turn => ws.turn_mode(i, !ws.setup.settings.on_its_own(), mut sh, now)
