@@ -8,6 +8,7 @@ pub const CODE_HEAD_H: f32 = 32.0
 priv const CODE_PAD: f32 = 10.0
 priv const PART_GAP: f32 = 10.0
 priv const STEP_W: f32 = 20.0
+priv const CLING_W: f32 = 8.0
 pub const TAG_PAD: f32 = 4.0
 priv const KNOWN_MAX: u64 = 20_000
 
@@ -185,6 +186,8 @@ priv fn words_of(text: str) -> Vec<str> {
     out
 }
 
+priv fn clings(word: str) -> bool { ",.;:!?)…»”".contains(word.trim_end()) && !word.trim().is_empty() }
+
 priv struct Pen {
     left: f32
     right: f32
@@ -196,18 +199,27 @@ priv struct Pen {
 priv fn Prose.put(mut p: Prose, mut pen: Pen, text: str, bit: Bit, w: f32) {
     let tone = bit.tone
     let last = p.pieces.len()
-    if last > 0 && p.pieces[last - 1].tone == tone && p.pieces[last - 1].to == bit.to && p.pieces[last - 1].y == pen.y && tone != .Code && pen.x > pen.left {
+    if last > 0 && p.pieces[last - 1].tone == tone && p.pieces[last - 1].to == bit.to && p.pieces[last - 1].y == pen.y && pen.x > pen.left {
+        let more = if tone is .Code { w - TAG_PAD * 2.0 } else { w }
         p.pieces[last - 1].text.push(text)
-        p.pieces[last - 1].w += w
+        p.pieces[last - 1].w += more
+        pen.x += more
     } else {
         p.pieces.push(Piece { text: text.clone(), tone, x: pen.x, y: pen.y, w, to: bit.to.clone() })
+        pen.x += w
     }
-    pen.x += w
 }
 
 priv fn Pen.turn(mut pen: Pen) {
     pen.x = pen.left
     pen.y += pen.line_h
+}
+
+priv fn Prose.end_tag(mut p: Prose, space: f32) {
+    let last = p.pieces.len()
+    if last == 0 || !(p.pieces[last - 1].tone is .Code) || !p.pieces[last - 1].text.ends_with(" ") { return }
+    p.pieces[last - 1].text = std.text.trim_end(p.pieces[last - 1].text).clone()
+    p.pieces[last - 1].w -= space
 }
 
 priv fn Prose.flow(mut p: Prose, mut pen: Pen, bits: [Bit], mut r: Ruler, sh: ui.Window) needs { ui.WindowHost } {
@@ -221,9 +233,13 @@ priv fn Prose.flow(mut p: Prose, mut pen: Pen, bits: [Bit], mut r: Ruler, sh: ui
             }
             let w = r.width(word, font, sh) + pad * 2.0
             let bare = if word.ends_with(" ") { r.width(std.text.trim_end(word), font, sh) + pad * 2.0 } else { w }
-            if pen.x + bare > pen.right && pen.x > pen.left { pen.turn() }
+            let edge = if clings(word) { pen.right + CLING_W } else { pen.right }
+            if pen.x + bare > edge && pen.x > pen.left {
+                p.end_tag(r.width(" ", tone_font(.Code, r.mono), sh))
+                pen.turn()
+            }
             if pen.x == pen.left && word.trim().is_empty() && !(bit.tone is .Block) { continue }
-            if pen.x + bare <= pen.right {
+            if pen.x + bare <= edge {
                 p.put(mut pen, word, bit, w)
                 continue
             }

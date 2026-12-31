@@ -4,6 +4,7 @@ pub const TOOL_H: f32 = 28.0
 pub const PIN_H: f32 = 30.0
 priv const PIN_PT: f32 = 16.0
 priv const SCROLLBAR_W: f32 = 14.0
+priv const TOOL_FIX_W: f32 = 46.0
 priv const TOOL_AGAIN_W: f32 = 82.0
 priv const TOOL_COMMAND_W: f32 = 118.0
 priv const TOOL_OUTPUT_W: f32 = 102.0
@@ -26,6 +27,7 @@ pub enum BlockPart {
 
 @derive(Copy, Eq, Show)
 pub enum Tool {
+    Fix
     Again
     Copy(BlockPart)
 }
@@ -382,6 +384,7 @@ pub fn TermPane.tool_at(p: TermPane, x: f32, y: f32) -> Option<Tool> {
     if from_right < TOOL_OUTPUT_W { return .Some(.Copy(.Output)) }
     if from_right < TOOL_OUTPUT_W + TOOL_COMMAND_W { return .Some(.Copy(.Command)) }
     if from_right < TOOL_OUTPUT_W + TOOL_COMMAND_W + TOOL_AGAIN_W { return .Some(.Again) }
+    if b.failed() && from_right < TOOL_OUTPUT_W + TOOL_COMMAND_W + TOOL_AGAIN_W + TOOL_FIX_W { return .Some(.Fix) }
     .None
 }
 
@@ -511,6 +514,7 @@ pub fn TermPane.press_tool(mut p: TermPane, tool: Tool, now: u64) {
     let .Some(id) = p.hovered else { return }
     let .Some(b) = p.block(id) else { return }
     match tool {
+        .Fix => {}
         .Again => { let _ = p.run_again(.Some(id), now) }
         .Copy(part) => {
             p.outbox.push(.CopyText(p.block_text(b, part)))
@@ -730,7 +734,7 @@ pub fn TermPane.shown_time(p: TermPane, b: Block, w: f32) -> ShownTime {
     let text = if time.is_empty() { "" } else { "($time)" }
     let at = p.time_spot(b, text.len())
     if at is .Some((row, col)) && row == b.start && p.hovered == .Some(b.id) {
-        let tools = TOOL_RIGHT + TOOL_PAD * 2.0 + TOOL_AGAIN_W + TOOL_COMMAND_W + TOOL_OUTPUT_W + (p.end_note(b).len() + 2).to_f32() * NOTE_CHAR_W
+        let tools = TOOL_RIGHT + TOOL_PAD * 2.0 + TOOL_AGAIN_W + TOOL_COMMAND_W + TOOL_OUTPUT_W + (if b.failed() { TOOL_FIX_W } else { 0.0 }) + (p.end_note(b).len() + 2).to_f32() * NOTE_CHAR_W
         if p.state.metrics.pad_x + (col + text.len()).to_f32() * p.state.metrics.cell_w > w - tools { at = .None }
     }
     ShownTime { text, at }
@@ -829,6 +833,7 @@ priv fn draw_tools(p: TermPane, b: Block, ch: ChromePalette, w: f32, mut v: ui.V
     v.col("block_tools", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .Start, style: place }) { mut v =>
         v.row("pill", ui.Box { w: .Hug, h: .Fixed { pt: TOOL_H }, align: .Center, gap: 0.0, style: pill }) { mut v =>
             if !note.is_empty() { v.text("note", note, note_st) }
+            if failed { draw_tool(mut v, "fix", "Fix", TOOL_FIX_W, p.hot == .Some(.Fix), ch) }
             draw_tool(mut v, "again", if p.said_text(b.id) is .Some(_) { "Run again" } else { "Insert" }, TOOL_AGAIN_W, p.hot == .Some(.Again), ch)
             draw_tool(mut v, "command", if p.copied == .Some(.Command) { "Copied" } else { "Copy command" }, TOOL_COMMAND_W, p.hot == .Some(.Copy(.Command)), ch)
             draw_tool(mut v, "output", if p.copied == .Some(.Output) { "Copied" } else { "Copy output" }, TOOL_OUTPUT_W, p.hot == .Some(.Copy(.Output)), ch)

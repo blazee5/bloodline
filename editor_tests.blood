@@ -853,7 +853,7 @@ test "a real zsh line is edited with the mouse, the selection and undo, then run
         let (own, hooks) = (home.join("own")?, home.join("hooks")?)
         std.sys.Fs.make_dir_all(own)?
         assert put_startup("$hooks/.zshenv", "$ZSH_HEAD${zsh_hooks()}")
-        std.sys.write_text("$own/.zshrc", "PROMPT='T> '\nunset HISTFILE\n")?
+        std.sys.write_text("$own/.zshrc", "PROMPT='T> '\nunset HISTFILE\nzle-line-init() { return 1 }\nzle -N zle-line-init\n")?
         let env: Vec<(str, str)> = [("ZDOTDIR", hooks), ("TERM_ZDOTDIR", own.clone()), ("TERM_SIGNAL_ID", SIGNAL)]
         let ws = new_workspace(LaunchConfig {}, ("/bin/zsh", []), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
         ws.shell_env = move env

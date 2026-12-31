@@ -141,7 +141,12 @@ priv fn Workspace.on_pointer(mut ws: Workspace, ev: ui.engine.HostEvent, link: v
     }
     let under = ws.pane_under_pointer()
     if ev.kind == ui.engine.EV_DOWN && is_plain_click(ev) && under is .Some(i) && ws.panes[i].tool_at(ws.x, ws.y) is .Some(tool) {
-        ws.panes[i].press_tool(tool, now)
+        if tool is .Fix && ws.panes[i].hovered is .Some(id) {
+            ws.focus_pane(ws.panes[i].id, now)
+            ws.fix_block(id, now)
+        } else {
+            ws.panes[i].press_tool(tool, now)
+        }
         ws.dirty = true
         return
     }

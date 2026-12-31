@@ -29,7 +29,7 @@ pub fn draw_chat(ws: Workspace, i: u64, ch: ChromePalette, mut v: ui.View<u8>) {
             v.col("chat_head", ui.Box { w: .Fill, h: .Fixed { pt: CHAT_HEAD_H } }) { mut v =>
                 let b = Brush { ch, x: 0.0, y: 0.0 }
                 b.ink("Claude", spot(CHAT_PAD, 0.0, 120.0, CHAT_HEAD_H), c_ui(ch.tab_text), ui.Font.sized(15.0, ui.FACE_SEMIBOLD), mut v)
-                ws.draw_knobs(i, plan, b, [.Close, .Fresh], mut v)
+                ws.draw_knobs(i, plan, b, [.Close, .Wide, .Fresh], mut v)
                 b.edge(r.h, mut v)
             }
             v.col("chat_body", ui.Box { w: .Fill, h: .Fixed { pt: plan.body_h }, style: clip }) { mut v =>
@@ -85,6 +85,14 @@ priv fn Workspace.draw_knob(ws: Workspace, i: u64, b: Brush, knob: ChatKnob, s: 
         .Close | .Detach => {
             if over { b.box(s, c_ui(b.ch.pill_hover_bg), c_ui(b.ch.bar_border), 7.0, 1.0, mut v) }
             b.ink("×", s, c_ui(if over { b.ch.tab_text } else { b.ch.tab_muted }), ui.Font.aligned(18.0, ui.FACE_REGULAR, .Center), mut v)
+        }
+        .Wide => {
+            if over { b.box(s, c_ui(b.ch.pill_hover_bg), c_ui(b.ch.bar_border), 7.0, 1.0, mut v) }
+            let ink = c_ui(if over { b.ch.tab_text } else { b.ch.tab_muted })
+            let frame = spot(s.x + s.w * 0.5 - 8.0, s.y + s.h * 0.5 - 6.0, 16.0, 12.0)
+            let lead = if ws.chat_wide { 8.0 } else { 3.0 }
+            b.box(frame, c_ui(b.ch.bar_bg, 0.0), ink, 2.5, 1.5, mut v)
+            b.box(spot(frame.x + lead, frame.y + 3.0, 13.0 - lead, 6.0), ink, ink, 1.0, 0.0, mut v)
         }
         .Fresh => { if !c.talks.is_empty() { b.button("New chat", s, false, over, mut v) } }
         .Mode(own) => {

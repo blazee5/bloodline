@@ -27,6 +27,7 @@ priv const PRIVACY: str = "Works through Claude Code on this computer. What you 
 pub enum ChatKnob {
     Close
     Fresh
+    Wide
     Mode(bool)
     Send
     Stop
@@ -64,7 +65,7 @@ priv fn spot(x: f32, y: f32, w: f32, h: f32) -> Spot { Spot { knob: .Close, x, y
 pub fn Workspace.chat_rect(ws: Workspace) -> Option<PaneRect> {
     ws.shown_chat()?
     let room = ws.win_w - ws.side_w()
-    let w = if room < CHAT_LEAST + PANES_LEAST { room } else { std.f32.max(CHAT_LEAST, std.f32.min(CHAT_W, std.f32.floor(room * 0.45))) }
+    let w = if ws.chat_wide || room < CHAT_LEAST + PANES_LEAST { room } else { std.f32.max(CHAT_LEAST, std.f32.min(CHAT_W, std.f32.floor(room * 0.45))) }
     .Some(PaneRect { pane_id: 0, x: ws.win_w - w, y: TAB_BAR_H, w, h: std.f32.max(1.0, ws.win_h - TAB_BAR_H) })
 }
 
@@ -117,7 +118,8 @@ pub fn Workspace.chat_plan(ws: Workspace, i: u64) -> ChatPlan {
     let w = r.w - CHAT_PAD * 2.0
     let spots: Vec<(ChatKnob, Spot)> = [
         (ChatKnob.Close, spot(r.w - CHAT_PAD - KNOB_H + 8.0, (CHAT_HEAD_H - KNOB_H) * 0.5, KNOB_H, KNOB_H)),
-        (ChatKnob.Fresh, spot(r.w - CHAT_PAD - KNOB_H * 2.0 - 78.0, (CHAT_HEAD_H - KNOB_H) * 0.5, 104.0, KNOB_H)),
+        (ChatKnob.Wide, spot(r.w - CHAT_PAD - KNOB_H * 2.0 + 4.0, (CHAT_HEAD_H - KNOB_H) * 0.5, KNOB_H, KNOB_H)),
+        (ChatKnob.Fresh, spot(r.w - CHAT_PAD - KNOB_H * 3.0 - 82.0, (CHAT_HEAD_H - KNOB_H) * 0.5, 104.0, KNOB_H)),
     ]
     let about = ws.about_label(c.pane, c.about)
     let rows = std.num.clamp(c.draft.lines.len(), 1, FIELD_ROWS)
@@ -294,7 +296,9 @@ priv fn Workspace.chat_key(mut ws: Workspace, i: u64, key: i32, mods: vt.KeyMods
     let asked = !ws.chats[i].questions.is_empty() && ws.chats[i].draft.text.is_empty()
     if key == ui.engine.HOST_KEY_ENTER {
         if again { return true }
-        if mods.shift || mods.alt {
+        if mods.super_key && mods.shift {
+            ws.push_chat(i, .Wide, mut sh, now)
+        } else if mods.shift || mods.alt {
             ws.type_chat(i, "\n")
         } else if asked {
             ws.push_chat(i, .Allow, mut sh, now)
@@ -320,7 +324,7 @@ priv fn Workspace.chat_key(mut ws: Workspace, i: u64, key: i32, mods: vt.KeyMods
     }
     if key == ui.engine.HOST_KEY_UP || key == ui.engine.HOST_KEY_DOWN {
         if mods.super_key && (mods.alt || mods.shift) { return false }
-        if key == ui.engine.HOST_KEY_UP && ws.chats[i].draft.text.is_empty() { ws.recall_message(i) } else { ws.chats[i].draft.go(if mods.super_key { .All } else { .Row }, key == ui.engine.HOST_KEY_DOWN, mods.shift) }
+        if key == ui.engine.HOST_KEY_UP && ws.chats[i].draft.text.is_empty() { ws.chats[i].draft.put(ws.chats[i].asked()) } else { ws.chats[i].draft.go(if mods.super_key { .All } else { .Row }, key == ui.engine.HOST_KEY_DOWN, mods.shift) }
         return true
     }
     if key == ui.engine.HOST_KEY_PAGE_UP || key == ui.engine.HOST_KEY_PAGE_DOWN {
@@ -385,22 +389,15 @@ priv fn Workspace.last_answer(ws: Workspace, i: u64) -> str {
     ""
 }
 
-priv fn Workspace.recall_message(mut ws: Workspace, i: u64) {
-    let k = ws.chats[i].talks.len()
-    while k > 0 {
-        k -= 1
-        if ws.chats[i].talks[k].entry is .You { text, .. } {
-            ws.chats[i].draft.put(text)
-            return
-        }
-    }
-}
-
 pub fn Workspace.push_chat(mut ws: Workspace, i: u64, knob: ChatKnob, mut sh: ui.Window, now: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
     ws.dirty = true
     match knob {
         .Close => ws.close_chat(now)
         .Fresh => ws.chats[i].begin_anew()
+        .Wide => {
+            ws.chat_wide = !ws.chat_wide
+            ws.relayout(now)
+        }
         .Mode(auto) => {
             if auto != ws.setup.settings.on_its_own() { ws.pick_ai_mode(auto, mut sh, now) }
             while auto && !ws.chats[i].questions.is_empty() && !ws.chats[i].questions[0].harm { ws.chats[i].decide(true, false, "", now) }
@@ -443,6 +440,10 @@ priv fn Workspace.show_step(mut ws: Workspace, pane: u64, block: u64, now: u64) 
     let .Some(b) = ws.panes[p].block(block) else {
         ws.panes[p].tell("This command is no longer in the terminal")
         return
+    }
+    if ws.chat_wide {
+        ws.chat_wide = false
+        ws.relayout(now)
     }
     ws.focus_pane(pane, now)
     ws.panes[p].picked = .Some(block)

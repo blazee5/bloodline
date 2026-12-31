@@ -150,7 +150,7 @@ test "a low settings window scrolls, and only what is seen can be pressed" {
         ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: -640, t_ns: 0 }, link, mut sh, 1)
         assert ws.sheet is .Some(once) && once.scroll == 40.0
         for _ in 0..60 { ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: -640, t_ns: 0 }, link, mut sh, 1) }
-        assert spot_of(ws, .Theme(0)).0 == 0.0 && spot_of(ws, .Notify { up: true }).0 > 0.0
+        assert spot_of(ws, .Theme(0)).0 == 0.0 && spot_of(ws, .Model(0)).0 > 0.0
         if ws.sheet is .Some(sheet) {
             let r = ws.sheet_rect(ws.sheet_rows(sheet).view_of())
             assert r.x >= 0.0 && r.x + r.w <= ws.win_w && r.y + r.h <= ws.win_h && sheet.scroll > 0.0

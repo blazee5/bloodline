@@ -11,18 +11,45 @@ pub fn Workspace.announce(mut ws: Workspace, now: u64) needs { ui.desktop.Host, 
         if least == 0 || run.ns < least || (ws.focused && ws.panes[i].visible) { continue }
         ws.panes[i].bell = true
         ws.dirty = true
-        if ws.focused { continue }
-        match note_trouble(ws.panes[i].ended_note(run)) {
-            .None => { ws.noted = true }
-            .Some(why) => {
-                if !ws.badged && !on_windows() { std.sys.Stdio.eprintln("bloodline: no notification, the ${if on_mac() { "Dock icon" } else { "tab" }} gets a mark: $why") }
-                ws.set_badge(.Some("•"))
-            }
-        }
+        if !ws.focused { ws.send_note(ws.panes[i].ended_note(run)) }
     }
+    ws.announce_chats(least, now)
     if !ws.focused { return }
     if ws.badged { ws.set_badge(.None) }
     if ws.noted && clicked_note() is .Some(id) { ws.show_pane(id, now) }
+}
+
+priv fn Workspace.send_note(mut ws: Workspace, note: ui.desktop.Notification) needs { ui.desktop.Host, std.sys.Process, std.sys.Stdio } {
+    match note_trouble(note) {
+        .None => { ws.noted = true }
+        .Some(why) => {
+            if !ws.badged && !on_windows() { std.sys.Stdio.eprintln("bloodline: no notification, the ${if on_mac() { "Dock icon" } else { "tab" }} gets a mark: $why") }
+            ws.set_badge(.Some("•"))
+        }
+    }
+}
+
+priv fn Workspace.announce_chats(mut ws: Workspace, least: u64, now: u64) needs { ui.desktop.Host, std.sys.Process, std.sys.Stdio } {
+    for i in 0..ws.chats.len() {
+        if ws.chats[i].news.is_empty() { continue }
+        let news = std.mem.take(mut ws.chats[i].news)
+        let asks = !ws.chats[i].questions.is_empty()
+        let here = ws.chat_of(ws.active_tab) == .Some(i)
+        ws.dirty = true
+        if asks && here && !ws.chats[i].open {
+            ws.chats[i].open = true
+            ws.relayout(now)
+        }
+        if ws.focused && here { continue }
+        let .Some(p) = ws.pane_index(ws.chats[i].pane) else { continue }
+        if !here { ws.panes[p].bell = true }
+        if ws.focused || least == 0 || (!asks && now.saturating_sub(ws.chats[i].since) < least) { continue }
+        ws.send_note(ui.desktop.Notification {
+            title: "Claude: ${news}"
+            body: if asks { ui.tokens.fit(one_line(ws.chats[i].questions[0].what), NOTE_CHARS, .Right) } else { ui.tokens.fit(one_line(ws.chats[i].asked()), NOTE_CHARS, .Right) }
+            identifier: .Some("$NOTE_ID${ws.panes[p].id}")
+        })
+    }
 }
 
 priv fn TermPane.ended_note(p: TermPane, run: Run) -> ui.desktop.Notification {

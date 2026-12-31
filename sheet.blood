@@ -22,6 +22,7 @@ priv const CARD_LEAST_W: f32 = 104.0
 priv const CARDS: u64 = 5
 priv const CHIP_LEAST_W: f32 = 124.0
 priv const CHIPS: u64 = 4
+priv const MODEL_W: f32 = 74.0
 priv const THUMB_LEAST_H: f32 = 24.0
 priv const LINE_PART: f32 = 1.21
 priv const NOTIFY_STEPS: [u64; 9] = [0, 5, 10, 20, 30, 60, 120, 300, 600]
@@ -40,6 +41,8 @@ pub enum Knob {
     Notify { up: bool }
     Hotkey
     NoHotkey
+    Mind { own: bool }
+    Model(u64)
     Remove(u64)
     File
 }
@@ -178,6 +181,15 @@ pub fn Workspace.sheet_rows(ws: Workspace, sheet: Sheet) -> Vec<SheetRow> {
         out.push(SheetRow { name: "Show and hide from any app", y, h: SHEET_ROW_H, spots: at_right(w, y, keys.view_of(), KNOB_GAP) })
         y += SHEET_ROW_H
     }
+    out.push(SheetRow { name: "Claude", note: "${key_label('i', CMD)} opens it", y, h: SHEET_TITLE_H })
+    y += SHEET_TITLE_H
+    out.push(SheetRow { name: "Commands and changes", y, h: SHEET_ROW_H, spots: at_right(w, y, [(Knob.Mind { own: false }, HALF_W), (Knob.Mind { own: true }, HALF_W)], KNOB_GAP) })
+    y += SHEET_ROW_H
+    let models = ai_models().len()
+    let picks: Vec<(Knob, f32)> = []
+    for i in 0..models { picks.push((Knob.Model(i), MODEL_W)) }
+    out.push(SheetRow { name: "Model", y, h: SHEET_ROW_H, spots: at_right(w, y, picks.view_of(), KNOB_GAP) })
+    y += SHEET_ROW_H
     out.push(SheetRow { name: "Saved commands", note: "${key_label('s', CMD)} adds the last command", y, h: SHEET_TITLE_H })
     y += SHEET_TITLE_H
     for i in 0..s.commands.len() {
@@ -299,6 +311,8 @@ priv fn Workspace.sheet_key(mut ws: Workspace, code: i32, at: u64) -> Option<Kno
         .Restore => if pushed || (step != 0 && s.restore_tabs != (step > 0)) { .Some(.Restore) } else { .None }
         .Menu => if pushed || (step != 0 && s.completion_menu != (step > 0)) { .Some(.Menu) } else { .None }
         .Hotkey => if pushed { .Some(.Hotkey) } else if erased && !s.hotkey.is_empty() { .Some(.NoHotkey) } else { .None }
+        .Mind { .. } => if step != 0 { .Some(.Mind { own: step > 0 }) } else if pushed { .Some(.Mind { own: !s.on_its_own() }) } else { .None }
+        .Model(_) => if step != 0 { .Some(.Model(beside(s.model_index(), step, ai_models().len()))) } else { .None }
         .Remove(i) => if pushed || erased { .Some(.Remove(i)) } else { .None }
         _ => .None
     }
@@ -371,6 +385,8 @@ pub fn Workspace.turn(mut ws: Workspace, knob: Knob, mut sh: ui.Window, now: u64
         .Notify { up } => ws.save_value("notify-after", "${next_notify(ws.setup.settings.notify_after, up)}", mut sh, now)
         .Hotkey => { if !listens { ws.listen(true, mut sh) } }
         .NoHotkey => ws.save_text("hotkey", "", mut sh, now)
+        .Mind { own } => { if own != ws.setup.settings.on_its_own() { ws.pick_ai_mode(own, mut sh, now) } }
+        .Model(i) => ws.save_text("ai-model", ai_models()[i], mut sh, now)
         .Remove(i) => ws.remove_command(i, mut sh, now)
         .File => {
             ws.close_sheet(mut sh)
@@ -530,6 +546,8 @@ priv fn Workspace.draw_spot(ws: Workspace, sheet: Sheet, b: Brush, s: Spot, mut 
             if over { b.box(s, c_ui(b.ch.pill_hover_bg), c_ui(b.ch.bar_border), 7.0, 1.0, mut v) }
             b.ink("×", s, c_ui(if over { b.ch.tab_text } else { b.ch.tab_muted }), ui.Font.aligned(18.0, ui.FACE_REGULAR, .Center), mut v)
         }
+        .Mind { own } => b.button(if own { "On its own" } else { "Asks first" }, s, own == set.on_its_own(), over, mut v)
+        .Model(i) => b.button(model_label(ai_models()[i]), s, i == set.model_index(), over, mut v)
         .Remove(_) => b.button("Remove", s, false, over, mut v)
         .File => b.button("Open the file", s, false, over, mut v)
     }

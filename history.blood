@@ -159,6 +159,7 @@ pub fn Workspace.learn(mut ws: Workspace, i: u64, signal: vt.ContextSignal, now:
                 if text == VI_COMMAND { ws.panes[i].vi = true }
                 ws.panes[i].keymap = text
             }
+            "path" if !guest => { ws.panes[i].path = text }
             "histfile" if !guest => { ws.panes[i].history = HistorySource { file: text, live: false } }
             "lines" if !guest => { ws.panes[i].history = HistorySource { file: text, plain: true } }
             "live" if !guest => { ws.panes[i].history.live = text == "1" }

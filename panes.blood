@@ -116,6 +116,7 @@ pub linear struct Workspace {
     pub edit_settings: bool = false
     pub sheet: Option<Sheet> = .None
     pub chats: Vec<Chat>
+    pub chat_wide: bool = false
     pub ruler: Ruler = Ruler {}
     pub pulse: u64 = 0
     pub hide: bool = false

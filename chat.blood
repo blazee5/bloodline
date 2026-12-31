@@ -358,7 +358,7 @@ pub fn Chat.end_turn(mut c: Chat, trouble: str, now: u64) {
     let last = c.talks.len()
     let known = last > 0 && (c.talks[last - 1].entry is .Note { .. } || (c.talks[last - 1].entry is .Said { text, .. } && text == trouble))
     if !trouble.is_empty() && !known { c.note(trouble, .None) }
-    c.news = if trouble.is_empty() { "Done" } else { "Stopped with an error" }
+    c.news = if trouble.is_empty() { "done" } else { "stopped with an error" }
 }
 
 priv fn Chat.weigh(mut c: Chat, question: Question, auto: bool) {
@@ -372,7 +372,7 @@ priv fn Chat.weigh(mut c: Chat, question: Question, auto: bool) {
     }
     let (cuts, more) = cuts_of(question.tool, question.input)
     c.questions.push(Question { cuts, more, heads: if risk is .Harms { [] } else { [name] }, harm: risk is .Harms, ..question.clone() })
-    c.news = "Needs an answer"
+    c.news = "needs an answer"
 }
 
 pub fn Chat.decide(mut c: Chat, yes: bool, always: bool, why: str, now: u64) {
@@ -430,7 +430,7 @@ priv fn Chat.ask_first(mut c: Chat, text: str, what: str, tool: str, auto: bool,
     }
     c.questions.push(Question { request: job.request.clone(), call: job.call.clone(), tool: tool.clone(), what: what.clone(), heads: own, harm: risk is .Harms })
     c.jobs[0].stage = .Asks
-    c.news = "Needs an answer"
+    c.news = "needs an answer"
 }
 
 priv fn Chat.work_run(mut c: Chat, mut p: TermPane, auto: bool, now: u64) {
@@ -455,8 +455,9 @@ priv fn Chat.work_run(mut c: Chat, mut p: TermPane, auto: bool, now: u64) {
                 c.jobs[0].stage = .Typed { from: p.newest_mark() }
                 c.jobs[0].since = now
                 p.offer(job.text, .Again, now)
-            } else if p.running is .Some(_) || now.saturating_sub(job.since) > READY_NS {
-                c.close_job("The command was not run: the terminal is busy. ${p.view_last(1, now)}", .Failed, "the terminal is busy")
+            } else if now.saturating_sub(job.since) > READY_NS {
+                let busy = p.running is .Some(_)
+                c.close_job("The command was not run: ${if busy { "the terminal is busy" } else { "the shell does not show that it is ready" }}. ${p.view_last(1, now)}", .Failed, if busy { "the terminal is busy" } else { "the shell is not ready" })
             }
         }
         .Typed { from } => {
@@ -547,6 +548,15 @@ pub fn Chat.stop(mut c: Chat, now: u64) {
     c.questions = []
     c.later = []
     c.link.interrupt()
+}
+
+pub fn Chat.asked(c: Chat) -> str {
+    let k = c.talks.len()
+    while k > 0 {
+        k -= 1
+        if c.talks[k].entry is .You { text, .. } { return text.clone() }
+    }
+    ""
 }
 
 pub fn Chat.running_block(c: Chat) -> Option<u64> { if !c.jobs.is_empty() && c.jobs[0].stage is .Runs { block } { .Some(block) } else { .None } }

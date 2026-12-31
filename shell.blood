@@ -48,6 +48,10 @@ __blood_term_arm() {
         *'133;B'*) ;;
         *) PS1="${PS1-}\[\033]133;B\007\]" ;;
     esac
+    if [ "${__term_way-}" != "$PATH" ]; then
+        __term_way="$PATH"
+        printf '\033]3008;start=%s;path=%s\007' "$__term_id" "$(__blood_term_urlencode "$PATH")"
+    fi
     printf '\033]3008;start=%s;edit=2\007' "$__term_id"
     __blood_term_ready=1
     __blood_term_in_preexec=0
@@ -94,6 +98,10 @@ unset -f __term_forget
 
 priv const FISH_READY: str = r##"
 function __term_ready --on-event fish_prompt
+    if test "$__term_way" != "$PATH"
+        set -g __term_way "$PATH"
+        printf '\033]3008;start=%s;path=%s\007' $__term_id (string join : $PATH | string escape --style=url)
+    end
     printf '\033]3008;start=%s;edit=2\007' $__term_id
 end
 function __term_gap --on-event fish_postexec
@@ -448,6 +456,10 @@ __term_hello() {
     local live=0 file="${HISTFILE-}" map n
     [[ -o sharehistory || -o incappendhistory || -o incappendhistorytime ]] && live=1
     [[ -n "$file" ]] && file="${file:a}"
+    if [[ "${__term_way-}" != "$PATH" ]]; then
+        __term_way="$PATH"
+        __term_tell "path=$(__blood_term_urlencode "$PATH")"
+    fi
     if [[ "${__term_told-}" != "$live$file" ]]; then
         __term_told="$live$file"
         __term_live=$live
@@ -477,6 +489,11 @@ __term_hello() {
     zle -N __term_edit_end
     zle -N __term_keymap
     add-zle-hook-widget line-init __term_edit_begin
+    local -a others order=(0:__term_edit_begin)
+    zstyle -a zle-line-init widgets others
+    others=("${(@)${(@on)others}#<->:}")
+    for n in "${(@)others:#__term_edit_begin}"; do order+=("$#order:$n"); done
+    zstyle zle-line-init widgets "${(@)order}"
     add-zle-hook-widget line-finish __term_edit_end
     add-zle-hook-widget keymap-select __term_keymap
 }
