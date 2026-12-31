@@ -3,6 +3,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -Namespace Host -Name Window -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int how);'
 $app = "$(Resolve-Path bloodline.exe)"
 $failed = @()
+$others = @(Get-Process bloodline -ErrorAction SilentlyContinue | ForEach-Object Id)
 
 function Check($what, $good) {
     "$(if ($good) { 'ok  ' } else { 'FAIL' }) $what" | Tee-Object -Append look-checks.txt
@@ -101,6 +102,6 @@ Check 'the tabs are saved' (Test-Path "$env:LOCALAPPDATA\bloodline\session.json"
 & explorer.exe $app
 Start-Sleep 9
 Shot 6
-Get-Process bloodline -ErrorAction SilentlyContinue | Stop-Process
+Get-Process bloodline -ErrorAction SilentlyContinue | Where-Object Id -NotIn $others | Stop-Process
 if ($failed) { throw "failed: $($failed -join ', ')" }
 exit 0

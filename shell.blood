@@ -112,7 +112,11 @@ priv const POWERSHELL_START: str = ". ([ScriptBlock]::Create([IO.File]::ReadAllT
 priv const POWERSHELL_HOOKS: str = r##"$global:__term_id = $env:TERM_SIGNAL_ID
 Remove-Item Env:TERM_SIGNAL_ID, Env:TERM_STARTUP -ErrorAction SilentlyContinue
 $global:__term_ran = $false
+$global:__term_edits = $false
 $global:__term_error = $null
+$global:__term_code = $null
+$global:__term_rule = $null
+$global:__term_kept = $null
 $global:__term_prompt = $function:prompt
 if (-not $global:__term_prompt) { $global:__term_prompt = { "PS $($PWD.ProviderPath)> " } }
 $global:__term_read = $function:PSConsoleHostReadLine
@@ -122,13 +126,33 @@ function global:__term_newest { if ($global:Error.Count) { $global:Error[0] } }
 function global:__term_exit([bool]$ok, $code) {
     if ($global:__term_unread) { return 1 }
     if ($ok) { return 0 }
+    if (-not $code -or [object]::ReferenceEquals($code, $global:__term_code)) { return 1 }
     $newest = __term_newest
     $native = [object]::ReferenceEquals($newest, $global:__term_error) -or ($newest -is [Management.Automation.ErrorRecord] -and $newest.FullyQualifiedErrorId -match '^(NativeCommandError|ProgramExitedWithNonZeroCode)')
-    if ($native -and $code) { $code } else { 1 }
+    if ($native) { $code } else { 1 }
+}
+function global:__term_watch {
+    $global:__term_said = $null
+    $rule = (Get-PSReadLineOption).AddToHistoryHandler
+    if (-not $rule -or [object]::ReferenceEquals($rule, $global:__term_rule)) { return }
+    Set-PSReadLineOption -AddToHistoryHandler {
+        param([string]$line)
+        $answer = $rule.Invoke($line)
+        $global:__term_said = @($line, "$answer")
+        $answer
+    }.GetNewClosure()
+    $global:__term_rule = (Get-PSReadLineOption).AddToHistoryHandler
 }
 function global:__term_saves([string]$line) {
-    $rule = (Get-PSReadLineOption).AddToHistoryHandler
-    if (-not $line.StartsWith(' ') -and (-not $rule -or "$($rule.Invoke($line))" -in 'True', 'MemoryAndFile')) { 1 } else { 0 }
+    $said = $global:__term_said
+    $saves = $true
+    if ($said -and $said[0] -ceq $line) {
+        $saves = $said[1] -in 'True', 'MemoryAndFile'
+        if ($said[1] -notin 'False', 'SkipAdding') { $global:__term_kept = @($line, $saves) }
+    } elseif ($global:__term_kept -and $global:__term_kept[0] -ceq $line) {
+        $saves = $global:__term_kept[1]
+    }
+    if ($saves -and -not $line.StartsWith(' ')) { 1 } else { 0 }
 }
 function global:prompt {
     $ok = $?
@@ -140,15 +164,19 @@ function global:prompt {
         $out = __term_mark "133;D;$(__term_exit $ok $code)"
     }
     if ($PWD.Provider.Name -eq 'FileSystem' -and $PWD.ProviderPath -notmatch '[\x00-\x1f\x7f]') { $out += __term_mark "9;9;$($PWD.ProviderPath)" }
-    $out += (__term_mark '133;A') + (__term_tell 'edit=2')
+    $out += __term_mark '133;A'
+    if ($global:__term_edits) { $out += __term_tell 'edit=2' }
+    [Console]::Write($out)
     $global:LASTEXITCODE = $code
     if (-not $ok) { Write-Error 'failed' -ErrorAction Ignore }
     $said = & $global:__term_prompt
-    "$out$said$(__term_mark '133;B')"
+    "$said$(__term_mark '133;B')"
 }
 if ($global:__term_read) {
     function global:PSConsoleHostReadLine {
+        try { __term_watch } catch {}
         $line = & $global:__term_read
+        Set-StrictMode -Off
         if ("$line".Trim()) {
             try {
                 $text = if ($line.Length -gt 4000) { '' } else { [uri]::EscapeDataString($line) }
@@ -158,6 +186,7 @@ if ($global:__term_read) {
                 [void][Management.Automation.Language.Parser]::ParseInput($line, [ref]$tokens, [ref]$errors)
                 $global:__term_unread = $errors.Count -gt 0
                 $global:__term_error = __term_newest
+                if ($global:LASTEXITCODE -is [int]) { $global:LASTEXITCODE = $global:__term_code = [int]::Parse("$global:LASTEXITCODE") }
                 $global:__term_ran = $true
             } catch {}
         }
@@ -173,6 +202,7 @@ if ($global:__term_read) {
         [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
         if ($line.Length) { [Microsoft.PowerShell.PSConsoleReadLine]::Replace(0, $line.Length, '') }
     }
+    $global:__term_edits = $?
 }
 "##
 
@@ -475,7 +505,8 @@ pub fn known_shell(program: str, args: [str]) -> Option<ui.terminal.ShellKind> {
     for a in args {
         if !plain.contains(a) { return .None }
     }
-    match program_name(program) {
+    let name = program_name(program)
+    match if on_windows() { std.text.ascii_lower_str(name) } else { name } {
         "zsh" => .Some(.Zsh)
         "bash" => .Some(.Bash)
         "fish" => .Some(.Fish)

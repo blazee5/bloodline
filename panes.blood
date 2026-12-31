@@ -140,6 +140,7 @@ pub linear struct Workspace {
     pub recent: Vec<str>
     pub panel: Option<Panel>
     pub swallowed: Vec<i32>
+    pub taken: Vec<i32> = []
     pub hovered_tab_hit: TabBarHit
     pub cursor: ui.PointerCursor
     pub x: f32

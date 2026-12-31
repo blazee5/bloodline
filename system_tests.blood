@@ -50,6 +50,7 @@ test "keys that programs need stay theirs on Linux and Windows" {
 
 test "PowerShell gets its hooks from a file and keeps its own arguments" {
     assert known_shell("pwsh", ["-NoLogo"]) is .Some(.PowerShell) && known_shell("/usr/bin/pwsh", []) is .Some(.PowerShell)
+    assert known_shell("PowerShell.EXE", []) is .Some(_) == on_windows()
     assert known_shell("pwsh", ["-Command", "ls"]) is .None && known_shell("pwsh", ["-NoProfile"]) is .None
     provide { std.sys.Host } {
         provide { std.sys.MemFs } {
@@ -65,33 +66,69 @@ test "the history of PowerShell is one command per line, longer ones go on after
     assert parse_lines(std.bytes.of_str("ls\r\nGet-ChildItem |`\n  Select-Object Name\n\necho привет\n").view_of()) == ["ls", "Get-ChildItem |\n  Select-Object Name", "echo привет"]
 }
 
+priv fn powershells() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let names: Vec<str> = if on_windows() { ["pwsh.exe", "powershell.exe"] } else { ["pwsh"] }
+    let found: Vec<str> = []
+    for name in names { if std.sys.which(name, .BinaryOnly) is .Some(program) { found.push(program.clone()) } }
+    assert !found.is_empty() || !on_windows()
+    found
+}
+
+priv fn powershell_ws(program: str, own: str, user: str, link: view Mutex<Hub>) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("$own/startup.ps1", "$user$POWERSHELL_HOOKS")?
+    let ws = new_workspace(LaunchConfig {}, (program.clone(), ["-NoLogo", "-NoProfile", "-NoExit", "-Command", POWERSHELL_START]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 2000.0)
+    ws.shell_env = [("TERM_SIGNAL_ID", SIGNAL), ("TERM_STARTUP", "$own/startup.ps1")]
+    ws.signal_id = SIGNAL
+    let opened = try { ws.open_tab(link, 1)? }
+    assert opened is .Ok(_)
+    ws
+}
+
+test "a PowerShell without its line reader is never typed into" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.terminal.KittyTransferSys, ui.desktop.Host.Memory, HostWake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        for program in powershells() {
+            let sh = ui.Window.headless(.Dark)
+            let link = open_hub()?
+            defer close_hub(move link)
+            let home = std.r#test.TempDir.with_prefix("bloodline-bare")?
+            defer std.r#test.TempDir.close_quiet(move home)
+            let ws = powershell_ws(program, home.path(), "Remove-Module PSReadLine\n", link)?
+            scope {
+                let reader = fork { read_loop(0, link) }
+                while ws.panes[0].prompt_end() is .None { settle(mut ws, link, mut sh, 1) }
+                link.with { mut h =>
+                    h.stop = true
+                    h.waker.wake()
+                }
+                std.tasks.Task.join_ok(move reader)
+            }
+            assert !ws.panes[0].at_plain_prompt()
+            ws.panes[0].offer("echo offered", .Run, std.sys.Clock.now())
+            assert sent(ws.panes[0].outbox) == "" && copied(ws) == "echo offered"
+            ws.destroy(mut sh)
+        }
+    }
+}
+
 test "a real PowerShell has blocks with the right codes and keeps the prompt, the options and the history of its user" {
     provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.terminal.KittyTransferSys, ui.desktop.Host.Memory, HostWake, std.tasks.Tasks = std.tasks.PoolTasks } {
-        let names: Vec<str> = if on_windows() { ["pwsh.exe", "powershell.exe"] } else { ["pwsh"] }
-        let programs: Vec<str> = []
-        for name in names { if std.sys.which(name, .BinaryOnly) is .Some(found) { programs.push(found.clone()) } }
-        assert !programs.is_empty() || !on_windows()
-        for program in programs {
+        for program in powershells() {
             let sh = ui.Window.headless(.Dark)
             let link = open_hub()?
             defer close_hub(move link)
             let home = std.r#test.TempDir.with_prefix("bloodline-it’s")?
             defer std.r#test.TempDir.close_quiet(move home)
-            let own = home.path()
-            let user = r##"function prompt { if ($?) { "ok $LASTEXITCODE> " } else { "no $LASTEXITCODE> " } }
-Set-PSReadLineOption -HistorySaveStyle SaveNothing -HistorySavePath "$PSHOME/none" -AddToHistoryHandler { param($line) $line -notlike '*secret*' }
+            let user = r##"function prompt { $ok = $?; Write-Host 'at ' -NoNewline; if ($ok) { "ok $LASTEXITCODE> " } else { "no $LASTEXITCODE> " } }
+Set-PSReadLineOption -HistorySaveStyle SaveNothing -HistorySavePath "$PSHOME/none" -AddToHistoryHandler { param($line) if ($line -notlike '*secret*') { $true } else { $global:asked; $global:asked = $true } }
+$global:asked = $false
 "##
-            std.sys.write_text("$own/startup.ps1", "$user$POWERSHELL_HOOKS")?
-            let ws = new_workspace(LaunchConfig {}, (program.clone(), ["-NoLogo", "-NoProfile", "-NoExit", "-Command", POWERSHELL_START]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
-            ws.shell_env = [("TERM_SIGNAL_ID", SIGNAL), ("TERM_STARTUP", "$own/startup.ps1")]
-            ws.signal_id = SIGNAL
-            let opened = try { ws.open_tab(link, 1)? }
-            assert opened is .Ok(_)
+            let ws = powershell_ws(program, home.path(), user, link)?
             let exits = if on_windows() { "cmd /c exit 7" } else { "sh -c 'exit 7'" }
             scope {
                 let reader = fork { read_loop(0, link) }
                 let n: u64 = 0
-                for line in [exits.clone(), "Get-Item nope-nope", "echo secret", "if (1) {\r'two' }", "if 1 {}"] {
+                let quiet = "Write-Error no -ErrorAction Ignore"
+                for line in [exits.clone(), quiet, "Get-Item nope-nope", "echo secret", "if (1) {\r'two' }", "if 1 {}"] {
                     while !ws.panes[0].at_plain_prompt() { settle(mut ws, link, mut sh, 1) }
                     assert (try ws.panes[0].send("$line\r")) is .Ok(_)
                     n += 1
@@ -110,11 +147,11 @@ Set-PSReadLineOption -HistorySaveStyle SaveNothing -HistorySavePath "$PSHOME/non
             }
             let p = ws.panes[0]
             let codes = p.blocks.map { b => b.exit_code ?? -1 }
-            assert std.text.join(codes.map { code => "$code" }, " ") == "7 1 0 0 1 0"
-            assert p.block_text(p.blocks[0], .Command) == exits && p.block_text(p.blocks[2], .Both) == "echo secret\nsecret"
-            assert p.block_text(p.blocks[3], .Output) == "two" && p.block_text(p.blocks[5], .Both) == "echo offered\noffered"
-            assert ws.recent == [exits.clone(), "Get-Item nope-nope", "if (1) {\n'two' }", "if 1 {}", "echo offered"]
-            assert row(ws, 0, 0) == "ok > $exits" && row(ws, 0, 1) == "no 7> Get-Item nope-nope"
+            assert std.text.join(codes.map { code => "$code" }, " ") == "7 1 1 0 0 1 0"
+            assert p.block_text(p.blocks[0], .Command) == exits && p.block_text(p.blocks[3], .Both) == "echo secret\nsecret"
+            assert p.block_text(p.blocks[4], .Output) == "two" && p.block_text(p.blocks[6], .Both) == "echo offered\noffered"
+            assert ws.recent == [exits.clone(), "Write-Error no -ErrorAction Ignore", "Get-Item nope-nope", "if (1) {\n'two' }", "if 1 {}", "echo offered"]
+            assert row(ws, 0, 0) == "at ok > $exits" && row(ws, 0, 1) == "at no 7> Write-Error no -ErrorAction Ignore" && row(ws, 0, 2) == "at no 7> Get-Item nope-nope"
             ws.destroy(mut sh)
         }
     }

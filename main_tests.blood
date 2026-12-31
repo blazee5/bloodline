@@ -960,6 +960,27 @@ test "a key held down in the panel never reaches the shell after it closes" {
     }
 }
 
+test "a program never sees the release of a key that Bloodline took" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        say(mut ws, "\x1b[>11u", 1)
+        ws.panes[0].outbox.clear()
+        let up = ui.engine.HostEvent { kind: ui.engine.EV_KEY_UP, mods: 0, a: 'k', b: 0, t_ns: 0 }
+        let again = ui.engine.MOD_REPEAT
+        for ev in [key('k', CMD), key('k', CMD | again), up] { ws.on_event(ev, link, mut sh, 1) }
+        assert sent(ws.panes[0].outbox) == ""
+        for ev in [key('k', 0), letter('k'), up] { ws.on_event(ev, link, mut sh, 1) }
+        assert sent(ws.panes[0].outbox) == "\x1b[107u\x1b[107;1:3u"
+        ws.panes[0].outbox.clear()
+        for ev in [key('k', CMD), key('k', 0), letter('k'), up] { ws.on_event(ev, link, mut sh, 1) }
+        assert sent(ws.panes[0].outbox) == "\x1b[107u\x1b[107;1:3u"
+        ws.destroy(mut sh)
+    }
+}
+
 test "only plain keys and known shortcuts act while the panel is open" {
     provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
         let sh = ui.Window.headless(.Dark)

@@ -734,6 +734,24 @@ test "editing keys pressed right after Enter wait for the next prompt" {
     }
 }
 
+test "the arrows with Ctrl go to a program as they are from the moment it starts" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = line_ws(link, mut sh, "cat -v")?
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 1)
+        ws.panes[0].outbox.clear()
+        ws.on_event(key(LEFT, OPT), link, mut sh, 1)
+        assert sent(ws.panes[0].outbox) == "\x1bb"
+        learned(mut ws, ENTERED, 2)
+        ws.panes[0].outbox.clear()
+        for code in [LEFT, ui.engine.HOST_KEY_DELETE] { ws.on_event(key(code, OPT), link, mut sh, 2) }
+        assert ws.panes[0].paused > 0 && sent(ws.panes[0].outbox) == if on_mac() { "\x1bb\x1bd" } else { "\x1b[1;5D\x1b[3;5~" }
+        ws.destroy(mut sh)
+    }
+}
+
 test "Enter is never lost while a command runs" {
     provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
         let sh = ui.Window.headless(.Dark)

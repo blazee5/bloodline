@@ -64,7 +64,16 @@ pub fn Workspace.on_event(mut ws: Workspace, raw: ui.engine.HostEvent, link: vie
         ws.hover_blocks(true)
         return
     }
-    if ev.kind == ui.engine.EV_KEY && ws.shortcut(ev, link, mut sh, now) { return }
+    if ev.kind == ui.engine.EV_BLUR { ws.taken.clear() }
+    if ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_KEY_UP {
+        let ours = ws.taken.contains(ev.a)
+        if ours { ws.taken = ws.taken.filter { code => code != ev.a } }
+        if ours && ev.kind == ui.engine.EV_KEY_UP { return }
+        if ev.kind == ui.engine.EV_KEY && ws.shortcut(ev, link, mut sh, now) {
+            ws.taken.push(ev.a)
+            return
+        }
+    }
     let .Some(i) = ws.active_index() else { return }
     if ws.panes[i].picked is .Some(_) && ws.panes[i].state.overlay is .None && (ev.kind == ui.engine.EV_TEXT || ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_KEY) && !mac_mods(ev).super_key {
         ws.panes[i].picked = .None

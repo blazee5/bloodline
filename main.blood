@@ -318,6 +318,7 @@ priv fn ui_loop(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, l
         for k in 0..count {
             let ev = events.get(k)
             if ev.kind == ui.engine.EV_MODS { held = ev.mods }
+            if ev.kind == ui.engine.EV_BLUR { held = 0 }
             if ev.kind == ui.engine.EV_QUIT {
                 if !eats_quit(held) { return }
                 ev = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: held & MOD_BITS, a: 'q', b: 0, t_ns: 0 }

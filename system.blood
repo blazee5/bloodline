@@ -252,7 +252,7 @@ priv fn launch(program: str, args: [str]) needs { std.sys.Process } fails { std.
 }
 
 pub fn open_text(file: str) needs { std.sys.Process, std.sys.Stdio } {
-    let trouble = if on_mac() { launch_trouble("/usr/bin/open", ["-t", file.clone()]) } else { launch_trouble(if on_windows() { "notepad.exe" } else { "xdg-open" }, [file.clone()]) }
+    let trouble = if on_mac() { open_trouble(["-t", file.clone()]) } else { launch_trouble(if on_windows() { "notepad.exe" } else { "xdg-open" }, [file.clone()]) }
     let why = trouble ?? return
     std.sys.Stdio.eprintln("bloodline: cannot open $file: $why")
 }
@@ -275,6 +275,16 @@ pub fn open_target(target: ui.terminal.LinkTarget) needs { ui.desktop.Host, std.
         "$e"
     }
     std.sys.Stdio.eprintln("bloodline: cannot open link: $why")
+}
+
+priv fn open_trouble(args: [str]) -> Option<str> needs { std.sys.Process } {
+    let command = std.sys.command("/usr/bin/open")
+    command.args = args.to_vec()
+    try { let _ = std.sys.Process.run(command)? } catch {
+        std.sys.IoError { kind, .. } => { return .Some(std.text.show(kind)) }
+        std.sys.Nonzero { .. } => { return .Some("no app opens it") }
+    }
+    .None
 }
 
 priv fn launch_trouble(program: str, args: [str]) -> Option<str> needs { std.sys.Process } {

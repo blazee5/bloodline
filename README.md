@@ -64,7 +64,7 @@ This makes `bloodline-<version>-linux-<arch>.tar.gz`. The build needs the develo
 ./app/windows.ps1
 ```
 
-This makes `bloodline-<version>-windows-x86_64.zip`. The build needs the C++ tools of Visual Studio, a Windows SDK, Clang 16 or later in `PATH` and PowerShell 7. The script patches one header in a copy of a Blood package, [the reason is here](https://github.com/anomalyco/blood/issues/214). It is tested on Windows Server 2025, Windows 10 is not tested yet. Windows does not tell a terminal that a program hides what is typed, so do not type a password into all splits there.
+This makes `bloodline-<version>-windows-x86_64.zip`. The build needs the C++ tools of Visual Studio, a Windows SDK, Clang 16 or later in `PATH` and PowerShell 7. The script patches one header in a copy of a Blood package, [the reason is here](https://github.com/anomalyco/blood/issues/214). It is tested on Windows Server 2025, Windows 10 is not tested yet. `./app/windows.ps1 -Test` runs the tests, they need Git for Windows in `C:\Program Files\Git`. Windows does not tell a terminal that a program hides what is typed, so do not type a password into all splits there.
 
 ## Keys
 
@@ -100,8 +100,8 @@ Bloodline adds its hooks when it starts a shell. It does not change your `.zshrc
 Measured on an Apple M5 Pro with macOS, version 0.12.0. Size and tests are for 0.13.0:
 
 - **Output:** 139 MB/s, the median of six runs, 120 MiB of colored text through a real PTY.
-- **Size:** 4.7 MB binary, 7,694 lines of Blood and 5,166 lines of tests.
-- **Tests:** 158, among them sessions in a real zsh, bash and PowerShell.
+- **Size:** 4.7 MB binary, 7,720 lines of Blood and 5,242 lines of tests.
+- **Tests:** 161, among them sessions in a real zsh, bash and PowerShell.
 
 ## Status
 
