@@ -8,3 +8,5 @@
 *.obj
 /bloodline
 /Bloodline.app/
+*.tar.gz
+*.zip

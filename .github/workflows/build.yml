@@ -1,0 +1,123 @@
+name: build
+
+on:
+  push:
+    branches: [main, linux-windows]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD: "0.0.28"
+  WGPU: "v29.0.1.1"
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            arch: x86_64
+            blood: linux-x86_64
+            blood_sha: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+            wgpu_sha: 95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+            cpu: x86-64-v3
+          - os: ubuntu-22.04-arm
+            arch: aarch64
+            blood: linux-arm64
+            blood_sha: 657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce
+            wgpu_sha: 015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a
+            cpu: generic
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      BLOOD_CPU: ${{ matrix.cpu }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Packages
+        run: |
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc >/dev/null
+          echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-20 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-20 lld-20 zsh fish xvfb openbox xdotool imagemagick mesa-vulkan-drivers fonts-dejavu-core \
+            libxcb1-dev libxcb-randr0-dev libxcb-xkb-dev libxcb-cursor-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libharfbuzz-dev libfreetype-dev libfontconfig-dev libdbus-1-dev libnotify-bin xdg-utils
+          echo "/usr/lib/llvm-20/bin" >> "$GITHUB_PATH"
+      - name: Blood and wgpu
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo blood.tgz "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-${{ matrix.blood }}.tar.gz"
+          echo "${{ matrix.blood_sha }}  blood.tgz" | sha256sum -c
+          mkdir blood && tar xzf blood.tgz -C blood
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+          curl -fsSLo wgpu.zip "https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU/wgpu-linux-${{ matrix.arch }}-release.zip"
+          echo "${{ matrix.wgpu_sha }}  wgpu.zip" | sha256sum -c
+          mkdir wgpu && unzip -q wgpu.zip -d wgpu
+          sudo mkdir -p /usr/local/include/webgpu
+          sudo cp wgpu/include/webgpu/*.h /usr/local/include/webgpu/
+          sudo cp wgpu/lib/libwgpu_native.a /usr/local/lib/
+      - run: blood check
+      - run: blood test
+      - run: sh app/linux.sh
+      - name: Window
+        run: |
+          export DISPLAY=:7 XDG_RUNTIME_DIR="$RUNNER_TEMP/run"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          Xvfb :7 -screen 0 1280x800x24 & sleep 1
+          openbox & sleep 1
+          ./bloodline --fresh -- bash > window.log 2>&1 & sleep 5
+          xdotool type --delay 40 'ls LICENSE'; xdotool key Return; sleep 1
+          xdotool type --delay 40 'ls nope'; xdotool key Return; sleep 1
+          import -window root window.png
+          cat window.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: linux-${{ matrix.arch }}
+          path: |
+            bloodline-*.tar.gz
+            window.png
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      BLOOD_CPU: x86-64-v3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Blood
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\blood.zip"
+          curl.exe -fsSLo $zip "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD/blood-$env:BLOOD-windows-x86_64.zip"
+          if ((Get-FileHash $zip).Hash -ne '096AB95093B94792736121437F43F5EED7A240D14030196C126DB79DD1F6AA0B') { throw 'sha256' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\blood"
+          $exe = Get-ChildItem "$env:RUNNER_TEMP\blood" -Recurse -Filter blood.exe | Select-Object -First 1
+          $exe.DirectoryName | Out-File -Append $env:GITHUB_PATH
+          'C:\Program Files\LLVM\bin' | Out-File -Append $env:GITHUB_PATH
+      - run: blood check
+      - name: Build
+        shell: pwsh
+        run: ./app/windows.ps1
+      - name: Window
+        if: always()
+        shell: pwsh
+        run: ./.github/look.ps1
+      - name: Tests
+        run: blood test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: windows-x86_64
+          path: |
+            bloodline-*.zip
+            look-*.png
+            look-*.txt

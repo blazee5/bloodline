@@ -240,7 +240,7 @@ pub fn draw_menu(ws: Workspace, p: Panel, ch: ChromePalette, mut v: ui.View<u8>)
             v.spacer("fill", .Hug, .Fill)
             v.rect("keys_line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line })
             v.row("keys", ui.Box { w: .Fill, h: .Fixed { pt: MENU_FOOT_H - 1.0 }, align: .Center, pad: ui.Insets.xy(PANEL_PAD, 0.0) }) { mut v =>
-                v.text("keys", "⇥ next    ↩ insert    esc close", quiet)
+                v.text("keys", "${key_label(ui.engine.HOST_KEY_TAB, 0)} next    ${key_label(ui.engine.HOST_KEY_ENTER, 0)} insert    esc close", quiet)
                 v.spacer("gap", .Fill, .Hug)
                 v.text("count", "${p.at + 1} / ${p.hits.len()}", quiet)
             }

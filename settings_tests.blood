@@ -501,7 +501,7 @@ test "options given at the start stay in charge until the user picks something e
         }
         ws.destroy(mut sh)
         let cfg = parse_args(["--theme", "light", "--font-size", "19"])?
-        let other = new_workspace(cfg, ("/bin/sh", []), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
+        let other = new_workspace(cfg, (posix_shell(), []), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
         assert other.given.theme && other.given.size && !other.given.font
         other.destroy(mut sh)
     }

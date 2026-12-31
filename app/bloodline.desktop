@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Bloodline
+Comment=A fast terminal with command blocks
+Exec=bloodline
+Icon=bloodline
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=shell;prompt;command;terminal;
+StartupWMClass=bloodline

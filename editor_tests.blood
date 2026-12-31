@@ -420,7 +420,7 @@ test "outside the shell's editor the same keys do what other terminals send" {
         say(mut ws, "\x1b[?1049l\x1b[>11u", 1)
         ws.panes[0].outbox.clear()
         press(mut ws, LEFT, CMD, link, mut sh)
-        assert sent(ws.panes[0].outbox) == "\x1b[1;9D"
+        assert sent(ws.panes[0].outbox) == if on_mac() { "\x1b[1;9D" } else { "\x1b[H" }
         ws.panes[0].outbox.clear()
         learned(mut ws, EDITS, 1)
         press(mut ws, LEFT, CMD, link, mut sh)

@@ -110,7 +110,7 @@ pub fn mac_label(code: i32, mods: u32) -> str {
     if (mods & OPT) != 0 { out.push("⌥") }
     if (mods & SHIFT) != 0 { out.push("⇧") }
     if (mods & CMD) != 0 { out.push("⌘") }
-    out.push(if code == ui.engine.HOST_KEY_ENTER { "↩" } else if code == ui.engine.HOST_KEY_UP { "↑" } else { letter_of(code) })
+    out.push(if code == ui.engine.HOST_KEY_ENTER { "↩" } else if code == ui.engine.HOST_KEY_UP { "↑" } else if code == ui.engine.HOST_KEY_TAB { "⇥" } else { letter_of(code) })
     out
 }
 
@@ -140,21 +140,28 @@ pub fn program_name(program: str) -> str {
 
 priv fn letter_of(code: i32) -> str { std.text.from_scalar((if code >= 'a' && code <= 'z' { code - 32 } else { code }).to_u32()) }
 
-priv fn own_dir(given: str, mac: str, linux: str, windows: str) -> str needs { std.sys.Env } {
-    if on_windows() {
-        let base = std.sys.Env.var_non_empty(windows) ?? return ""
-        return "$base\\bloodline"
-    }
-    if !on_mac() && std.sys.Env.var_non_empty(given) is .Some(base) && base.starts_with("/") { return "$base/bloodline" }
-    let home = std.sys.home_dir() ?? return ""
-    "$home/${if on_mac() { mac } else { linux }}/bloodline"
+priv struct Places {
+    given: str
+    mac: str
+    linux: str
+    windows: str
 }
 
-pub fn config_dir() -> str needs { std.sys.Env } { own_dir("XDG_CONFIG_HOME", ".config", ".config", "APPDATA") }
+priv fn own_dir(p: Places) -> str needs { std.sys.Env } {
+    if on_windows() {
+        let base = std.sys.Env.var_non_empty(p.windows) ?? return ""
+        return "$base\\bloodline"
+    }
+    if !on_mac() && std.sys.Env.var_non_empty(p.given) is .Some(base) && base.starts_with("/") { return "$base/bloodline" }
+    let home = std.sys.home_dir() ?? return ""
+    "$home/${if on_mac() { p.mac } else { p.linux }}/bloodline"
+}
 
-pub fn state_dir() -> str needs { std.sys.Env } { own_dir("XDG_STATE_HOME", "Library/Application Support", ".local/state", "LOCALAPPDATA") }
+pub fn config_dir() -> str needs { std.sys.Env } { own_dir(Places { given: "XDG_CONFIG_HOME", mac: ".config", linux: ".config", windows: "APPDATA" }) }
 
-pub fn cache_dir() -> str needs { std.sys.Env } { own_dir("XDG_CACHE_HOME", "Library/Caches", ".cache", "LOCALAPPDATA") }
+pub fn state_dir() -> str needs { std.sys.Env } { own_dir(Places { given: "XDG_STATE_HOME", mac: "Library/Application Support", linux: ".local/state", windows: "LOCALAPPDATA" }) }
+
+pub fn cache_dir() -> str needs { std.sys.Env } { own_dir(Places { given: "XDG_CACHE_HOME", mac: "Library/Caches", linux: ".cache", windows: "LOCALAPPDATA" }) }
 
 pub fn resolve_shell() -> (str, Vec<str>) needs { std.sys.Env, std.sys.Fs } {
     if on_windows() { return (std.sys.which("pwsh.exe", .BinaryOnly) ?? "powershell.exe", ["-NoLogo"]) }

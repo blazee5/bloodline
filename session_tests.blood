@@ -28,7 +28,7 @@ test "tabs, splits, folders and the zoom come back" {
         old.toggle_zoom(1)
         let saved = std.json.decode<Saved>(std.json.encode(old.snapshot())) catch { std.json.Bad { .. } => Saved {} }
         assert saved == old.snapshot() && saved.tabs.len() == 2 && saved.tabs[0].zoomed && saved.active_tab == 0
-        let ws = new_workspace(LaunchConfig {}, ("/bin/sh", ["-c", "pwd; sleep 60"]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
+        let ws = new_workspace(LaunchConfig {}, (posix_shell(), ["-c", "pwd; sleep 60"]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
         ws.cwd = "/usr/lib"
         ws.restore(link2, saved, 1)
         assert ws.snapshot().tabs == saved.tabs && ws.active_tab == 0 && ws.tabs[0].active_pane == old.tabs[0].active_pane
@@ -67,7 +67,7 @@ test "a tab that lost a split or its last pane is put together from what is left
         old.destroy(mut sh)
         let link2 = open_hub()?
         defer close_hub(move link2)
-        let ws = new_workspace(LaunchConfig {}, ("/bin/sh", ["-c", "sleep 60"]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
+        let ws = new_workspace(LaunchConfig {}, (posix_shell(), ["-c", "sleep 60"]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
         ws.cwd = "/gone/too"
         ws.restore(link2, Saved { active_tab: 1, ..saved }, 1)
         assert ws.panes.len() == 1 && ws.active_tab == 0
@@ -83,12 +83,12 @@ test "damaged tabs are not opened" {
         defer close_hub(move link)
         for ids in [(1u64, 1u64, 3u64), (1, 2, 2), (0, 1, 2), (1, 2, std.u64.MAX)] {
             let root = SplitNode.Split { id: ids.2, dir: .Vertical, ratio: 0.5, first: .Leaf { pane_id: ids.0 }, second: .Leaf { pane_id: ids.1 } }
-            let ws = new_workspace(LaunchConfig {}, ("/bin/sh", ["-c", "sleep 60"]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
+            let ws = new_workspace(LaunchConfig {}, (posix_shell(), ["-c", "sleep 60"]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
             ws.restore(link, Saved { tabs: [SavedTab { root, active_pane: 1 }] }, 1)
             assert ws.tabs.is_empty() && ws.panes.len() == 0
             ws.destroy(mut sh)
         }
-        let ws = new_workspace(LaunchConfig {}, ("/bin/sh", ["-c", "sleep 60"]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
+        let ws = new_workspace(LaunchConfig {}, (posix_shell(), ["-c", "sleep 60"]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
         ws.restore(link, Saved { tabs: [SavedTab { root: .Split { id: 9, dir: .Vertical, ratio: 0.5, first: .Leaf { pane_id: 7 }, second: .Leaf { pane_id: 2 } }, active_pane: 1 }, SavedTab { root: .Leaf { pane_id: 3 }, active_pane: 3 }], active_tab: 1 }, 1)
         assert ws.next_id == 10 && ws.tabs[0].active_pane == 7 && ws.active_tab == 1
         ws.destroy(mut sh)
@@ -180,7 +180,7 @@ test "a failed save is tried again, and a tab that cannot start does not move th
         let sh = ui.Window.headless(.Dark)
         let link = open_hub()?
         defer close_hub(move link)
-        let ws = new_workspace(LaunchConfig { cwd: "/nonexistent" }, ("/bin/sh", ["-c", "sleep 60"]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
+        let ws = new_workspace(LaunchConfig { cwd: "/nonexistent" }, (posix_shell(), ["-c", "sleep 60"]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
         let tabs: Vec<SavedTab> = []
         for id in 1u64..4 { tabs.push(SavedTab { root: .Leaf { pane_id: id }, active_pane: id }) }
         ws.restore(link, Saved { active_tab: 1, tabs, panes: [SavedPane { id: 2, cwd: "/usr/lib" }, SavedPane { id: 3, cwd: "/usr" }] }, 1)

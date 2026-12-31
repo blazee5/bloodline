@@ -19,5 +19,14 @@ Package {
         Grant { source: .Blood, via: ["ui.terminal", "http", "tls"], caps: [.Fs] }
         Grant { source: .Blood, via: ["ui.terminal", "http", "tls.io"], caps: [.Fs, .Net] }
     ]
-    ffi: Ffi { symbols: ["blood_ui_post_event", "objc_getClass", "sel_registerName", "objc_msgSend", "AttachConsole", "FreeConsole", "GetForegroundWindow", "FlashWindow"] }
+    windows: Windows {
+        icon: "app/icon.ico"
+        product: "Bloodline"
+        description: "Bloodline terminal"
+        copyright: "MIT License"
+    }
+    ffi: Ffi {
+        symbols: ["blood_ui_post_event", "objc_getClass", "sel_registerName", "objc_msgSend", "AttachConsole", "FreeConsole", "GetForegroundWindow", "FlashWindow"]
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
 }

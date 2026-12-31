@@ -63,8 +63,10 @@ test "wait rounds up so a frame is never early" {
     assert wait_ms(0, .None) == IDLE_MS
 }
 
+priv fn posix_shell() -> str { if on_windows() { "C:\\Program Files\\Git\\usr\\bin\\sh.exe" } else { "/bin/sh" } }
+
 priv fn open_ws(link: view Mutex<Hub>, script: str, mut sh: ui.Window) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
-    let ws = new_workspace(LaunchConfig {}, ("/bin/sh", ["-c", script.clone()]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
+    let ws = new_workspace(LaunchConfig {}, (posix_shell(), ["-c", script.clone()]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
     ws.signal_id = SIGNAL
     let opened = try { ws.open_tab(link, 1)? }
     if opened is .Err(e) {
@@ -1157,7 +1159,7 @@ test "a restarted pane forgets the screen modes the old program left" {
         let sh = ui.Window.headless(.Dark)
         let link = open_hub()?
         defer close_hub(move link)
-        let ws = new_workspace(LaunchConfig { hold: true }, ("/bin/sh", ["-c", "printf '\\033[>11u\\033[?1000h\\033[?1049h\\033[>11u'"]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
+        let ws = new_workspace(LaunchConfig { hold: true }, (posix_shell(), ["-c", "printf '\\033[>11u\\033[?1000h\\033[?1049h\\033[>11u'"]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
         let opened = try { ws.open_tab(link, 1)? }
         assert opened is .Ok(_)
         scope {
