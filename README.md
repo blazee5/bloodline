@@ -25,8 +25,9 @@ No account, no AI, no telemetry. The program itself never asks for network acces
 
 ## Download
 
-Builds for Linux and Windows are on the [releases page](https://github.com/blazee5/bloodline/releases/latest). On a Mac, [build it yourself](#build), it takes one command.
+Builds are on the [releases page](https://github.com/blazee5/bloodline/releases/latest).
 
+- **macOS** 15 or later, Apple silicon: open the dmg and drag Bloodline to Applications. The app is not signed by an Apple developer, so macOS stops the first start. Open System Settings, Privacy & Security, and click Open Anyway.
 - **Linux**, x86-64 or arm64, glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36), a Vulkan driver: unpack the archive and run `sh install.sh`. It puts the program, its icon and a menu entry into `~/.local`.
 - **Windows** 10 or 11, x86-64: unpack the zip and start `bloodline.exe`. The program is not signed, so SmartScreen asks before the first start. If Windows says that `VCRUNTIME140.dll` is missing, install the [Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
 
@@ -48,7 +49,7 @@ sh app/build.sh
 open Bloodline.app
 ```
 
-The script also leaves a plain `./bloodline` binary, which takes a command to run: `./bloodline -- htop`. Notifications need `Bloodline.app`. The app is signed ad hoc, so it is meant for the machine that built it.
+The script also leaves a plain `./bloodline` binary, which takes a command to run: `./bloodline -- htop`. Notifications need `Bloodline.app`. An app you build yourself starts without questions. `sh app/dmg.sh` makes `bloodline-<version>-macos-arm64.dmg`.
 
 **Linux, Wayland or X11, x86-64 or arm64**
 

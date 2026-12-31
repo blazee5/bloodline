@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [main, linux-windows]
+    branches: [main, linux-windows, mac-dmg]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -85,6 +85,45 @@ jobs:
           path: |
             bloodline-*.tar.gz
             window.png
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Blood
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo blood.tgz "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-macos-arm64.tar.gz"
+          echo "67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1  blood.tgz" | shasum -a 256 -c
+          mkdir blood && tar xzf blood.tgz -C blood
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood check
+      - run: sh app/dmg.sh
+      - name: Window
+        run: |
+          hdiutil attach -quiet bloodline-*.dmg
+          ditto /Volumes/Bloodline/Bloodline.app /Applications/Bloodline.app
+          app=/Applications/Bloodline.app
+          codesign --verify --deep --strict $app
+          $app/Contents/MacOS/bloodline --version | tee look-version.txt
+          $app/Contents/MacOS/bloodline --headless-screenshot look-headless.png -- /bin/zsh -fc 'ls LICENSE; ls nope'
+          open /Volumes/Bloodline; sleep 5
+          screencapture -x look-disk.png
+          open $app --args --fresh -- /bin/sh -c 'ls /Applications | head -5; sleep 60'; sleep 6
+          screencapture -x look-window.png
+          pgrep -x bloodline
+      - run: blood test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: macos-arm64
+          path: |
+            bloodline-*.dmg
+            look-*.png
+            look-version.txt
 
   windows:
     runs-on: windows-2025
