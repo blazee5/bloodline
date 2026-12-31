@@ -285,7 +285,7 @@ test "split tree keeps every pane reachable" {
 test "quiet labels stay readable in every theme" {
     for theme in THEMES {
         let ch = theme.chrome()
-        for back in [ch.bar_bg, ch.pill_bg, ch.tab_active_bg, ch.tab_hover_bg, theme.terminal_theme().bg] {
+        for back in [ch.bar_bg, ch.tab_active_bg, ch.tab_hover_bg, theme.terminal_theme().bg] {
             assert ui.terminal.srgb_contrast_ratio(ch.tab_muted, back) >= 4.5
         }
     }
@@ -297,12 +297,10 @@ test "tab bar hits match what is drawn" {
     assert hit_test_tab_bar(m, 100.0, 16.0) == .Tab(0)
     assert hit_test_tab_bar(m, 80.0 + m.tab_w - 8.0, 16.0) == .CloseTab(0)
     assert hit_test_tab_bar(m, m.new_tab_x + 10.0, 16.0) == .NewTab
-    assert hit_test_tab_bar(m, m.theme_x + 20.0, 16.0) == .CycleTheme
     assert hit_test_tab_bar(m, m.zoom_x + 20.0, 16.0) == .ResetZoom
     assert m.zoom_x == 972.0
     let narrow = compute_tab_bar_metrics(480.0, 2, 0, false)
     assert narrow.tab_w > 76.0 && narrow.new_tab_x + 34.0 < narrow.split_r_x
-    assert hit_test_tab_bar(narrow, narrow.theme_x + 20.0, 16.0) == .CycleTheme
     for active in 0..30 {
         let m = compute_tab_bar_metrics(480.0, 30, active, true)
         assert m.first <= active && active < m.first + m.shown && m.first + m.shown <= 30

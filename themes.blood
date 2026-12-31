@@ -26,7 +26,6 @@ pub struct ChromePalette {
     pub bell: vt.Rgb,
     pub divider: vt.Rgb,
     pub divider_active: vt.Rgb,
-    pub pill_bg: vt.Rgb,
     pub pill_hover_bg: vt.Rgb,
     pub danger: vt.Rgb,
     pub is_light: bool,
@@ -139,7 +138,6 @@ pub fn chrome_from(bg: vt.Rgb, fg: vt.Rgb, accent: vt.Rgb, base: ChromePalette) 
         accent
         divider: mix(bg, fg, 0.14)
         divider_active: accent
-        pill_bg: mix(bg, fg, 0.08)
         pill_hover_bg
         ..base
     }
@@ -280,7 +278,6 @@ pub fn ThemePreset.chrome(p: ThemePreset) -> ChromePalette {
             bell: rgb(245, 178, 86),
             divider: rgb(40, 44, 58),
             divider_active: rgb(235, 94, 108),
-            pill_bg: rgb(28, 31, 41),
             pill_hover_bg: rgb(38, 42, 56),
             danger: rgb(240, 104, 114),
             is_light: false,
@@ -296,7 +293,6 @@ pub fn ThemePreset.chrome(p: ThemePreset) -> ChromePalette {
             bell: rgb(249, 226, 175),
             divider: rgb(49, 50, 68),
             divider_active: rgb(203, 166, 247),
-            pill_bg: rgb(36, 37, 54),
             pill_hover_bg: rgb(54, 56, 76),
             danger: rgb(243, 139, 168),
             is_light: false,
@@ -312,7 +308,6 @@ pub fn ThemePreset.chrome(p: ThemePreset) -> ChromePalette {
             bell: rgb(224, 175, 104),
             divider: rgb(41, 46, 66),
             divider_active: rgb(122, 162, 247),
-            pill_bg: rgb(31, 35, 53),
             pill_hover_bg: rgb(43, 49, 72),
             danger: rgb(247, 118, 142),
             is_light: false,
@@ -328,7 +323,6 @@ pub fn ThemePreset.chrome(p: ThemePreset) -> ChromePalette {
             bell: rgb(250, 189, 47),
             divider: rgb(60, 56, 54),
             divider_active: rgb(254, 128, 25),
-            pill_bg: rgb(46, 44, 43),
             pill_hover_bg: rgb(60, 56, 54),
             danger: rgb(251, 73, 52),
             is_light: false,
@@ -344,7 +338,6 @@ pub fn ThemePreset.chrome(p: ThemePreset) -> ChromePalette {
             bell: rgb(191, 135, 0),
             divider: rgb(216, 221, 229),
             divider_active: rgb(207, 34, 46),
-            pill_bg: rgb(232, 236, 242),
             pill_hover_bg: rgb(220, 226, 235),
             danger: rgb(207, 34, 46),
             is_light: true,
