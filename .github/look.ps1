@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -Namespace Host -Name Window -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int how);'
 $app = "$(Resolve-Path bloodline.exe)"
 $failed = @()
 
@@ -18,6 +19,14 @@ function Shot($name) {
 function Keys($text, $wait = 1200) {
     [System.Windows.Forms.SendKeys]::SendWait($text)
     Start-Sleep -Milliseconds $wait
+}
+
+function Load($process) {
+    $process.Refresh()
+    $before = $process.TotalProcessorTime.TotalMilliseconds
+    Start-Sleep 5
+    $process.Refresh()
+    [int](($process.TotalProcessorTime.TotalMilliseconds - $before) / 50)
 }
 
 function Wait-For($seconds, $what) {
@@ -60,13 +69,15 @@ Keys '^+r'
 Keys 'date'
 Shot 3
 Keys '{ESC}'
-Start-Sleep 3
-$window.Refresh()
-$before = $window.TotalProcessorTime.TotalMilliseconds
-Start-Sleep 10
-$window.Refresh()
-$busy = [int](($window.TotalProcessorTime.TotalMilliseconds - $before) / 100)
-"idle: $busy% of one core, memory: $([int]($window.WorkingSet64 / 1MB)) MB" | Tee-Object -Append look-checks.txt
+Start-Sleep 5
+$shown = Load $window
+[void][Host.Window]::ShowWindow($window.MainWindowHandle, 6)
+Start-Sleep 6
+$hidden = Load $window
+[void][Host.Window]::ShowWindow($window.MainWindowHandle, 9)
+Start-Sleep 1
+"idle: $shown% of one core in front, $hidden% minimized, memory: $([int]($window.WorkingSet64 / 1MB)) MB" | Tee-Object -Append look-checks.txt
+Check 'a minimized window rests' ($hidden -le 3)
 Check 'it is still open' (-not $window.HasExited)
 Keys '%{F4}' 2000
 Check 'Alt+F4 closes it' ($window.WaitForExit(5000))
@@ -92,3 +103,4 @@ Start-Sleep 9
 Shot 6
 Get-Process bloodline -ErrorAction SilentlyContinue | Stop-Process
 if ($failed) { throw "failed: $($failed -join ', ')" }
+exit 0

@@ -171,6 +171,7 @@ priv fn told_all(mut ws: Workspace) {
 }
 
 test "a password never reaches a pane that shows what is typed" {
+    if on_windows() { return }
     provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
         let sh = ui.Window.headless(.Dark)
         let link = open_hub()?

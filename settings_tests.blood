@@ -66,7 +66,7 @@ test "the file made for the user says what it does and every line of it works" {
     assert read(text) == Settings {} && read("") == Settings {}
     let all = read(opened(text))
     assert all.theme == "blood-dark" && all.font_size == .Some(DEFAULT_FONT_PT) && all.restore_tabs && all.notify_after == Settings {}.notify_after
-    assert all.commands == [SavedCommand { name: "Disk usage", run: "du -sh *" }]
+    assert all.commands == [SavedCommand { name: "Disk usage", run: if on_windows() { "Get-PSDrive C" } else { "du -sh *" } }]
     assert all.font == default_font() && all.themes.len() == 1 && all.themes[0].name == "Paper" && all.themes[0].accent == "#c2410c"
     for theme in builtin_themes() { assert text.contains(theme.key) }
     assert SavedCommand { name: "a\nb", run: "ls" }.label() == SavedCommand { name: "a ↵ b", run: "ls" }.label()

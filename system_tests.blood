@@ -113,9 +113,8 @@ Set-PSReadLineOption -HistorySaveStyle SaveNothing -HistorySavePath "$PSHOME/non
             assert std.text.join(codes.map { code => "$code" }, " ") == "7 1 0 0 1 0"
             assert p.block_text(p.blocks[0], .Command) == exits && p.block_text(p.blocks[2], .Both) == "echo secret\nsecret"
             assert p.block_text(p.blocks[3], .Output) == "two" && p.block_text(p.blocks[5], .Both) == "echo offered\noffered"
-            assert ws.recent == [exits, "Get-Item nope-nope", "if (1) {\n'two' }", "if 1 {}", "echo offered"]
-            let seen = p.state.term.row_text(1)
-            assert seen.starts_with("no 7> Get-Item")
+            assert ws.recent == [exits.clone(), "Get-Item nope-nope", "if (1) {\n'two' }", "if 1 {}", "echo offered"]
+            assert row(ws, 0, 0) == "ok > $exits" && row(ws, 0, 1) == "no 7> Get-Item nope-nope"
             ws.destroy(mut sh)
         }
     }

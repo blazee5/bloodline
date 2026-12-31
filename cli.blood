@@ -241,13 +241,17 @@ pub fn usage_text() -> str {
       The command stays at the top while its output is scrolled, click it to go there.
       Tabs, splits, their folders and the window size come back at the next start. Closing
       the last tab clears them. A second window, --cwd and COMMAND leave them alone,
-      restore-tabs = false turns this off.
+      restore-tabs = false turns this off.${password_help()}
     """
 }
 
 priv fn shortcuts_text() -> str { if on_mac() { MAC_KEYS } else { PC_KEYS } }
 
 priv fn settings_place() -> str { if on_windows() { "%APPDATA%\\bloodline\\settings.toml" } else if on_mac() { "~/.config/bloodline/settings.toml" } else { "~/.config/bloodline/settings.toml (or in XDG_CONFIG_HOME)" } }
+
+priv fn password_help() -> str {
+    if on_windows() { "\n  Windows does not tell that a program hides what is typed: stop typing into all splits before a password." } else { "" }
+}
 
 priv fn note_help() -> str {
     if on_mac() { return "Bloodline.app sends a notification and the plain binary marks its Dock icon" }

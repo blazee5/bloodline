@@ -55,7 +55,7 @@ This makes `bloodline-<version>-linux-<arch>.tar.gz` with an `install.sh` that p
 ./app/windows.ps1
 ```
 
-This makes `bloodline-<version>-windows-x86_64.zip`. The build needs the C++ tools of Visual Studio, a Windows SDK, Clang 16 or later in `PATH` and PowerShell 7. The script patches one header in a copy of a Blood package, [the reason is here](https://github.com/anomalyco/blood/issues/214). The program is not signed, so SmartScreen asks before the first start. It is tested on Windows Server 2025, Windows 10 is not tested yet.
+This makes `bloodline-<version>-windows-x86_64.zip`. The build needs the C++ tools of Visual Studio, a Windows SDK, Clang 16 or later in `PATH` and PowerShell 7. The script patches one header in a copy of a Blood package, [the reason is here](https://github.com/anomalyco/blood/issues/214). The program is not signed, so SmartScreen asks before the first start. It is tested on Windows Server 2025, Windows 10 is not tested yet. Windows does not tell a terminal that a program hides what is typed, so do not type a password into all splits there.
 
 ## Keys
 
