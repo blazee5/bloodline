@@ -729,7 +729,7 @@ pub fn TermPane.edit_key(mut p: TermPane, ev: ui.engine.HostEvent, ime: str, now
             p.request(Ask { want: if mods.shift { .Reach(motion) } else { .Go(motion) }, raw }, now)
             return true
         }
-        if raw.is_empty() || mods.shift || !(mods.super_key || mods.alt) { return false }
+        if raw.is_empty() || mods.shift || !(mods.super_key || mods.alt) || !(editing || on_mac()) { return false }
         p.send_text(raw)
         return true
     }
@@ -741,7 +741,7 @@ pub fn TermPane.edit_key(mut p: TermPane, ev: ui.engine.HostEvent, ime: str, now
         return true
     }
     let erases = key == ui.engine.HOST_KEY_BACKSPACE || key == ui.engine.HOST_KEY_DELETE
-    if erases && mods.super_key != mods.alt && !mods.shift {
+    if erases && mods.super_key != mods.alt && !mods.shift && (editing || on_mac()) {
         let back = key == ui.engine.HOST_KEY_BACKSPACE
         let (motion, raw) = if mods.super_key { if back { (Motion.LineStart, "\x15") } else { (Motion.LineEnd, "\x0b") } } else if back { (Motion.WordLeft, "\x1b\x7f") } else { (Motion.WordRight, "\x1bd") }
         if ready { p.request(Ask { want: .Wipe(motion), raw }, now) } else { p.send_text(raw) }

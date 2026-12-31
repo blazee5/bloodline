@@ -171,7 +171,7 @@ pub fn opens_shell(command: str) -> bool {
     let boxes: Vec<str> = ["docker", "podman", "kubectl"]
     let said = command.replace("\t", " ").split(" ").filter { word => !word.is_empty() }
     if said.is_empty() { return false }
-    let name = std.path.file_name(said[0]) catch { std.NotFound {} => return false }
+    let name = program_name(said[0])
     shells.contains(name) || (boxes.contains(name) && said.any { word => word.starts_with("-it") || word.starts_with("-ti") })
 }
 

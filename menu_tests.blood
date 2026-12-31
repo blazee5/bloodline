@@ -426,6 +426,7 @@ test "the menu keeps off the bars in a small window and beside tabs on the left"
 }
 
 test "a real zsh completes from the menu" {
+    if on_windows() { return }
     provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.terminal.KittyTransferSys, ui.desktop.Host.Memory, HostWake, std.tasks.Tasks = std.tasks.PoolTasks } {
         let sh = ui.Window.headless(.Dark)
         let link = open_hub()?

@@ -1,6 +1,6 @@
 namespace bloodline
 
-pub const VERSION: str = "0.12.2"
+pub const VERSION: str = "0.13.0"
 pub const DEFAULT_FONT_PT: f32 = 13.0
 pub const MIN_FONT_PT: f32 = 9.0
 pub const MAX_FONT_PT: f32 = 32.0
@@ -35,11 +35,15 @@ priv const MAC_KEYS: str = """
       Cmd+Shift+R            Run the selected or last command again
       Cmd+Shift+C            Copy the command of the selected or last block
       Cmd+Opt+Shift+C        Copy the output of the selected or last block
-      Tab                    Menu of completions in zsh: type to filter, Tab and arrows move,
+      Cmd+Ctrl+F             Full screen
+      Cmd+Q                  Quit
+
+    IN THE ZSH COMMAND LINE:
+      Tab                    Menu of completions: type to filter, Tab and arrows move,
                              Enter picks, Esc closes
-      Click                  Put the cursor there in the zsh command line
+      Click                  Put the cursor there
       Shift+Arrows, Shift+Click
-                             Select in the command line, typing replaces it,
+                             Select, typing replaces the selection,
                              with Opt or Cmd by words or to the end
       Shift+Enter            Add a line to the command
       Opt+Left / Opt+Right   Move by one word
@@ -47,9 +51,7 @@ priv const MAC_KEYS: str = """
       Opt/Cmd+Backspace      Erase to the start of the word or line
       Opt/Cmd+Delete         Erase to the end of the word or line
       Cmd+A / Cmd+X          Select the whole command line / cut
-      Cmd+Z / Cmd+Shift+Z    Undo / redo in the command line
-      Cmd+Ctrl+F             Full screen
-      Cmd+Q                  Quit
+      Cmd+Z / Cmd+Shift+Z    Undo / redo
     """
 
 priv const PC_KEYS: str = """
@@ -59,8 +61,8 @@ priv const PC_KEYS: str = """
       Ctrl+Shift+D                Split right
       Ctrl+Shift+Alt+D            Split down
       Ctrl+Shift+[ / ]            Previous / next split
-      Ctrl+Alt+Arrows             Focus split in that direction
-      Ctrl+Shift+Alt+Enter        Zoom the active split
+      Alt+Shift+Arrows            Focus split in that direction
+      Ctrl+Shift+Enter            Zoom the active split
       Ctrl+Alt+I                  Type into all splits of the tab at once, again to stop
       Alt+1..8 / Alt+9            Go to tab 1..8 / last tab
       Ctrl+Tab / Ctrl+Shift+Tab   Next / previous tab, also Ctrl+PageDown / PageUp
@@ -82,13 +84,18 @@ priv const PC_KEYS: str = """
                                   the line, Ctrl+Shift+C copies all lines found
       Ctrl+Shift+Alt+E            Turn on blocks in a shell opened inside: ssh, docker, su, bash, fish
       Ctrl+Shift+S                Save the selected or last command for the palette
-      Ctrl+Shift+Alt+R            Run the selected or last command again
+      Ctrl+Alt+R                  Run the selected or last command again
       Ctrl+Shift+Alt+C            Copy the command of the selected or last block
       Ctrl+Alt+C                  Copy the output of the selected or last block
-      Tab                         Menu of completions in zsh: type to filter, Tab and arrows move,
+      Ctrl+Click                  Open a link
+      F11                         Full screen
+      Ctrl+Shift+Q                Quit
+
+    IN THE ZSH COMMAND LINE:
+      Tab                         Menu of completions: type to filter, Tab and arrows move,
                                   Enter picks, Esc closes
-      Click                       Put the cursor there in the zsh command line
-      Shift+Arrows, Shift+Click   Select in the command line, typing replaces it, with Ctrl by words
+      Click                       Put the cursor there
+      Shift+Arrows, Shift+Click   Select, typing replaces the selection, with Ctrl by words
       Shift+Enter                 Add a line to the command
       Ctrl+Left / Ctrl+Right      Move by one word
       Home / End                  Go to the start / end of the line
@@ -96,10 +103,7 @@ priv const PC_KEYS: str = """
       Ctrl+Shift+Backspace / Delete
                                   Erase to the start / end of the line
       Ctrl+Shift+A / X            Select the whole command line / cut
-      Ctrl+Shift+Z                Undo in the command line, with Alt redo
-      Ctrl+Click                  Open a link
-      F11                         Full screen
-      Ctrl+Shift+Q                Quit
+      Ctrl+Shift+Z                Undo, with Alt redo
     """
 
 @derive(Eq, Show)
@@ -232,8 +236,8 @@ pub fn usage_text() -> str {
       The mouse, keys for editing and the menu of completions work in the zsh command line only,
       completion-menu = false leaves Tab to zsh.
       hotkey = "ctrl+`" in the settings: ${hotkey_help()}.
-      A notification comes when a command of 10 seconds or more (notify-after) ends while the
-      window is not in front. ${note_help()}
+      ${note_help()}
+      when a command of 10 seconds or more (notify-after) ends while the window is not in front.
       The command stays at the top while its output is scrolled, click it to go there.
       Tabs, splits, their folders and the window size come back at the next start. Closing
       the last tab clears them. A second window, --cwd and COMMAND leave them alone,
@@ -243,9 +247,9 @@ pub fn usage_text() -> str {
 
 priv fn shortcuts_text() -> str { if on_mac() { MAC_KEYS } else { PC_KEYS } }
 
-priv fn settings_place() -> str { if on_windows() { "%APPDATA%\\bloodline\\settings.toml" } else { "~/.config/bloodline/settings.toml" } }
+priv fn settings_place() -> str { if on_windows() { "%APPDATA%\\bloodline\\settings.toml" } else if on_mac() { "~/.config/bloodline/settings.toml" } else { "~/.config/bloodline/settings.toml (or in XDG_CONFIG_HOME)" } }
 
 priv fn note_help() -> str {
-    if on_mac() { return "That needs Bloodline.app, the plain binary marks its Dock icon." }
-    if on_windows() { "The button of Bloodline in the taskbar flashes." } else { "That needs notify-send." }
+    if on_mac() { return "Bloodline.app sends a notification and the plain binary marks its Dock icon" }
+    if on_windows() { "The button of Bloodline in the taskbar flashes" } else { "A notification comes through notify-send" }
 }

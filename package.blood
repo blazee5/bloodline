@@ -1,6 +1,6 @@
 Package {
     name: "bloodline"
-    version: "0.12.2"
+    version: "0.13.0"
     toolchain: "0.0.28"
     entry: "bloodline.main"
     deps: [
@@ -26,7 +26,7 @@ Package {
         copyright: "MIT License"
     }
     ffi: Ffi {
-        symbols: ["blood_ui_post_event", "objc_getClass", "sel_registerName", "objc_msgSend", "AttachConsole", "FreeConsole", "GetForegroundWindow", "FlashWindow"]
+        symbols: ["blood_ui_post_event", "objc_getClass", "sel_registerName", "objc_msgSend", "AttachConsole", "FreeConsole", "GetStdHandle", "SetStdHandle", "GetFileType", "GetForegroundWindow", "GetWindowThreadProcessId", "GetCurrentProcessId", "FlashWindow"]
         windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
 }

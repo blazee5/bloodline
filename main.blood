@@ -320,9 +320,9 @@ priv fn ui_loop(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, l
             if ev.kind == ui.engine.EV_MODS { held = ev.mods }
             if ev.kind == ui.engine.EV_QUIT {
                 if !eats_quit(held) { return }
-                ev = chord('q', CTRL)
+                ev = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: held & MOD_BITS, a: 'q', b: 0, t_ns: 0 }
             }
-            if ev.kind == ui.engine.EV_FOCUS { front = front_window() }
+            if ev.kind == ui.engine.EV_FOCUS { front = front_window() ?? front }
             let at = std.sys.Clock.now()
             ws.stirred = at
             ws.on_event(ev, link, mut sh, at)
@@ -357,7 +357,7 @@ priv fn capture(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, l
     sh.screenshot(path)
 }
 
-priv fn run(cfg: LaunchConfig) -> u8 needs { AppKit, WinHost, ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, HostWake, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, CliError } {
+priv fn run(cfg: LaunchConfig, from_shell: bool) -> u8 needs { AppKit, WinHost, ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, HostWake, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, CliError } {
     let setup = read_setup(settings_file())
     if !setup.trouble.is_empty() { std.sys.Stdio.eprintln("bloodline: ${setup.trouble}") }
     let name = if cfg.theme.is_empty() { setup.settings.theme.clone() } else { cfg.theme.clone() }
@@ -399,7 +399,7 @@ priv fn run(cfg: LaunchConfig) -> u8 needs { AppKit, WinHost, ui.WindowHost, ui.
     let trouble = setup.trouble.clone()
     ws.start_with(move setup, theme, pt)
     ws.color_emoji = sh.has_cap(ui.CAP_ICONS)
-    if ws.cwd.is_empty() { ws.cwd = start_folder() }
+    if ws.cwd.is_empty() { ws.cwd = start_folder(from_shell) }
     ws.shell_env = locale_env()
     if cfg.blocks {
         ws.signal_id = fresh_signal_id()
@@ -460,16 +460,15 @@ pub fn main() -> u8 {
         std.tasks.Tasks = std.tasks.PoolTasks
     } {
         std.sys.Process.ignore_sigpipe()
+        let from_shell = join_console()
         try {
-            let from_shell = join_console()
             let cfg = parse_args(std.os.args().view_of())?
             if cfg.help || cfg.version {
                 std.sys.Stdio.write_out(if cfg.help { "${usage_text()}\n" } else { "bloodline $VERSION\n" })?
                 0
             } else {
                 leave_console()
-                if on_windows() && !from_shell && cfg.cwd.is_empty() { cfg.cwd = std.sys.home_dir() ?? "" }
-                run(cfg)?
+                run(cfg, from_shell)?
             }
         } catch {
             CliError { message } => {

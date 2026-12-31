@@ -7,6 +7,9 @@ pub const CTRL: u32 = 8
 priv const PC_CTRL: u32 = 1
 priv const MOD_BITS: u32 = 15
 priv const PARENT_PROCESS: u32 = 0xffff_ffff
+priv const OUTPUTS: [u32; 2] = [0xffff_fff5, 0xffff_fff4]
+priv const FILE_DISK: u32 = 1
+priv const FILE_PIPE: u32 = 3
 priv const FONT_KEYS: str = "=-0,"
 
 extern service WinHost {
@@ -15,28 +18,65 @@ extern service WinHost {
     @target(os: "windows")
     fn free_console() -> i32 = "FreeConsole"
     @target(os: "windows")
+    fn std_handle(which: u32) -> u64 = "GetStdHandle"
+    @target(os: "windows")
+    fn set_std_handle(which: u32, handle: u64) -> i32 = "SetStdHandle"
+    @target(os: "windows")
+    fn file_type(handle: u64) -> u32 = "GetFileType"
+    @target(os: "windows")
     fn foreground_window() -> u64 = "GetForegroundWindow"
+    @target(os: "windows")
+    fn window_thread(window: u64, mut process: u32) -> u32 = "GetWindowThreadProcessId"
+    @target(os: "windows")
+    fn own_process() -> u32 = "GetCurrentProcessId"
     @target(os: "windows")
     fn flash_window(window: u64, invert: i32) -> i32 = "FlashWindow"
 }
 
-pub fn join_console() -> bool needs { WinHost } { if std.os.target() is .Windows { WinHost.attach_console(PARENT_PROCESS) != 0 } else { false } }
+pub fn join_console() -> bool needs { WinHost } {
+    if std.os.target() is .Windows {
+        let given: Vec<u64> = []
+        for which in OUTPUTS { given.push(WinHost.std_handle(which)) }
+        let joined = WinHost.attach_console(PARENT_PROCESS) != 0
+        for i in 0..OUTPUTS.len() {
+            let kind = WinHost.file_type(given[i])
+            if kind == FILE_DISK || kind == FILE_PIPE { let _ = WinHost.set_std_handle(OUTPUTS[i], given[i]) }
+        }
+        joined
+    } else {
+        false
+    }
+}
 
 pub fn leave_console() needs { WinHost } {
     if std.os.target() is .Windows { let _ = WinHost.free_console() }
 }
 
-pub fn front_window() -> u64 needs { WinHost } { if std.os.target() is .Windows { WinHost.foreground_window() } else { 0 } }
+pub fn front_window() -> Option<u64> needs { WinHost } {
+    if std.os.target() is .Windows {
+        let window = WinHost.foreground_window()
+        let owner: u32 = 0
+        let _ = WinHost.window_thread(window, mut owner)
+        if owner == WinHost.own_process() { .Some(window) } else { .None }
+    } else {
+        .None
+    }
+}
 
 pub fn flash(window: u64) needs { WinHost } {
     if std.os.target() is .Windows { let _ = WinHost.flash_window(window, 1) }
 }
 
-pub fn eats_quit(held: u32) -> bool { !on_mac() && !on_windows() && (held & MOD_BITS) == PC_CTRL }
+pub fn eats_quit(held: u32) -> bool {
+    let keys = held & MOD_BITS
+    on_linux() && (keys & PC_CTRL) != 0 && keys != (PC_CTRL | SHIFT)
+}
 
 pub fn on_mac() -> bool { std.os.target() is .MacOs }
 
 pub fn on_windows() -> bool { std.os.target() is .Windows }
+
+pub fn on_linux() -> bool { !on_mac() && !on_windows() }
 
 pub fn chord(code: i32, mods: u32) -> ui.engine.HostEvent {
     let (a, bits) = if on_mac() { (code, mods & MOD_BITS) } else { pc_chord(code, mods & MOD_BITS) }
@@ -47,6 +87,8 @@ priv fn is_side(code: i32) -> bool { code == ui.engine.HOST_KEY_LEFT || code == 
 
 priv fn is_erase(code: i32) -> bool { code == ui.engine.HOST_KEY_BACKSPACE || code == ui.engine.HOST_KEY_DELETE }
 
+priv fn is_arrow(code: i32) -> bool { code >= ui.engine.HOST_KEY_UP && code <= ui.engine.HOST_KEY_RIGHT }
+
 priv fn is_font_key(code: i32) -> bool { code > 32 && code < 127 && FONT_KEYS.contains(std.text.from_scalar(code.to_u32())) }
 
 pub fn pc_chord(code: i32, mods: u32) -> (i32, u32) {
@@ -55,7 +97,10 @@ pub fn pc_chord(code: i32, mods: u32) -> (i32, u32) {
     if (is_side(code) || is_erase(code)) && (mods & (CMD | OPT)) == OPT { return (code, PC_CTRL | shift) }
     if (code == '[' || code == ']') && mods == (CMD | SHIFT) { return (ui.engine.HOST_KEY_TAB, if code == '[' { PC_CTRL | SHIFT } else { PC_CTRL }) }
     if code == 'f' && mods == (CMD | CTRL) { return (ui.engine.HOST_KEY_F11, 0) }
-    if is_font_key(code) && mods == CMD { return (code, PC_CTRL) }
+    if (is_font_key(code) || code == ui.engine.HOST_KEY_ENTER) && mods == CMD { return (code, PC_CTRL) }
+    if code == ui.engine.HOST_KEY_ENTER && mods == (CMD | SHIFT) { return (code, PC_CTRL | SHIFT) }
+    if code == 'r' && mods == (CMD | SHIFT) { return (code, PC_CTRL | OPT) }
+    if is_arrow(code) && mods == (CMD | OPT) { return (code, OPT | SHIFT) }
     if (mods & CMD) == 0 { return (code, shift | (mods & OPT) | if (mods & CTRL) != 0 { PC_CTRL } else { 0 }) }
     if (mods & OPT) != 0 { return (code, PC_CTRL | OPT) }
     (code, PC_CTRL | SHIFT | if shift != 0 { OPT } else { 0 })
@@ -73,15 +118,21 @@ pub fn mac_mods(ev: ui.engine.HostEvent) -> vt.KeyMods { mac_keys(ev).1 }
 priv fn held(super_key: bool, shift: bool, alt: bool) -> vt.KeyMods { vt.KeyMods { super_key, shift, alt } }
 
 pub fn pc_keys(code: i32, raw: vt.KeyMods) -> (i32, vt.KeyMods) {
-    if !raw.ctrl { return if raw.alt && !raw.shift && code >= '1' && code <= '9' { (code, held(true, false, false)) } else { (code, raw) } }
+    if !raw.ctrl {
+        if raw.alt && !raw.shift && code >= '1' && code <= '9' { return (code, held(true, false, false)) }
+        return if raw.alt && raw.shift && is_arrow(code) { (code, held(true, false, true)) } else { (code, raw) }
+    }
     if raw.alt {
         if raw.shift { return (code, held(true, true, false)) }
         if (code | 32) == 'c' { return (code, held(true, true, true)) }
-        return if (code | 32) == 'i' || (code >= ui.engine.HOST_KEY_UP && code <= ui.engine.HOST_KEY_RIGHT) { (code, held(true, false, true)) } else { (code, raw) }
+        if (code | 32) == 'r' { return (code, held(true, true, false)) }
+        return if (code | 32) == 'i' { (code, held(true, false, true)) } else { (code, raw) }
     }
     if code == ui.engine.HOST_KEY_TAB { return (if raw.shift { '[' } else { ']' }, held(true, true, false)) }
     if is_side(code) || (is_erase(code) && !raw.shift) { return (code, held(false, raw.shift, true)) }
-    if raw.shift || is_font_key(code) || code == '+' || code == ui.engine.HOST_KEY_ENTER { return (code, held(true, false, false)) }
+    if code == ui.engine.HOST_KEY_ENTER { return (code, held(true, raw.shift, false)) }
+    if code == '-' && raw.shift { return (code, raw) }
+    if raw.shift || is_font_key(code) || code == '+' { return (code, held(true, false, false)) }
     if code == ui.engine.HOST_KEY_PAGE_UP { return ('[', held(true, true, false)) }
     if code == ui.engine.HOST_KEY_PAGE_DOWN { return (']', held(true, true, false)) }
     (code, raw)
@@ -92,9 +143,11 @@ pub fn is_spare_chord(ev: ui.engine.HostEvent) -> bool {
     ev.kind == ui.engine.EV_KEY && !on_mac() && mac_mods(ev).super_key && key >= 'a' && key <= 'z' && key != 'c' && key != 'v' && key != 'f'
 }
 
-pub fn clipboard_keys(ev: ui.engine.HostEvent) -> ui.engine.HostEvent {
-    if on_mac() || ev.kind != ui.engine.EV_KEY || ev.a != ui.engine.HOST_KEY_INSERT { return ev }
+pub fn pc_event(ev: ui.engine.HostEvent) -> ui.engine.HostEvent {
+    if on_mac() { return ev }
     let bits = ev.mods & MOD_BITS
+    if ev.kind == ui.engine.EV_TEXT && bits == OPT && ev.b >= '1' && ev.b <= '9' { return ui.engine.HostEvent { kind: ui.engine.EV_KEY, a: ev.b, b: 0, ..ev } }
+    if ev.kind != ui.engine.EV_KEY || ev.a != ui.engine.HOST_KEY_INSERT { return ev }
     if bits == SHIFT { chord('v', CMD) } else if bits == PC_CTRL { chord('c', CMD) } else { ev }
 }
 
@@ -169,8 +222,8 @@ pub fn resolve_shell() -> (str, Vec<str>) needs { std.sys.Env, std.sys.Fs } {
     (shell, if on_mac() { ["-l"] } else { [] })
 }
 
-pub fn start_folder() -> str needs { std.sys.Env } {
-    if std.sys.Env.var_non_empty("PWD") is .Some(_) { "" } else { std.sys.home_dir() ?? "" }
+pub fn start_folder(from_shell: bool) -> str needs { std.sys.Env } {
+    if from_shell || std.sys.Env.var_non_empty("PWD") is .Some(_) { "" } else { std.sys.home_dir() ?? "" }
 }
 
 pub fn locale_env() -> Vec<(str, str)> needs { std.sys.Env } {
@@ -215,7 +268,7 @@ pub fn open_target(target: ui.terminal.LinkTarget) needs { ui.desktop.Host, std.
     let why = if e is .Unsupported {
         let place = match target {
             .Url(url) => url.clone()
-            .File { path, .. } => std.path.parent(path) catch { std.NotFound {} => path.clone() }
+            .File { path, .. } => std.path.parent_in(std.path.host_flavor(), path) catch { std.NotFound {} => path.clone() }
         }
         launch_trouble("xdg-open", [place]) ?? return
     } else {

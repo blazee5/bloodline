@@ -291,7 +291,7 @@ pub fn Workspace.tab_bar_items(ws: Workspace) -> Vec<TabBarItem> {
         tab.root.collect_pane_ids(mut ids)
         let bell = false
         for id in ids {
-            if ws.pane_index(id) is .Some(i) && ws.panes[i].bell && !ws.panes[i].visible { bell = true }
+            if ws.pane_index(id) is .Some(i) && ws.panes[i].bell && (!ws.panes[i].visible || (on_linux() && !ws.focused)) { bell = true }
         }
         let active = index == ws.active_tab
         out.push(TabBarItem { index, title: ws.pane_label(tab.active_pane), pane_count: ids.len(), active, bell, zoomed: tab.zoomed, together: tab.together })

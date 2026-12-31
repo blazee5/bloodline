@@ -1,6 +1,12 @@
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-$app = Resolve-Path bloodline.exe
+$app = "$(Resolve-Path bloodline.exe)"
+$failed = @()
+
+function Check($what, $good) {
+    "$(if ($good) { 'ok  ' } else { 'FAIL' }) $what" | Tee-Object -Append look-checks.txt
+    if (-not $good) { $script:failed += $what }
+}
 
 function Shot($name) {
     $box = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -9,36 +15,80 @@ function Shot($name) {
     $image.Save((Join-Path $PWD "look-$name.png"))
 }
 
-function Keys($text, $wait = 1500) {
+function Keys($text, $wait = 1200) {
     [System.Windows.Forms.SendKeys]::SendWait($text)
     Start-Sleep -Milliseconds $wait
 }
 
-& cmd /c "bloodline.exe --version > look-version.txt 2>&1"
-Get-Content look-version.txt
-$run = Start-Process $app -ArgumentList '--headless-screenshot', 'look-headless.png', '--', 'cmd.exe', '/c', 'bloodline.exe --version & ver' -PassThru -RedirectStandardError look-headless.txt
-if (-not $run.WaitForExit(60000)) { $run.Kill(); 'headless run did not end' | Add-Content look-headless.txt }
-Get-Content look-headless.txt
+function Wait-For($seconds, $what) {
+    for ($i = 0; $i -lt $seconds * 5; $i++) {
+        if (& $what) { return $true }
+        Start-Sleep -Milliseconds 200
+    }
+    $false
+}
 
-$window = Start-Process $app -ArgumentList '--fresh' -PassThru -RedirectStandardError look-window.txt
-Start-Sleep 12
-Shot 1
+& cmd /c "bloodline.exe --version > look-version.txt 2>&1"
+Check 'the version goes to a file' ((Get-Content -Raw look-version.txt) -match '^bloodline \d')
+Check 'the version goes to a pipe' ("$(& $app --version | Out-String)" -match '^bloodline \d')
+& cmd /c "bloodline.exe --nope 2> look-error.txt"
+Check 'an unknown option is told' ((Get-Content -Raw look-error.txt) -match 'unknown option')
+
+$run = Start-Process $app -ArgumentList '--headless-screenshot', 'look-headless.png', '--', 'cmd.exe', '/c', 'echo привет & ver' -PassThru
+Check 'a headless picture is made' ($run.WaitForExit(60000) -and (Test-Path look-headless.png))
+if (-not $run.HasExited) { $run.Kill() }
+
+$window = Start-Process $app -ArgumentList '--fresh', '-d', 'C:\Windows' -PassThru
+Start-Sleep 9
 Keys 'Get-Date -Format yyyy{ENTER}'
+Keys 'cmd /c exit 7{ENTER}'
 Keys 'ls nope{ENTER}'
-Keys 'if (1) {{}{ENTER}'
+Keys 'if {(}1{)} {{}{ENTER}'
 Keys '"two lines" {}}{ENTER}'
-Shot 2
+Keys 'echo one two three^{LEFT}^{LEFT}^{BACKSPACE}{ENTER}'
+Shot 1
 Keys '^+p'
-Shot 3
+Shot 2
 Keys '{ESC}'
+Keys '^+%t'
+Check 'a theme is saved' (Wait-For 5 { (Test-Path "$env:APPDATA\bloodline\settings.toml") -and (Get-Content -Raw "$env:APPDATA\bloodline\settings.toml") -match 'catppuccin' })
 Keys '^+d' 6000
 Keys 'cmd /c dir{ENTER}'
-Keys '^+{UP}'
-Shot 4
+Keys '%+{LEFT}'
+Keys 'echo left{ENTER}'
 Keys '^+r'
 Keys 'date'
+Shot 3
+Keys '{ESC}'
+Start-Sleep 3
+$window.Refresh()
+$before = $window.TotalProcessorTime.TotalMilliseconds
+Start-Sleep 10
+$window.Refresh()
+$busy = [int](($window.TotalProcessorTime.TotalMilliseconds - $before) / 100)
+"idle: $busy% of one core, memory: $([int]($window.WorkingSet64 / 1MB)) MB" | Tee-Object -Append look-checks.txt
+Check 'it is still open' (-not $window.HasExited)
+Keys '%{F4}' 2000
+Check 'Alt+F4 closes it' ($window.WaitForExit(5000))
+if (-not $window.HasExited) { $window.Kill() }
+
+$old = Start-Process $app -ArgumentList '--', 'powershell.exe', '-NoLogo' -PassThru
+Start-Sleep 9
+Keys 'cmd /c exit 7{ENTER}'
+Keys 'ls nope{ENTER}'
+Keys 'echo old{ENTER}'
+Shot 4
+if (-not $old.HasExited) { $old.Kill() }
+
+& explorer.exe $app
+Start-Sleep 9
+Keys 'cd \Windows{ENTER}'
+Keys '^+t' 6000
 Shot 5
-"alive: $(-not $window.HasExited), cpu: $($window.TotalProcessorTime.TotalSeconds), memory: $([int]($window.WorkingSet64 / 1MB)) MB" | Tee-Object look-state.txt
-Get-Content look-window.txt
-if ($window.HasExited) { exit 1 }
-Stop-Process $window
+Keys '%{F4}' 3000
+Check 'the tabs are saved' (Test-Path "$env:LOCALAPPDATA\bloodline\session.json")
+& explorer.exe $app
+Start-Sleep 9
+Shot 6
+Get-Process bloodline -ErrorAction SilentlyContinue | Stop-Process
+if ($failed) { throw "failed: $($failed -join ', ')" }

@@ -81,7 +81,7 @@ pub fn parse_hotkey(text: str, mac: bool) -> Option<Hotkey> fails { CliError } {
 
 pub fn hotkey_help() -> str {
     if on_mac() { return "shows and hides Bloodline from any app: cmd, ctrl, opt, shift and a key" }
-    if on_windows() { "shows and hides Bloodline from any app: ctrl, alt, win, shift and a key" } else { "macOS and Windows only, on Linux set a shortcut for bloodline in the settings of the desktop" }
+    if on_windows() { "shows and hides Bloodline from any app: ctrl, alt, win, shift and a key" } else { "macOS and Windows only, on Linux a shortcut in the settings of the desktop can open a new window" }
 }
 
 pub fn Workspace.bind_hotkey(mut ws: Workspace, mut sh: ui.Window) needs { ui.WindowHost } {
@@ -91,8 +91,8 @@ pub fn Workspace.bind_hotkey(mut ws: Workspace, mut sh: ui.Window) needs { ui.Wi
         let _ = sh.unregister_hotkey(HOTKEY_ID)
         return
     }
-    if !on_mac() && !on_windows() {
-        ws.tell("A hotkey for all apps does not work on Linux, set one for bloodline in the settings of your desktop")
+    if on_linux() {
+        ws.tell("A hotkey for all apps does not work on Linux, a shortcut in the settings of your desktop can open a new window")
         return
     }
     if !sh.register_hotkey(HOTKEY_ID, hotkey.code, hotkey.mods) { ws.tell("The hotkey $text could not be taken, try another one") }

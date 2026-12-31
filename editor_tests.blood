@@ -411,7 +411,7 @@ test "outside the shell's editor the same keys do what other terminals send" {
         learned(mut ws, ENTERED, 1)
         ws.panes[0].outbox.clear()
         for (code, mods) in [(LEFT, CMD), (RIGHT, CMD), (ERASE, CMD), (DELETE, CMD), (LEFT, OPT), (RIGHT, OPT), (ERASE, OPT), (DELETE, OPT), ('a', CMD), ('z', CMD), ('x', CMD), (ui.engine.HOST_KEY_HOME, 0)] { press(mut ws, code, mods, link, mut sh) }
-        assert sent(ws.panes[0].outbox) == "${if on_mac() { "\x01\x05" } else { "\x1b[H\x1b[F" }}\x15\x0b\x1bb\x1bf\x1b\x7f\x1bd\x1b[H"
+        assert sent(ws.panes[0].outbox) == if on_mac() { "\x01\x05\x15\x0b\x1bb\x1bf\x1b\x7f\x1bd\x1b[H" } else { "\x1b[H\x1b[F\x08\x1b[3;6~\x1b[1;5D\x1b[1;5C\x08\x1b[3;5~\x1b[H" }
         ws.panes[0].outbox.clear()
         say(mut ws, "\x1b[?1049h", 1)
         press(mut ws, LEFT, OPT, link, mut sh)
@@ -825,6 +825,7 @@ priv fn TermPane.shown_line(p: TermPane) -> str {
 }
 
 test "a real zsh line is edited with the mouse, the selection and undo, then runs as shown" {
+    if on_windows() { return }
     provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.terminal.KittyTransferSys, ui.desktop.Host.Memory, HostWake, std.tasks.Tasks = std.tasks.PoolTasks } {
         let sh = ui.Window.headless(.Dark)
         let link = open_hub()?

@@ -14,6 +14,7 @@ test "every shortcut of the Mac has its own keys on Linux and Windows, and they 
     }
     for key in sizes { odd.push(round(key, CMD, mut seen)) }
     for key in arrows { odd.push(round(key, CMD | OPT, mut seen)) }
+    odd.push(round('c', CMD | OPT | SHIFT, mut seen))
     odd.push(round('i', CMD | OPT, mut seen))
     for key in sides { odd.push(round(key, OPT, mut seen)) }
     assert std.text.join(odd, "") == ""
@@ -36,8 +37,14 @@ test "keys that programs need stay theirs on Linux and Windows" {
         let raw = vt.KeyMods { ctrl: true }
         assert pc_keys(code, raw) == (code, raw) && pc_chord(code, CTRL) == (code, 1)
     }
-    let others: Vec<(i32, vt.KeyMods)> = [('x', vt.KeyMods { ctrl: true, alt: true }), ('b', vt.KeyMods { alt: true }), (ui.engine.HOST_KEY_UP, vt.KeyMods { shift: true })]
+    let others: Vec<(i32, vt.KeyMods)> = [('x', vt.KeyMods { ctrl: true, alt: true }), ('b', vt.KeyMods { alt: true }), ('-', vt.KeyMods { ctrl: true, shift: true }), ('q', vt.KeyMods { ctrl: true, alt: true }), (ui.engine.HOST_KEY_UP, vt.KeyMods { shift: true })]
     for (code, raw) in others { assert pc_keys(code, raw) == (code, raw) }
+    let digit = ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: OPT, a: 0, b: '3', t_ns: 7 }
+    let (letter, pressed) = (pc_event(ui.engine.HostEvent { b: 'b', ..digit }), pc_event(digit))
+    assert letter.kind == ui.engine.EV_TEXT && letter.b == 'b' && pressed.mods == OPT
+    assert (pressed.kind, pressed.a) == if on_mac() { (ui.engine.EV_TEXT, 0) } else { (ui.engine.EV_KEY, '3') }
+    for keys in [PC_CTRL, PC_CTRL | OPT, PC_CTRL | OPT | SHIFT] { assert eats_quit(keys) == on_linux() && eats_quit(keys | ui.engine.MOD_REPEAT) == on_linux() }
+    for keys in [0u32, OPT, 8, PC_CTRL | SHIFT] { assert !eats_quit(keys) }
     assert pc_label('t', 1 | SHIFT) == "Ctrl+Shift+T" && pc_label(ui.engine.HOST_KEY_F11, 0) == "F11"
 }
 
@@ -47,14 +54,69 @@ test "PowerShell gets its hooks from a file and keeps its own arguments" {
     provide { std.sys.Host } {
         provide { std.sys.MemFs } {
             let (args, env) = shell_setup("pwsh", ["-NoLogo"], "bloodline-id")
-            assert args.len() == 4 && args[0] == "-NoLogo" && args[1] == "-NoExit" && args[2] == "-Command" && args[3].contains("startup.ps1")
-            assert env == [("TERM_SIGNAL_ID", "bloodline-id")]
-            let script = std.sys.Fs.read_text("${cache_dir()}/powershell/startup.ps1")?
-            assert script.contains("133;A") && script.contains("edit=2") && script.contains("__blood_term_prev_enter_fn")
+            assert args.len() == 4 && args[0] == "-NoLogo" && args[1] == "-NoExit" && args[2] == "-Command" && args[3].contains("env:TERM_STARTUP")
+            assert env == [("TERM_SIGNAL_ID", "bloodline-id"), ("TERM_STARTUP", "${cache_dir()}/powershell/startup.ps1")]
+            assert std.sys.Fs.read_text(env[1].1)? == POWERSHELL_HOOKS
         }
     }
 }
 
 test "the history of PowerShell is one command per line, longer ones go on after a backtick" {
     assert parse_lines(std.bytes.of_str("ls\r\nGet-ChildItem |`\n  Select-Object Name\n\necho привет\n").view_of()) == ["ls", "Get-ChildItem |\n  Select-Object Name", "echo привет"]
+}
+
+test "a real PowerShell has blocks with the right codes and keeps the prompt, the options and the history of its user" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.terminal.KittyTransferSys, ui.desktop.Host.Memory, HostWake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let names: Vec<str> = if on_windows() { ["pwsh.exe", "powershell.exe"] } else { ["pwsh"] }
+        let programs: Vec<str> = []
+        for name in names { if std.sys.which(name, .BinaryOnly) is .Some(found) { programs.push(found.clone()) } }
+        assert !programs.is_empty() || !on_windows()
+        for program in programs {
+            let sh = ui.Window.headless(.Dark)
+            let link = open_hub()?
+            defer close_hub(move link)
+            let home = std.r#test.TempDir.with_prefix("bloodline-it’s")?
+            defer std.r#test.TempDir.close_quiet(move home)
+            let own = home.path()
+            let user = r##"function prompt { if ($?) { "ok $LASTEXITCODE> " } else { "no $LASTEXITCODE> " } }
+Set-PSReadLineOption -HistorySaveStyle SaveNothing -HistorySavePath "$PSHOME/none" -AddToHistoryHandler { param($line) $line -notlike '*secret*' }
+"##
+            std.sys.write_text("$own/startup.ps1", "$user$POWERSHELL_HOOKS")?
+            let ws = new_workspace(LaunchConfig {}, (program.clone(), ["-NoLogo", "-NoProfile", "-NoExit", "-Command", POWERSHELL_START]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
+            ws.shell_env = [("TERM_SIGNAL_ID", SIGNAL), ("TERM_STARTUP", "$own/startup.ps1")]
+            ws.signal_id = SIGNAL
+            let opened = try { ws.open_tab(link, 1)? }
+            assert opened is .Ok(_)
+            let exits = if on_windows() { "cmd /c exit 7" } else { "sh -c 'exit 7'" }
+            scope {
+                let reader = fork { read_loop(0, link) }
+                let n: u64 = 0
+                for line in [exits.clone(), "Get-Item nope-nope", "echo secret", "if (1) {\r'two' }", "if 1 {}"] {
+                    while !ws.panes[0].at_plain_prompt() { settle(mut ws, link, mut sh, 1) }
+                    assert (try ws.panes[0].send("$line\r")) is .Ok(_)
+                    n += 1
+                    await_block(mut ws, link, mut sh, n)
+                }
+                while !ws.panes[0].at_plain_prompt() { settle(mut ws, link, mut sh, 1) }
+                assert (try ws.panes[0].send("half")) is .Ok(_)
+                while !row(ws, 0, ws.panes[0].state.term.primary.cursor.row).ends_with("half") { settle(mut ws, link, mut sh, 1) }
+                ws.panes[0].offer("echo offered", .Run, std.sys.Clock.now())
+                await_block(mut ws, link, mut sh, n + 1)
+                link.with { mut h =>
+                    h.stop = true
+                    h.waker.wake()
+                }
+                std.tasks.Task.join_ok(move reader)
+            }
+            let p = ws.panes[0]
+            let codes = p.blocks.map { b => b.exit_code ?? -1 }
+            assert std.text.join(codes.map { code => "$code" }, " ") == "7 1 0 0 1 0"
+            assert p.block_text(p.blocks[0], .Command) == exits && p.block_text(p.blocks[2], .Both) == "echo secret\nsecret"
+            assert p.block_text(p.blocks[3], .Output) == "two" && p.block_text(p.blocks[5], .Both) == "echo offered\noffered"
+            assert ws.recent == [exits, "Get-Item nope-nope", "if (1) {\n'two' }", "if 1 {}", "echo offered"]
+            let seen = p.state.term.row_text(1)
+            assert seen.starts_with("no 7> Get-Item")
+            ws.destroy(mut sh)
+        }
+    }
 }

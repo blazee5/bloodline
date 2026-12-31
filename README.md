@@ -13,7 +13,7 @@ A native terminal for macOS, Linux and Windows, written in [Blood](https://blood
 - **Tabs on top or on the left.** Tabs, splits and folders come back at the next start.
 - **Palette and history search.** One key for actions and saved commands, one for history.
 - **Blocks on the other side of ssh.** Cmd+Shift+E (Ctrl+Shift+Alt+E) at the prompt turns them on in ssh, docker, su or a nested shell. No files are made there.
-- **Notifications** when a long command ends in the background, and a **global hotkey** on macOS and Windows to show or hide the window.
+- **Notifications** when a long command ends in the background (Linux needs `notify-send`, on Windows the taskbar button flashes), and a **global hotkey** on macOS and Windows to show or hide the window.
 - **Themes and settings** in one TOML file, applied without a restart.
 
 No account, no AI, no telemetry. The program itself never asks for network access: `run` in [main.blood](main.blood) lists its effects, and `std.sys.Net` is not among them.
@@ -55,7 +55,7 @@ This makes `bloodline-<version>-linux-<arch>.tar.gz` with an `install.sh` that p
 ./app/windows.ps1
 ```
 
-This makes `bloodline-<version>-windows-x86_64.zip`. The build needs the C++ tools of Visual Studio and a Windows SDK.
+This makes `bloodline-<version>-windows-x86_64.zip`. The build needs the C++ tools of Visual Studio, a Windows SDK, Clang 16 or later in `PATH` and PowerShell 7. The script patches one header in a copy of a Blood package, [the reason is here](https://github.com/anomalyco/blood/issues/214). The program is not signed, so SmartScreen asks before the first start. It is tested on Windows Server 2025, Windows 10 is not tested yet.
 
 ## Keys
 
@@ -68,11 +68,13 @@ This makes `bloodline-<version>-windows-x86_64.zip`. The build needs the C++ too
 | Cmd+Up, Cmd+Down | Ctrl+Shift+Up, Down | Previous and next block |
 | Cmd+Shift+Up, Down | Ctrl+Shift+Alt+Up, Down | Previous and next failed command |
 | Cmd+Shift+F | Ctrl+Shift+Alt+F | Filter the output of a block |
-| Cmd+Shift+R | Ctrl+Shift+Alt+R | Run the command again |
+| Cmd+Shift+R | Ctrl+Alt+R | Run the command again |
+| Cmd+Opt+Arrows | Alt+Shift+Arrows | Go to another split |
+| Cmd+Shift+Enter | Ctrl+Shift+Enter | Zoom the split |
 | Cmd+Shift+L | Ctrl+Shift+Alt+L | Tabs on the left or on top |
 | Cmd+, | Ctrl+, | Settings |
 
-The rule: Cmd is Ctrl+Shift, Cmd+Shift is Ctrl+Shift+Alt. Plain Ctrl keys stay with your programs. `bloodline --help` has the full list for your system.
+The rule: Cmd is Ctrl+Shift, Cmd+Shift is Ctrl+Shift+Alt. A few keys differ because the desktop already uses them. Plain Ctrl keys stay with your programs. `bloodline --help` has the full list for your system.
 
 ## Shells
 
@@ -86,11 +88,11 @@ Bloodline adds its hooks when it starts a shell. It does not change your `.zshrc
 
 ## Numbers
 
-Measured on an Apple M5 Pro with macOS, version 0.12.0:
+Measured on an Apple M5 Pro with macOS, version 0.12.0. Size and tests are for 0.13.0:
 
 - **Output:** 139 MB/s, the median of six runs, 120 MiB of colored text through a real PTY.
-- **Size:** 4.7 MB binary, 7,314 lines of Blood and 5,005 lines of tests.
-- **Tests:** 151, among them sessions in a real zsh and bash.
+- **Size:** 4.7 MB binary, 7,694 lines of Blood and 5,166 lines of tests.
+- **Tests:** 158, among them sessions in a real zsh, bash and PowerShell.
 
 ## Status
 

@@ -66,7 +66,7 @@ pub fn settings_template() -> str {
     # Commands listed in the palette (${key_label('p', CMD)}). ${key_label('s', CMD)} adds the last command here.
     # [[commands]]
     # name = "Disk usage"
-    # run = "du -sh *"
+    # run = "${if on_windows() { "Get-PSDrive C" } else { "du -sh *" }}"
 
     # Colors are "#rrggbb". Only name, background and foreground are required.
     # [[themes]]
@@ -221,7 +221,7 @@ priv fn Workspace.set_font(mut ws: Workspace, family: str, mut sh: ui.Window, no
 
 pub fn Workspace.source(mut ws: Workspace) -> Option<Setup> needs { std.sys.Fs } {
     if ws.setup.file.is_empty() {
-        ws.tell("There is no home folder to keep settings in")
+        ws.tell("There is no folder to keep settings in")
         return .None
     }
     let on_disk = read_setup(ws.setup.file)
@@ -255,7 +255,7 @@ pub fn Workspace.store(mut ws: Workspace, was: Setup, text: str, mut sh: ui.Wind
 
 priv fn write_settings(file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let real = std.sys.Fs.resolve(file)?
-    std.sys.Fs.make_dir_all(std.path.parent(real) catch { std.NotFound {} => "/" })?
+    std.sys.Fs.make_dir_all(std.path.parent_in(std.path.host_flavor(), real) catch { std.NotFound {} => "/" })?
     std.sys.write_text(real, text)?
 }
 

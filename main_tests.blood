@@ -8,8 +8,7 @@ priv fn feed_of(h: Hub, id: u64) -> str {
 }
 
 priv fn live_feed(link: view Mutex<Hub>, id: u64) {
-    attach(link, id, -1)
-    link.with { mut h => for f in mut h.feeds { f.phase = .Live } }
+    link.with { mut h => h.feeds.push(Feed { id, fd: -1, phase: .Live, data: std.bytes.Bytes.new() }) }
 }
 
 test "reader wakes the ui once per drain" {
@@ -62,6 +61,8 @@ test "wait rounds up so a frame is never early" {
     assert wait_ms(10, .Some(5)) == 0
     assert wait_ms(0, .None) == IDLE_MS
 }
+
+priv fn place(path: str) -> str { if on_windows() { "C:\\Program Files\\Git${path.replace("/", "\\")}" } else { path.clone() } }
 
 priv fn posix_shell() -> str { if on_windows() { "C:\\Program Files\\Git\\usr\\bin\\sh.exe" } else { "/bin/sh" } }
 
@@ -523,6 +524,7 @@ test "late output stays out of a silent command and a reset starts from nothing"
 }
 
 test "a real zsh with a prompt theme reports each command once and in full" {
+    if on_windows() { return }
     provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.terminal.KittyTransferSys, ui.desktop.Host.Memory, HostWake, std.tasks.Tasks = std.tasks.PoolTasks } {
         let sh = ui.Window.headless(.Dark)
         let link = open_hub()?
@@ -1347,14 +1349,15 @@ test "the mouse picks what is drawn in the panel and never reaches the terminal 
 }
 
 test "an app opened from Finder starts in the home folder with a UTF-8 locale" {
-    let bare: std.sys.EnvMap = std.sys.EnvMap.from([("HOME", "/Users/me"), ("LANG", "")])?
+    let bare: std.sys.EnvMap = std.sys.EnvMap.from([("HOME", "/Users/me"), ("USERPROFILE", "/Users/me"), ("LANG", "")])?
     provide { std.sys.Env.Fixed(move bare) } {
-        assert start_folder() == "/Users/me" && locale_env() == [("LANG", if on_mac() { "en_US.UTF-8" } else { "C.UTF-8" })]
+        assert start_folder(false) == "/Users/me" && start_folder(true).is_empty()
+        assert locale_env() == if on_windows() { [] } else { [("LANG", if on_mac() { "en_US.UTF-8" } else { "C.UTF-8" })] }
     }
-    let empty: std.sys.EnvMap = std.sys.EnvMap.from([("HOME", "/Users/me"), ("PWD", "")])?
-    provide { std.sys.Env.Fixed(move empty) } { assert start_folder() == "/Users/me" }
+    let empty: std.sys.EnvMap = std.sys.EnvMap.from([("HOME", "/Users/me"), ("USERPROFILE", "/Users/me"), ("PWD", "")])?
+    provide { std.sys.Env.Fixed(move empty) } { assert start_folder(false) == "/Users/me" }
     let full: std.sys.EnvMap = std.sys.EnvMap.from([("HOME", "/Users/me"), ("PWD", "/"), ("LC_CTYPE", "ru_RU.UTF-8")])?
     provide { std.sys.Env.Fixed(move full) } {
-        assert start_folder() == "" && locale_env().is_empty()
+        assert start_folder(false) == "" && locale_env().is_empty()
     }
 }

@@ -274,10 +274,10 @@ test "without a home folder themes still change and saving says why it cannot" {
         defer close_hub(move link)
         let ws = typing_ws(link, mut sh, "")?
         ws.on_event(key('t', CMD | SHIFT), link, mut sh, 1)
-        assert ws.theme.key == "catppuccin-mocha" && ws.panes[0].notice == "There is no home folder to keep settings in"
+        assert ws.theme.key == "catppuccin-mocha" && ws.panes[0].notice == "There is no folder to keep settings in"
         ws.panes[0].notice = ""
         ws.on_event(key(',', CMD), link, mut sh, 1)
-        assert !ws.edit_settings && ws.panes[0].notice == "There is no home folder to keep settings in"
+        assert !ws.edit_settings && ws.panes[0].notice == "There is no folder to keep settings in"
         ws.destroy(mut sh)
     }
 }
@@ -354,6 +354,7 @@ test "the settings file is made on demand and a broken one is opened as it is" {
 }
 
 test "saving keeps a linked file linked and its rights as they were" {
+    if on_windows() { return }
     provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
         let sh = ui.Window.headless(.Dark)
         let link = open_hub()?
@@ -362,7 +363,6 @@ test "saving keeps a linked file linked and its rights as they were" {
         defer std.r#test.TempDir.close_quiet(move home)
         let real = home.join("dotfiles.toml")?
         let file = home.join("settings.toml")?
-        let deep = home.join("a/b/settings.toml")?
         std.sys.write_text(real, "# mine\n")?
         let link_up = std.sys.command("/bin/ln")
         link_up.args = ["-s", real.clone(), file.clone()]
@@ -381,9 +381,22 @@ test "saving keeps a linked file linked and its rights as they were" {
         let stat = try { std.sys.Fs.stat(real)? }
         assert stat is .Ok(s) && s.mode % 0o1000 == 0o640
         assert linked == real && text.contains("# mine\n") && read(text).theme == "catppuccin-mocha"
-        ws.setup.file = deep.clone()
+        ws.destroy(mut sh)
+    }
+}
+
+test "the first saved setting makes the folder and the file" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let home = std.r#test.TempDir.with_prefix("bloodline-settings")?
+        defer std.r#test.TempDir.close_quiet(move home)
+        let file = home.join("a/b/settings.toml")?
+        let ws = typing_ws(link, mut sh, "")?
+        ws.setup.file = file
         ws.on_event(key('t', CMD | SHIFT), link, mut sh, 1)
-        assert read_setup(ws.setup.file).settings.theme == "tokyo-night"
+        assert ws.panes[0].notice.is_empty() && read_setup(ws.setup.file).settings.theme == "catppuccin-mocha"
         ws.destroy(mut sh)
     }
 }
