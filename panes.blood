@@ -159,11 +159,12 @@ pub fn bind_faces(mut sh: ui.Window, family: str) -> Faces needs { ui.WindowHost
     if !family.is_empty() && family != default_font() {
         if sh.font(ui.FACE_USER + 3, family, 0) {
             let regular = ui.FACE_USER + 3
+            let joined = family.replace(" ", "")
             return Faces {
                 regular
                 bold: bind_face(mut sh, ui.FACE_USER, [family.clone()], 3, regular)
-                italic: bind_face(mut sh, ui.FACE_USER + 1, ["$family-Italic"], 0, regular)
-                bold_italic: bind_face(mut sh, ui.FACE_USER + 2, ["$family-BoldItalic"], 0, regular)
+                italic: bind_face(mut sh, ui.FACE_USER + 1, ["$family-Italic", "$joined-Italic"], 0, regular)
+                bold_italic: bind_face(mut sh, ui.FACE_USER + 2, ["$family-BoldItalic", "$joined-BoldItalic"], 0, regular)
             }
         }
         std.sys.Stdio.eprintln("bloodline: font '$family' not found, using the default")
