@@ -66,7 +66,7 @@ priv fn place(path: str) -> str { if on_windows() { "C:\\Program Files\\Git${pat
 
 priv fn posix_shell() -> str { if on_windows() { "C:\\Program Files\\Git\\usr\\bin\\sh.exe" } else { "/bin/sh" } }
 
-priv fn open_ws(link: view Mutex<Hub>, script: str, mut sh: ui.Window) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+priv fn open_ws(link: view Mutex<Hub>, script: str, mut sh: ui.Window) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
     let ws = new_workspace(LaunchConfig {}, (posix_shell(), ["-c", script.clone()]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
     ws.signal_id = SIGNAL
     let opened = try { ws.open_tab(link, 1)? }
@@ -817,7 +817,7 @@ priv fn accepted(mut ws: Workspace, now: u64) -> str {
     body
 }
 
-priv fn typing_ws(link: view Mutex<Hub>, mut sh: ui.Window, file: str) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+priv fn typing_ws(link: view Mutex<Hub>, mut sh: ui.Window, file: str) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
     let ws = open_ws(link, "sleep 60", mut sh)?
     learned(mut ws, "${hello(file, "1")}$PROMPT_A$EDITS", 1)
     ws.prepare(mut sh)

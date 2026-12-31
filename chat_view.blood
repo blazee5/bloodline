@@ -1,0 +1,458 @@
+namespace bloodline
+
+pub const CHAT_W: f32 = 430.0
+priv const CHAT_LEAST: f32 = 330.0
+priv const PANES_LEAST: f32 = 320.0
+priv const CHAT_PAD: f32 = 16.0
+priv const CHAT_HEAD_H: f32 = 48.0
+priv const TALK_GAP: f32 = 16.0
+priv const STEP_GAP: f32 = 2.0
+priv const STEP_H: f32 = 30.0
+priv const BUBBLE_PAD: f32 = 12.0
+priv const ABOUT_H: f32 = 26.0
+priv const HELP_H: f32 = 44.0
+priv const WORKS_H: f32 = 30.0
+priv const IDEA_H: f32 = 40.0
+priv const IDEA_GAP: f32 = 8.0
+priv const HELLO_H: f32 = 64.0
+priv const FIELD_ROWS: u64 = 7
+priv const FIELD_PAD: f32 = 12.0
+priv const BAR_H: f32 = 42.0
+priv const CARD_ROWS: u64 = 8
+priv const CARD_TITLE_H: f32 = 30.0
+priv const CARD_BAR_H: f32 = 44.0
+priv const PRIVACY: str = "Works through Claude Code on this computer. What you ask, the last commands and what it reads go to Anthropic."
+
+@derive(Copy, Eq, Show)
+pub enum ChatKnob {
+    Close
+    Fresh
+    Mode(bool)
+    Send
+    Stop
+    Allow
+    Always
+    Deny
+    Detach
+    Copy { talk: u64, code: u64 }
+    Insert { talk: u64, code: u64 }
+    Visit { talk: u64, piece: u64 }
+    Step(u64)
+    Help(u64)
+    Idea(u64)
+    Field
+}
+
+pub struct ChatPlan {
+    pub r: PaneRect
+    pub body_h: f32
+    pub tops: Vec<f32>
+    pub all: f32
+    pub scroll: f32
+    pub card_y: f32
+    pub card_h: f32
+    pub field_y: f32
+    pub field_h: f32
+    pub rows: u64
+    pub first_row: u64
+    pub about: str
+    pub spots: Vec<(ChatKnob, Spot)>
+}
+
+priv fn spot(x: f32, y: f32, w: f32, h: f32) -> Spot { Spot { knob: .Close, x, y, w, h } }
+
+pub fn Workspace.chat_rect(ws: Workspace) -> Option<PaneRect> {
+    ws.shown_chat()?
+    let room = ws.win_w - ws.side_w()
+    let w = if room < CHAT_LEAST + PANES_LEAST { room } else { std.f32.max(CHAT_LEAST, std.f32.min(CHAT_W, std.f32.floor(room * 0.45))) }
+    .Some(PaneRect { pane_id: 0, x: ws.win_w - w, y: TAB_BAR_H, w, h: std.f32.max(1.0, ws.win_h - TAB_BAR_H) })
+}
+
+pub fn Workspace.chat_room(ws: Workspace) -> f32 {
+    let .Some(r) = ws.chat_rect() else { return 0.0 }
+    if r.x > ws.side_w() { r.w } else { 0.0 }
+}
+
+pub fn Talk.h(t: Talk) -> f32 {
+    match t.entry {
+        .You { about, .. } => t.prose.h + BUBBLE_PAD * 2.0 + if about.is_empty() { 0.0 } else { ABOUT_H }
+        .Said { .. } => t.prose.h
+        .Did(_) => STEP_H
+        .Note { help, .. } => t.prose.h + BUBBLE_PAD * 2.0 + if help is .None { 0.0 } else { HELP_H }
+    }
+}
+
+priv fn Talk.lay(mut t: Talk, w: f32, mut r: Ruler, sh: ui.Window) needs { ui.WindowHost } {
+    if t.laid == w { return }
+    t.laid = w
+    t.prose = match t.entry {
+        .You { text, .. } => lay_plain(text, w - BUBBLE_PAD * 2.0, mut r, sh)
+        .Said { text, .. } => lay_prose(text, w, mut r, sh)
+        .Did(_) => Prose {}
+        .Note { text, .. } => lay_plain(text, w - BUBBLE_PAD * 2.0, mut r, sh)
+    }
+}
+
+pub fn Workspace.lay_chat(mut ws: Workspace, sh: ui.Window) needs { ui.WindowHost } {
+    let .Some(r) = ws.chat_rect() else { return }
+    let .Some(i) = ws.shown_chat() else { return }
+    let w = r.w - CHAT_PAD * 2.0
+    ws.ruler.mono = ws.faces.regular
+    let was = ws.chats[i].tall
+    let tall: f32 = 0.0
+    for k in 0..ws.chats[i].talks.len() {
+        ws.chats[i].talks[k].lay(w, mut ws.ruler, sh)
+        tall += ws.chats[i].talks[k].h()
+    }
+    if ws.chats[i].up > 0.0 && tall > was { ws.chats[i].up += tall - was }
+    ws.chats[i].tall = tall
+    ws.chats[i].draft.lay(w - FIELD_PAD * 2.0, mut ws.ruler, sh)
+    let what = if ws.chats[i].questions.is_empty() { "" } else { ws.chats[i].questions[0].what.clone() }
+    ws.chats[i].card = if what.is_empty() { Prose {} } else { lay_code(what, w - BUBBLE_PAD * 2.0, CARD_ROWS, mut ws.ruler, sh) }
+}
+
+pub fn Workspace.chat_plan(ws: Workspace, i: u64) -> ChatPlan {
+    let r = ws.chat_rect() ?? PaneRect { pane_id: 0, x: 0.0, y: 0.0, w: 1.0, h: 1.0 }
+    let c = ws.chats[i]
+    let w = r.w - CHAT_PAD * 2.0
+    let spots: Vec<(ChatKnob, Spot)> = [
+        (ChatKnob.Close, spot(r.w - CHAT_PAD - KNOB_H + 8.0, (CHAT_HEAD_H - KNOB_H) * 0.5, KNOB_H, KNOB_H)),
+        (ChatKnob.Fresh, spot(r.w - CHAT_PAD - KNOB_H * 2.0 - 78.0, (CHAT_HEAD_H - KNOB_H) * 0.5, 104.0, KNOB_H)),
+    ]
+    let about = ws.about_label(c.pane, c.about)
+    let rows = std.num.clamp(c.draft.lines.len(), 1, FIELD_ROWS)
+    let field_h = rows.to_f32() * LINE_H + FIELD_PAD + BAR_H + (if about.is_empty() { 0.0 } else { ABOUT_H + 6.0 })
+    let field_y = r.h - CHAT_PAD - field_h
+    let (caret_row, _) = c.draft.caret()
+    let first_row = if caret_row >= rows { caret_row + 1 - rows } else { 0 }
+    let bar_y = field_y + field_h - BAR_H + (BAR_H - KNOB_H) * 0.5
+    spots.push((.Mode(false), spot(CHAT_PAD + 7.0, bar_y, 88.0, KNOB_H)))
+    spots.push((.Mode(true), spot(CHAT_PAD + 7.0 + 92.0, bar_y, 96.0, KNOB_H)))
+    let working = c.busy && c.draft.text.trim().is_empty()
+    spots.push((if working { .Stop } else { .Send }, spot(r.w - CHAT_PAD - 7.0 - (if working { 64.0 } else { 40.0 }), bar_y, if working { 64.0 } else { 40.0 }, KNOB_H)))
+    if !about.is_empty() { spots.push((.Detach, spot(r.w - CHAT_PAD - FIELD_PAD - 22.0, field_y + 10.0, 22.0, 22.0))) }
+    let card_h: f32 = 0.0
+    if !c.questions.is_empty() {
+        let q = c.questions[0]
+        let cuts = q.cuts.len().to_f32() * CODE_LINE_H + (if q.cuts.is_empty() { 0.0 } else { 10.0 }) + (if q.more > 0 { CODE_LINE_H } else { 0.0 })
+        card_h = CARD_TITLE_H + c.card.h + cuts + CARD_BAR_H + BUBBLE_PAD
+    }
+    let card_y = field_y - 10.0 - card_h
+    if card_h > 0.0 {
+        let y = card_y + card_h - CARD_BAR_H + (CARD_BAR_H - KNOB_H) * 0.5 - 2.0
+        spots.push((.Allow, spot(CHAT_PAD + BUBBLE_PAD, y, 84.0, KNOB_H)))
+        spots.push((.Deny, spot(CHAT_PAD + BUBBLE_PAD + 92.0, y, 78.0, KNOB_H)))
+        if !c.questions[0].heads.is_empty() { spots.push((.Always, spot(CHAT_PAD + BUBBLE_PAD + 178.0, y, std.f32.min(w - BUBBLE_PAD * 2.0 - 178.0, 180.0), KNOB_H))) }
+    }
+    let body_h = std.f32.max(0.0, (if card_h > 0.0 { card_y } else { field_y }) - 10.0 - CHAT_HEAD_H)
+    let tops: Vec<f32> = []
+    let y: f32 = 8.0
+    for k in 0..c.talks.len() {
+        if k > 0 { y += if c.talks[k].entry is .Did(_) && c.talks[k - 1].entry is .Did(_) { STEP_GAP } else { TALK_GAP } }
+        tops.push(y)
+        y += c.talks[k].h()
+    }
+    for letter in c.later { if !letter.text.is_empty() { y += WORKS_H } }
+    if c.busy { y += WORKS_H + 6.0 }
+    let all = y + 12.0
+    let scroll = std.f32.max(0.0, all - body_h - c.up)
+    if c.talks.is_empty() {
+        let ideas = ws.ideas().len()
+        for k in 0..ideas { spots.push((.Idea(k), spot(CHAT_PAD, CHAT_HEAD_H + HELLO_H + k.to_f32() * (IDEA_H + IDEA_GAP), w, IDEA_H))) }
+    }
+    for k in 0..c.talks.len() {
+        let top = CHAT_HEAD_H + tops[k] - scroll
+        if top > CHAT_HEAD_H + body_h || top + c.talks[k].h() < CHAT_HEAD_H { continue }
+        match c.talks[k].entry {
+            .Did(step) => { if step.spot is .Some(_) { spots.push((.Step(k), spot(CHAT_PAD - 8.0, top, w + 16.0, STEP_H))) } }
+            .Note { help, .. } => { if !(help is .None) { spots.push((.Help(k), spot(CHAT_PAD + BUBBLE_PAD, top + c.talks[k].h() - HELP_H, 170.0, KNOB_H + 2.0))) } }
+            .Said { .. } => {
+                for n in 0..c.talks[k].prose.boxes.len() {
+                    let code = c.talks[k].prose.boxes[n]
+                    let right = CHAT_PAD + code.x + code.w - 4.0
+                    let at = top + code.y + 3.0
+                    spots.push((.Copy { talk: k, code: n }, spot(right - 56.0, at, 56.0, 26.0)))
+                    if is_shell_code(code.lang) { spots.push((.Insert { talk: k, code: n }, spot(right - 56.0 - 62.0, at, 60.0, 26.0))) }
+                }
+                for n in 0..c.talks[k].prose.pieces.len() {
+                    let piece = c.talks[k].prose.pieces[n]
+                    if !piece.to.is_empty() { spots.push((.Visit { talk: k, piece: n }, spot(CHAT_PAD + piece.x, top + piece.y, piece.w, LINE_H))) }
+                }
+            }
+            _ => {}
+        }
+    }
+    spots.push((.Field, spot(CHAT_PAD, field_y, w, field_h - BAR_H)))
+    ChatPlan { r, body_h, tops, all, scroll, card_y, card_h, field_y, field_h, rows, first_row, about, spots }
+}
+
+pub fn ChatPlan.knob_at(plan: ChatPlan, x: f32, y: f32) -> Option<ChatKnob> {
+    let (at_x, at_y) = (x - plan.r.x, y - plan.r.y)
+    let inside = at_y >= CHAT_HEAD_H && at_y < CHAT_HEAD_H + plan.body_h
+    for pair in plan.spots {
+        let scrolls = pair.0 is .Copy { .. } | .Insert { .. } | .Visit { .. } | .Step(_) | .Help(_) | .Idea(_)
+        if (!scrolls || inside) && pair.1.holds(at_x, at_y) { return .Some(pair.0) }
+    }
+    .None
+}
+
+priv fn ChatPlan.field_at(plan: ChatPlan, d: Draft, x: f32, y: f32) -> u64 {
+    let top = plan.field_y + FIELD_PAD * 0.8 + (if plan.about.is_empty() { 0.0 } else { ABOUT_H + 6.0 })
+    let row = std.f32.max(0.0, (y - plan.r.y - top) / LINE_H).to_u64()
+    d.stop_at(plan.first_row + std.num.min(row, plan.rows - 1), x - plan.r.x - CHAT_PAD - FIELD_PAD)
+}
+
+pub fn Workspace.chat_caret(ws: Workspace, i: u64) -> ui.Rect {
+    let plan = ws.chat_plan(i)
+    let (row, x) = ws.chats[i].draft.caret()
+    let top = plan.field_y + FIELD_PAD * 0.8 + (if plan.about.is_empty() { 0.0 } else { ABOUT_H + 6.0 })
+    ui.Rect.new(plan.r.x + CHAT_PAD + FIELD_PAD + x, plan.r.y + top + (row - std.num.min(row, plan.first_row)).to_f32() * LINE_H, 1.0, LINE_H)
+}
+
+pub fn Workspace.chat_event(mut ws: Workspace, ev: ui.engine.HostEvent, link: view Mutex<Hub>, mut sh: ui.Window, now: u64) -> bool needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let .Some(i) = ws.shown_chat() else { return false }
+    let .Some(r) = ws.chat_rect() else { return false }
+    let pointer = ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP
+    if pointer || ev.kind == ui.engine.EV_SCROLL {
+        if ws.dragging_divider is .Some(_) || ws.grabbed_pane is .Some(_) { return false }
+        let inside = ws.x >= r.x && ws.y >= r.y
+        if ev.kind == ui.engine.EV_UP { ws.chats[i].drags = false }
+        if !inside && !ws.chats[i].drags {
+            if !(ws.chats[i].over is .None) {
+                ws.chats[i].over = .None
+                ws.dirty = true
+            }
+            if ev.kind == ui.engine.EV_DOWN && !ws.in_chrome() { ws.leave_chat(now) }
+            return false
+        }
+        ws.lay_chat(sh)
+        let plan = ws.chat_plan(i)
+        ws.dirty = true
+        ws.hover_blocks(false)
+        if ev.kind == ui.engine.EV_SCROLL {
+            let most = std.f32.max(0.0, plan.all - plan.body_h)
+            ws.chats[i].up = std.f32.max(0.0, std.f32.min(most, ws.chats[i].up + ev.b.to_f32() / 16.0))
+            ws.chats[i].over = .None
+            return true
+        }
+        ws.chats[i].over = plan.knob_at(ws.x, ws.y)
+        if ev.kind == ui.engine.EV_MOVE && ws.chats[i].drags { ws.chats[i].draft.at = plan.field_at(ws.chats[i].draft, ws.x, ws.y) }
+        if ev.kind != ui.engine.EV_DOWN { return true }
+        if !ws.chats[i].typing {
+            ws.chats[i].typing = true
+            ws.sync_focus(now)
+        }
+        if !(ui.engine.button_from_mods(ev.mods) is .Left) { return true }
+        let .Some(knob) = ws.chats[i].over else { return true }
+        if knob is .Field {
+            ws.chats[i].drags = true
+            ws.chats[i].draft.at = plan.field_at(ws.chats[i].draft, ws.x, ws.y)
+            if !mac_mods(ev).shift { ws.chats[i].draft.from = ws.chats[i].draft.at }
+        } else {
+            ws.push_chat(i, knob, mut sh, now)
+        }
+        return true
+    }
+    if !ws.chats[i].typing || ev.kind == ui.engine.EV_FOCUS || ev.kind == ui.engine.EV_BLUR { return false }
+    if ev.kind == ui.engine.EV_PREEDIT {
+        ws.chats[i].draft.preedit = if ev.mods == 0 { "" } else { read_ime(sh, ev.kind) }
+        ws.dirty = true
+        return true
+    }
+    if ev.kind == ui.engine.EV_COMMIT {
+        ws.chats[i].draft.preedit = ""
+        ws.type_chat(i, read_ime(sh, ev.kind))
+        return true
+    }
+    if ev.kind == ui.engine.EV_TEXT {
+        if ev.b >= 32 && ev.b != 127 && !(ev.b >= 0xF700 && ev.b <= 0xF8FF) { ws.type_chat(i, std.text.from_scalar(ev.b.to_u32())) }
+        return true
+    }
+    if ev.kind != ui.engine.EV_KEY { return false }
+    let (code, mods) = mac_keys(ev)
+    let key: i32 = if code >= 'A' && code <= 'Z' { code + 32 } else { code }
+    ws.lay_chat(sh)
+    ws.dirty = true
+    if ws.chat_key(i, key, mods, (ev.mods & ui.engine.MOD_REPEAT) != 0, mut sh, now) {
+        if !ws.swallowed.contains(ev.a) { ws.swallowed.push(ev.a) }
+        return true
+    }
+    if mods.super_key {
+        if ws.shortcut(ev, link, mut sh, now) { ws.taken.push(ev.a) }
+        return true
+    }
+    true
+}
+
+priv fn Workspace.type_chat(mut ws: Workspace, i: u64, text: str) {
+    ws.chats[i].draft.put(text)
+    ws.chats[i].up = 0.0
+    ws.dirty = true
+}
+
+priv fn Workspace.chat_key(mut ws: Workspace, i: u64, key: i32, mods: vt.KeyMods, again: bool, mut sh: ui.Window, now: u64) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    let asked = !ws.chats[i].questions.is_empty() && ws.chats[i].draft.text.is_empty()
+    if key == ui.engine.HOST_KEY_ENTER {
+        if again { return true }
+        if mods.shift || mods.alt {
+            ws.type_chat(i, "\n")
+        } else if asked {
+            ws.push_chat(i, .Allow, mut sh, now)
+        } else {
+            ws.send_draft(i, now)
+        }
+        return true
+    }
+    if key == ui.engine.HOST_KEY_ESCAPE {
+        if again { return true }
+        if asked { ws.push_chat(i, .Deny, mut sh, now) } else if ws.chats[i].busy { ws.stop_chat(i, now) } else { ws.leave_chat(now) }
+        return true
+    }
+    let stride: Stride = if mods.super_key { .Line } else if mods.alt { .Word } else { .Letter }
+    if key == ui.engine.HOST_KEY_LEFT || key == ui.engine.HOST_KEY_RIGHT {
+        if mods.super_key && mods.alt { return false }
+        ws.chats[i].draft.go(stride, key == ui.engine.HOST_KEY_RIGHT, mods.shift)
+        return true
+    }
+    if key == ui.engine.HOST_KEY_HOME || key == ui.engine.HOST_KEY_END {
+        ws.chats[i].draft.go(.Line, key == ui.engine.HOST_KEY_END, mods.shift)
+        return true
+    }
+    if key == ui.engine.HOST_KEY_UP || key == ui.engine.HOST_KEY_DOWN {
+        if mods.super_key && (mods.alt || mods.shift) { return false }
+        if key == ui.engine.HOST_KEY_UP && ws.chats[i].draft.text.is_empty() { ws.recall_message(i) } else { ws.chats[i].draft.go(if mods.super_key { .All } else { .Row }, key == ui.engine.HOST_KEY_DOWN, mods.shift) }
+        return true
+    }
+    if key == ui.engine.HOST_KEY_PAGE_UP || key == ui.engine.HOST_KEY_PAGE_DOWN {
+        let plan = ws.chat_plan(i)
+        let step = if key == ui.engine.HOST_KEY_PAGE_UP { plan.body_h * 0.8 } else { 0.0 - plan.body_h * 0.8 }
+        ws.chats[i].up = std.f32.max(0.0, std.f32.min(std.f32.max(0.0, plan.all - plan.body_h), ws.chats[i].up + step))
+        return true
+    }
+    if key == ui.engine.HOST_KEY_BACKSPACE || key == ui.engine.HOST_KEY_DELETE {
+        if key == ui.engine.HOST_KEY_BACKSPACE && ws.chats[i].draft.text.is_empty() { ws.chats[i].about = .None }
+        ws.chats[i].draft.wipe(stride, key == ui.engine.HOST_KEY_DELETE)
+        return true
+    }
+    if key == ui.engine.HOST_KEY_SPACE && !mods.super_key && !mods.ctrl {
+        ws.type_chat(i, " ")
+        return true
+    }
+    if mods.ctrl && !mods.super_key {
+        match key {
+            'c' => { if ws.chats[i].busy { ws.stop_chat(i, now) } else { ws.chats[i].draft.set("") } }
+            'a' => ws.chats[i].draft.go(.Line, false, false)
+            'e' => ws.chats[i].draft.go(.Line, true, false)
+            'b' => ws.chats[i].draft.go(.Letter, false, false)
+            'f' => ws.chats[i].draft.go(.Letter, true, false)
+            'p' => ws.chats[i].draft.go(.Row, false, false)
+            'n' => ws.chats[i].draft.go(.Row, true, false)
+            'h' => ws.chats[i].draft.wipe(.Letter, false)
+            'd' => ws.chats[i].draft.wipe(.Letter, true)
+            'w' => ws.chats[i].draft.wipe(.Word, false)
+            'u' => ws.chats[i].draft.wipe(.Line, false)
+            'k' => ws.chats[i].draft.wipe(.Line, true)
+            _ => {}
+        }
+        return true
+    }
+    if !mods.super_key || mods.alt || mods.ctrl { return false }
+    match key {
+        'a' if !mods.shift => {
+            ws.chats[i].draft.from = 0
+            ws.chats[i].draft.at = ws.chats[i].draft.text.len()
+        }
+        'v' if !mods.shift => { if sh.clipboard_read() is .Some(clip) { ws.type_chat(i, clip.replace("\r\n", "\n").replace("\r", "\n")) } }
+        'c' | 'x' if !mods.shift => {
+            let text = ws.chats[i].draft.chosen()
+            if text.is_empty() { text = ws.last_answer(i) } else if key == 'x' { ws.chats[i].draft.put("") }
+            if !text.is_empty() { let _ = sh.clipboard_write(text) }
+        }
+        'z' => ws.chats[i].draft.undo(!mods.shift)
+        'w' if !mods.shift => ws.close_chat(now)
+        'n' if !mods.shift => ws.push_chat(i, .Fresh, mut sh, now)
+        _ => return false
+    }
+    true
+}
+
+priv fn Workspace.last_answer(ws: Workspace, i: u64) -> str {
+    let k = ws.chats[i].talks.len()
+    while k > 0 {
+        k -= 1
+        if ws.chats[i].talks[k].entry is .Said { text, .. } { return text.clone() }
+    }
+    ""
+}
+
+priv fn Workspace.recall_message(mut ws: Workspace, i: u64) {
+    let k = ws.chats[i].talks.len()
+    while k > 0 {
+        k -= 1
+        if ws.chats[i].talks[k].entry is .You { text, .. } {
+            ws.chats[i].draft.put(text)
+            return
+        }
+    }
+}
+
+pub fn Workspace.push_chat(mut ws: Workspace, i: u64, knob: ChatKnob, mut sh: ui.Window, now: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    ws.dirty = true
+    match knob {
+        .Close => ws.close_chat(now)
+        .Fresh => ws.chats[i].begin_anew()
+        .Mode(auto) => {
+            if auto != ws.setup.settings.on_its_own() { ws.pick_ai_mode(auto, mut sh, now) }
+            while auto && !ws.chats[i].questions.is_empty() && !ws.chats[i].questions[0].harm { ws.chats[i].decide(true, false, "", now) }
+        }
+        .Send => ws.send_draft(i, now)
+        .Stop => ws.stop_chat(i, now)
+        .Allow => ws.chats[i].decide(true, false, "", now)
+        .Always => ws.chats[i].decide(true, true, "", now)
+        .Deny => ws.chats[i].decide(false, false, "", now)
+        .Detach => { ws.chats[i].about = .None }
+        .Copy { talk, code } => {
+            let _ = sh.clipboard_write(ws.chats[i].talks[talk].prose.boxes[code].text)
+            ws.chats[i].copied = .Some((talk, code))
+        }
+        .Insert { talk, code } => {
+            let text = ws.chats[i].talks[talk].prose.boxes[code].text.clone()
+            ws.run_line(i, text, false, now)
+        }
+        .Visit { talk, piece } => {
+            let to = ws.chats[i].talks[talk].prose.pieces[piece].to.clone()
+            if (to.starts_with("http://") || to.starts_with("https://")) && ws.active_index() is .Some(p) { ws.panes[p].outbox.push(.OpenLink(.Url(to))) }
+        }
+        .Step(k) => { if ws.chats[i].talks[k].entry is .Did(step) && step.spot is .Some((pane, block)) { ws.show_step(pane, block, now) } }
+        .Help(k) => {
+            if ws.chats[i].talks[k].entry is .Note { help, .. } {
+                if help is .Install { ws.run_line(i, if on_windows() { INSTALL_WINDOWS } else { INSTALL_LINE }, false, now) }
+                if help is .SignIn { ws.run_line(i, SIGN_IN_LINE, true, now) }
+            }
+        }
+        .Idea(k) => {
+            let ideas = ws.ideas()
+            if k < ideas.len() { ws.send(i, Letter { text: ideas[k].text.clone(), about: ideas[k].about }, now) }
+        }
+        .Field => {}
+    }
+}
+
+priv fn Workspace.show_step(mut ws: Workspace, pane: u64, block: u64, now: u64) {
+    let .Some(p) = ws.pane_index(pane) else { return }
+    let .Some(b) = ws.panes[p].block(block) else {
+        ws.panes[p].tell("This command is no longer in the terminal")
+        return
+    }
+    ws.focus_pane(pane, now)
+    ws.panes[p].picked = .Some(block)
+    ws.panes[p].reveal(b)
+    ws.panes[p].state.snap_dirty = true
+}
+
+pub fn Workspace.pick_ai_mode(mut ws: Workspace, auto: bool, mut sh: ui.Window, now: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    let name = if auto { ON_ITS_OWN } else { ASKS_FIRST }
+    let source = ws.source()
+    ws.setup.settings.ai_mode = name.clone()
+    if source is .Some(was) { ws.save_string(was, "ai-mode", name, mut sh, now) }
+}

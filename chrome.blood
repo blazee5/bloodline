@@ -179,8 +179,10 @@ pub fn draw_workspace(ws: Workspace, mut v: ui.View<u8>) {
             v.row("middle", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
                 if ws.side_w() > 0.0 { draw_side(ws, ch, mut v) }
                 draw_active_tab_body(ws, ch, mut v)
+                if ws.chat_room() > 0.0 { v.spacer("chat_room", .Fixed { pt: ws.chat_room() }, .Fill) }
             }
         }
+        if ws.shown_chat() is .Some(i) { draw_chat(ws, i, ch, mut v) }
         if ws.panel is .Some(p) { draw_panel(ws, p, ch, mut v) }
         if ws.sheet is .Some(sheet) { draw_sheet(ws, sheet, ch, mut v) }
     }

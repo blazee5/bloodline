@@ -184,6 +184,7 @@ priv fn wait_ms(now: u64, deadline: Option<u64>) -> u64 {
 
 pub fn Workspace.next_deadline(ws: Workspace, now: u64) -> Option<u64> {
     let best: Option<u64> = if ws.keep_at > 0 { .Some(ws.keep_at) } else { .None }
+    if ws.chat_due(now) is .Some(at) { best = .Some(std.num.min(at, best ?? at)) }
     if ws.lines_due() is .Some(at) { best = .Some(std.num.min(at, best ?? at)) }
     for p in ws.panes {
         if p.deadline(now) is .Some(at) { best = .Some(std.num.min(at, best ?? at)) }
@@ -200,6 +201,7 @@ pub fn TermPane.prepare(mut p: TermPane, mut sh: ui.Window) needs { ui.WindowHos
 
 pub fn Workspace.prepare(mut ws: Workspace, mut sh: ui.Window) needs { ui.WindowHost } {
     each_pane(mut ws.panes) { mut p => p.prepare(mut sh) }
+    ws.lay_chat(sh)
     ws.dirty = false
 }
 
@@ -224,6 +226,8 @@ pub fn Workspace.sync_window(mut ws: Workspace, mut sh: ui.Window) needs { ui.Wi
         let r = ws.panel_rect(p)
         let typed = sh.measure_text(ws.shown_query(p, r), QUERY_PT, ws.faces.regular, "")
         let _ = sh.set_ime_cursor(ui.ImeCursor.at(ui.Rect.new(r.x + PANEL_PAD + typed, r.y, 1.0, PANEL_HEAD_H), 0, 0))
+    } else if ws.chat_types() && ws.shown_chat() is .Some(k) {
+        let _ = sh.set_ime_cursor(ui.ImeCursor.at(ws.chat_caret(k), 0, 0))
     } else if ws.panes[i].state.snap.cursor is .Visible { row, col, .. } {
         let m = ws.metrics
         let r = ws.panes[i].rect
@@ -243,6 +247,7 @@ pub fn Workspace.sync_cursor(mut ws: Workspace, mut sh: ui.Window) needs { ui.Wi
 pub fn Workspace.wanted_cursor(ws: Workspace) -> ui.PointerCursor {
     if ws.sheet is .Some(sheet) { return if sheet.over is .None { .Default } else { .Pointer } }
     if ws.active_tab >= ws.tabs.len() || ws.panel is .Some(_) { return .Default }
+    if ws.shown_chat() is .Some(i) && ws.chat_rect() is .Some(r) && ws.x >= r.x && ws.y >= r.y && ws.dragging_divider is .None { return if ws.chats[i].over is .None { .Default } else if ws.chats[i].over == .Some(.Field) { .Text } else { .Pointer } }
     if ws.dragging_divider is .Some(d) { return divider_cursor(d.dir) }
     if ws.in_chrome() { return if ws.hovered_tab_hit is .None { .Default } else { .Pointer } }
     let under = ws.pane_under_pointer()
@@ -272,7 +277,7 @@ priv fn render(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace) ne
     let _ = sh.flush_a11y()
 }
 
-priv fn ui_loop(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, link: view Mutex<Hub>) needs { AppKit, WinHost, ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn ui_loop(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, link: view Mutex<Hub>) needs { AppKit, WinHost, ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let blank = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(EVENT_CAP, blank)
     let last_frame: u64 = 0
@@ -288,6 +293,8 @@ priv fn ui_loop(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, l
         each_pane(mut ws.panes) { mut p => p.tick(due, now) }
         ws.refresh_lines(now)
         ws.announce(now)
+        ws.dispatch(sh, now)
+        ws.think(now)
         ws.dispatch(sh, now)
         ws.keep(now)
         if std.mem.replace(mut ws.edit_settings, false) { open_text(ws.setup.file) }

@@ -1,0 +1,176 @@
+namespace bloodline
+
+priv const UNDO_MOST: u64 = 100
+
+pub struct Draft {
+    pub text: str = ""
+    pub at: u64 = 0
+    pub from: u64 = 0
+    pub preedit: str = ""
+    pub past: Vec<(str, u64)> = []
+    pub next: Vec<(str, u64)> = []
+    pub lines: Vec<DraftLine> = []
+    pub laid: f32 = 0.0
+}
+
+pub struct DraftLine {
+    pub start: u64
+    pub end: u64
+    pub stops: Vec<(u64, f32)>
+}
+
+@derive(Copy, Eq, Show)
+pub enum Stride {
+    Letter
+    Word
+    Line
+    Row
+    All
+}
+
+pub fn Draft.span(d: Draft) -> (u64, u64) { (std.num.min(d.at, d.from), std.num.max(d.at, d.from)) }
+
+pub fn Draft.chosen(d: Draft) -> str {
+    let (from, to) = d.span()
+    d.text[from..to].clone()
+}
+
+priv fn Draft.keep(mut d: Draft) {
+    if d.past.len() >= UNDO_MOST { d.past = d.past[UNDO_MOST / 2..].to_vec() }
+    d.past.push((d.text.clone(), d.at))
+    d.next = []
+}
+
+pub fn Draft.put(mut d: Draft, text: str) {
+    let (from, to) = d.span()
+    if text.is_empty() && from == to { return }
+    d.keep()
+    d.text = "${d.text[0..from]}$text${d.text[to..]}"
+    d.at = from + text.len()
+    d.from = d.at
+    d.laid = 0.0
+}
+
+pub fn Draft.set(mut d: Draft, text: str) {
+    d.from = 0
+    d.at = d.text.len()
+    d.put(text)
+}
+
+pub fn Draft.undo(mut d: Draft, back: bool) {
+    let here = (d.text.clone(), d.at)
+    let found = if back { try { d.past.pop()? } } else { try { d.next.pop()? } }
+    let .Ok(source) = found else { return }
+    if back { d.next.push(here) } else { d.past.push(here) }
+    d.text = source.0.clone()
+    d.at = std.num.min(source.1, d.text.len())
+    d.from = d.at
+    d.laid = 0.0
+}
+
+priv fn is_space(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' }
+
+priv fn Draft.beside(d: Draft, step: Stride, ahead: bool) -> u64 {
+    let n = d.text.len()
+    let at = d.at
+    match step {
+        .Letter => if ahead { if at < n { std.text.next_grapheme(d.text, at) } else { n } } else if at > 0 { std.text.prev_grapheme(d.text, at) } else { 0 }
+        .Word => {
+            if ahead {
+                while at < n && is_space(d.text.byte(at)) { at += 1 }
+                while at < n && !is_space(d.text.byte(at)) { at += 1 }
+            } else {
+                while at > 0 && is_space(d.text.byte(at - 1)) { at -= 1 }
+                while at > 0 && !is_space(d.text.byte(at - 1)) { at -= 1 }
+            }
+            at
+        }
+        .Line => {
+            if ahead { while at < n && d.text.byte(at) != '\n' { at += 1 } } else { while at > 0 && d.text.byte(at - 1) != '\n' { at -= 1 } }
+            at
+        }
+        .Row => {
+            let (row, x) = d.caret()
+            if ahead && row + 1 >= d.lines.len() { return n }
+            if !ahead && row == 0 { return 0 }
+            d.stop_at(if ahead { row + 1 } else { row - 1 }, x)
+        }
+        .All => if ahead { n } else { 0 }
+    }
+}
+
+pub fn Draft.go(mut d: Draft, step: Stride, ahead: bool, stretch: bool) {
+    let (from, to) = d.span()
+    let leaves = !stretch && from != to && step is .Letter
+    d.at = if leaves { if ahead { to } else { from } } else { d.beside(step, ahead) }
+    if !stretch { d.from = d.at }
+}
+
+pub fn Draft.wipe(mut d: Draft, step: Stride, ahead: bool) {
+    if d.at == d.from { d.from = d.beside(step, ahead) }
+    d.put("")
+}
+
+pub fn Draft.caret(d: Draft) -> (u64, f32) {
+    let k = d.lines.len()
+    while k > 0 {
+        k -= 1
+        let line = d.lines[k]
+        if d.at < line.start { continue }
+        for stop in line.stops { if stop.0 >= d.at { return (k, stop.1) } }
+        return (k, line.stops[line.stops.len() - 1].1)
+    }
+    (0, 0.0)
+}
+
+pub fn Draft.stop_at(d: Draft, row: u64, x: f32) -> u64 {
+    if d.lines.is_empty() { return 0 }
+    let line = d.lines[std.num.min(row, d.lines.len() - 1)]
+    let best = line.stops[0]
+    for stop in line.stops { if (stop.1 - x).abs() < (best.1 - x).abs() { best = stop } }
+    best.0
+}
+
+pub fn Draft.lay(mut d: Draft, w: f32, mut r: Ruler, sh: ui.Window) needs { ui.WindowHost } {
+    if d.laid == w { return }
+    d.laid = w
+    let font = tone_font(.Plain, r.mono)
+    let out: Vec<DraftLine> = []
+    let line = DraftLine { start: 0, end: 0, stops: [(0, 0.0)] }
+    let x: f32 = 0.0
+    let i: u64 = 0
+    let space: u64 = 0
+    while i < d.text.len() {
+        let to = std.text.next_grapheme(d.text, i)
+        if d.text.byte(i) == '\n' {
+            line.end = i
+            out.push(line)
+            line = DraftLine { start: to, end: to, stops: [(to, 0.0)] }
+            x = 0.0
+            space = to
+            i = to
+            continue
+        }
+        let step = r.width(d.text[i..to].clone(), font, sh)
+        if x + step > w && i > line.start && d.text.byte(i) != ' ' {
+            let cut = if space > line.start { space } else { i }
+            let rest: Vec<(u64, f32)> = []
+            let base: f32 = 0.0
+            for stop in line.stops { if stop.0 == cut { base = stop.1 } }
+            for stop in line.stops { if stop.0 >= cut { rest.push((stop.0, stop.1 - base)) } }
+            line.stops = line.stops.filter { stop => stop.0 <= cut }
+            line.end = cut
+            out.push(line)
+            line = DraftLine { start: cut, end: cut, stops: rest }
+            x -= base
+            space = cut
+        }
+        x += step
+        line.stops.push((to, x))
+        if d.text.byte(i) == ' ' { space = to }
+        i = to
+    }
+    line.end = d.text.len()
+    out.push(line)
+    d.lines = out
+}

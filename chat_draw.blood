@@ -1,0 +1,288 @@
+namespace bloodline
+
+priv const DOTS: [str; 4] = ["", ".", "..", "..."]
+
+priv fn question_title(q: Question) -> str {
+    if q.harm { return if q.tool == RUN_TOOL || q.tool == TYPE_TOOL { "This can do harm. Run it?" } else { "This is outside of the folder. Allow?" } }
+    match q.tool {
+        "mcp__terminal__run" => "Run this command?"
+        "mcp__terminal__type" => "Type this into the program?"
+        "Edit" | "Write" => "Make this change?"
+        _ => "Allow this?"
+    }
+}
+
+priv fn always_label(q: Question) -> str {
+    let name = q.heads[0]
+    if name == "edits" { "Allow all edits" } else if q.heads.len() > 1 || name.contains(" -") { "Always allow this" } else if q.tool == RUN_TOOL { "Always “${ui.tokens.fit(name, 14, .Right)}”" } else { "Always allow" }
+}
+
+pub fn draw_chat(ws: Workspace, i: u64, ch: ChromePalette, mut v: ui.View<u8>) {
+    let plan = ws.chat_plan(i)
+    let r = plan.r
+    let place = v.style(ui.Style { pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0 } })
+    let back = v.style(ui.Style { bg: .Some(c_ui(ch.bar_bg)), clip_children: true, overlay: true, blocks_input: false })
+    let clip = v.style(ui.Style { clip_children: true })
+    let foot_y = CHAT_HEAD_H + plan.body_h
+    v.col("chat_place", ui.Box { w: .Fill, h: .Fill, align: .Start, gap: 0.0, style: place }) { mut v =>
+        v.col("chat", ui.Box { w: .Fixed { pt: r.w }, h: .Fixed { pt: r.h }, gap: 0.0, style: back }) { mut v =>
+            v.col("chat_head", ui.Box { w: .Fill, h: .Fixed { pt: CHAT_HEAD_H } }) { mut v =>
+                let b = Brush { ch, x: 0.0, y: 0.0 }
+                b.ink("Claude", spot(CHAT_PAD, 0.0, 120.0, CHAT_HEAD_H), c_ui(ch.tab_text), ui.Font.sized(15.0, ui.FACE_SEMIBOLD), mut v)
+                ws.draw_knobs(i, plan, b, [.Close, .Fresh], mut v)
+                b.edge(r.h, mut v)
+            }
+            v.col("chat_body", ui.Box { w: .Fill, h: .Fixed { pt: plan.body_h }, style: clip }) { mut v =>
+                let b = Brush { ch, x: 0.0, y: 0.0 - CHAT_HEAD_H }
+                b.edge(r.h + CHAT_HEAD_H, mut v)
+                if ws.chats[i].talks.is_empty() { ws.draw_hello(i, plan, b, mut v) } else { ws.draw_talks(i, plan, b, mut v) }
+            }
+            v.col("chat_foot", ui.Box { w: .Fill, h: .Fixed { pt: std.f32.max(0.0, r.h - foot_y) } }) { mut v =>
+                let b = Brush { ch, x: 0.0, y: 0.0 - foot_y }
+                b.edge(r.h, mut v)
+                if plan.card_h > 0.0 { ws.draw_question(i, plan, b, mut v) }
+                ws.draw_field(i, plan, b, mut v)
+            }
+        }
+    }
+}
+
+priv fn Brush.edge(b: Brush, h: f32, mut v: ui.View<u8>) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 1.0, h), fill: c_ui(b.ch.bar_border) }) }
+
+priv fn Brush.prose(b: Brush, p: Prose, x: f32, y: f32, mono: u8, plain: ui.Color, mut v: ui.View<u8>) {
+    for bar in p.bars {
+        let at = if bar.2 < 0.0 { ui.Rect.new(b.x + x + bar.0, b.y + y + bar.1, 3.0, 0.0 - bar.2) } else { ui.Rect.new(b.x + x + bar.0, b.y + y + bar.1, bar.2, 1.0) }
+        let _ = v.paint_rect(ui.PaintRect { at, fill: c_ui(b.ch.bar_border), radius: 1.0 })
+    }
+    for code in p.boxes {
+        b.box(spot(x + code.x, y + code.y, code.w, code.h), c_ui(b.ch.tab_active_bg), c_ui(b.ch.bar_border), 8.0, 1.0, mut v)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b.x + x + code.x + 1.0, b.y + y + code.y + CODE_HEAD_H - 5.0, code.w - 2.0, 1.0), fill: c_ui(b.ch.bar_border) })
+        b.ink(ui.tokens.fit(code.lang, 16, .Right), spot(x + code.x + 10.0, y + code.y, 140.0, CODE_HEAD_H - 4.0), c_ui(b.ch.tab_muted), ui.Font.sized(12.5, ui.FACE_REGULAR), mut v)
+    }
+    for piece in p.pieces {
+        let color = match piece.tone {
+            .Link => c_ui(b.ch.accent)
+            .Quiet => c_ui(b.ch.tab_muted)
+            _ => plain
+        }
+        let line = if piece.tone is .Block { CODE_LINE_H } else { LINE_H }
+        let pad = if piece.tone is .Code { TAG_PAD } else { 0.0 }
+        if piece.tone is .Code { b.box(spot(x + piece.x, y + piece.y + 1.5, piece.w, line - 3.0), c_ui(b.ch.tab_active_bg), c_ui(b.ch.bar_border), 5.0, 1.0, mut v) }
+        b.ink(piece.text, spot(x + piece.x + pad, y + piece.y, piece.w + 6.0, line), color, tone_font(piece.tone, mono), mut v)
+        if piece.tone is .Link { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b.x + x + piece.x, b.y + y + piece.y + line - 3.0, piece.w, 1.0), fill: c_ui(b.ch.accent, 0.5) }) }
+    }
+}
+
+priv fn Workspace.draw_knobs(ws: Workspace, i: u64, plan: ChatPlan, b: Brush, only: [ChatKnob], mut v: ui.View<u8>) {
+    for pair in plan.spots { for knob in only { if pair.0 == knob { ws.draw_knob(i, b, pair.0, pair.1, mut v) } } }
+}
+
+priv fn Workspace.draw_knob(ws: Workspace, i: u64, b: Brush, knob: ChatKnob, s: Spot, mut v: ui.View<u8>) {
+    let c = ws.chats[i]
+    let over = c.over == .Some(knob)
+    let auto = ws.setup.settings.on_its_own()
+    match knob {
+        .Close | .Detach => {
+            if over { b.box(s, c_ui(b.ch.pill_hover_bg), c_ui(b.ch.bar_border), 7.0, 1.0, mut v) }
+            b.ink("×", s, c_ui(if over { b.ch.tab_text } else { b.ch.tab_muted }), ui.Font.aligned(18.0, ui.FACE_REGULAR, .Center), mut v)
+        }
+        .Fresh => { if !c.talks.is_empty() { b.button("New chat", s, false, over, mut v) } }
+        .Mode(own) => {
+            if own == auto { b.box(s, c_ui(if own { mix(b.ch.tab_active_bg, b.ch.bell, 0.16) } else { b.ch.pill_hover_bg }), c_ui(if own { b.ch.bell } else { b.ch.bar_border }), 7.0, 1.0, mut v) }
+            b.ink(if own { "On its own" } else { "Asks first" }, s, c_ui(if own == auto || over { b.ch.tab_text } else { b.ch.tab_muted }), ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), mut v)
+        }
+        .Send => {
+            let ready = !c.draft.text.trim().is_empty()
+            let fill = if ready { c_ui(b.ch.accent) } else { c_ui(b.ch.pill_hover_bg) }
+            b.box(s, fill, fill, 8.0, 0.0, mut v)
+            b.ink("↑", s, if ready { c_ui(on_accent(b.ch)) } else { c_ui(b.ch.tab_muted) }, ui.Font.aligned(17.0, ui.FACE_SEMIBOLD, .Center), mut v)
+        }
+        .Stop => {
+            b.box(s, c_ui(if over { b.ch.pill_hover_bg } else { b.ch.tab_active_bg }), c_ui(b.ch.bar_border), 8.0, 1.0, mut v)
+            b.box(spot(s.x + 11.0, s.y + s.h * 0.5 - 5.0, 10.0, 10.0), c_ui(b.ch.danger), c_ui(b.ch.danger), 2.0, 0.0, mut v)
+            b.ink("Stop", spot(s.x + 27.0, s.y, 34.0, s.h), c_ui(b.ch.tab_text), ui.Font.sized(13.0, ui.FACE_REGULAR), mut v)
+        }
+        .Allow => {
+            let harm = !c.questions.is_empty() && c.questions[0].harm
+            let fill = c_ui(if harm { b.ch.danger } else { b.ch.accent })
+            b.box(s, fill, if over { c_ui(b.ch.tab_text) } else { fill }, 7.0, 1.0, mut v)
+            b.ink("Allow  ${key_label(ui.engine.HOST_KEY_ENTER, 0)}", s, c_ui(on_accent(b.ch)), ui.Font.aligned(13.5, ui.FACE_MEDIUM, .Center), mut v)
+        }
+        .Deny => b.button("No  esc", s, false, over, mut v)
+        .Always => { if !c.questions.is_empty() { b.button(always_label(c.questions[0]), s, false, over, mut v) } }
+        .Copy { talk, code } => b.small(if c.copied == .Some((talk, code)) { "Copied" } else { "Copy" }, s, over, mut v)
+        .Insert { .. } => b.small("Insert", s, over, mut v)
+        .Help(k) => { if c.talks[k].entry is .Note { help, .. } { b.button(if help is .Install { "Insert the command" } else { "Sign in" }, s, false, over, mut v) } }
+        .Idea(_) | .Step(_) | .Visit { .. } | .Field => {}
+    }
+}
+
+priv fn on_accent(ch: ChromePalette) -> vt.Rgb {
+    let (white, black) = (vt.Rgb { r: 255, g: 255, b: 255 }, vt.Rgb { r: 12, g: 12, b: 14 })
+    if ui.terminal.srgb_contrast_ratio(white, ch.accent) >= 3.0 { white } else { black }
+}
+
+priv fn Brush.small(b: Brush, text: str, s: Spot, over: bool, mut v: ui.View<u8>) {
+    if over { b.box(s, c_ui(b.ch.pill_hover_bg), c_ui(b.ch.bar_border), 6.0, 1.0, mut v) }
+    b.ink(text, s, c_ui(if over { b.ch.tab_text } else { b.ch.tab_muted }), ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), mut v)
+}
+
+priv fn Workspace.draw_hello(ws: Workspace, i: u64, plan: ChatPlan, b: Brush, mut v: ui.View<u8>) {
+    let w = plan.r.w - CHAT_PAD * 2.0
+    b.ink("What should be done?", spot(CHAT_PAD, CHAT_HEAD_H + 6.0, w, HELLO_H - 14.0), c_ui(b.ch.tab_text), ui.Font.sized(19.0, ui.FACE_SEMIBOLD), mut v)
+    let ideas = ws.ideas()
+    let end = CHAT_HEAD_H
+    for pair in plan.spots {
+        if pair.0 is .Idea(k) {
+            let over = ws.chats[i].over == .Some(pair.0)
+            b.box(pair.1, c_ui(if over { b.ch.pill_hover_bg } else { b.ch.tab_active_bg }), c_ui(b.ch.bar_border), 9.0, 1.0, mut v)
+            b.ink(ui.tokens.fit(ideas[k].label, (w / 7.4).to_u64(), .Right), Spot { x: pair.1.x + 14.0, w: pair.1.w - 24.0, ..pair.1 }, c_ui(b.ch.tab_text), ui.Font.sized(SHEET_PT, ui.FACE_REGULAR), mut v)
+            end = pair.1.y + pair.1.h
+        }
+    }
+    let y = end + 14.0
+    for line in fold(PRIVACY, (w / 6.6).to_u64()) {
+        b.ink(line, spot(CHAT_PAD, y, w, 18.0), c_ui(b.ch.tab_muted), ui.Font.sized(12.5, ui.FACE_REGULAR), mut v)
+        y += 18.0
+    }
+}
+
+priv fn fold(text: str, cols: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at <= text.len() && out.len() < 8 {
+        let line = ui.tokens.next_wrapped_line_with(text, cols, mut at, .Unicode)
+        out.push(text[line.start..line.end].clone())
+    }
+    out
+}
+
+priv fn Workspace.draw_step(ws: Workspace, b: Brush, step: Step, s: Spot, over: bool, mut v: ui.View<u8>) {
+    let command = step.tool == RUN_TOOL
+    if over { b.box(Spot { x: s.x - 8.0, w: s.w + 16.0, ..s }, c_ui(b.ch.pill_hover_bg), c_ui(b.ch.bar_border), 7.0, 1.0, mut v) }
+    let (sign, color) = match step.state {
+        .Runs => ("•", b.ch.accent)
+        .Done => ("✓", b.ch.tab_muted)
+        .Failed => ("✗", b.ch.danger)
+        .Refused => ("–", b.ch.tab_muted)
+    }
+    b.ink(sign, spot(s.x, s.y, 18.0, s.h), c_ui(color), ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center), mut v)
+    let note_w = if step.note.is_empty() { 0.0 } else { std.f32.min(step.note.len().to_f32() * 7.2 + 6.0, s.w * 0.55) }
+    let room = s.w - 26.0 - note_w
+    let font = if command { ui.Font.sized(CODE_PT + 0.5, ws.faces.regular) } else { ui.Font.sized(SHEET_PT, ui.FACE_REGULAR) }
+    b.ink(ui.tokens.fit(one_line(step.what), (room / (if command { 7.9 } else { 7.2 })).to_u64(), .Right), spot(s.x + 26.0, s.y, room, s.h), c_ui(if step.state is .Refused { b.ch.tab_muted } else { b.ch.tab_text }), font, mut v)
+    if !step.note.is_empty() { b.ink(ui.tokens.fit(step.note, (note_w / 6.8).to_u64(), .Right), spot(s.x + s.w - note_w, s.y, note_w, s.h), c_ui(if step.state is .Failed { b.ch.danger } else { b.ch.tab_muted }), ui.Font.aligned(13.0, ui.FACE_REGULAR, .Right), mut v) }
+}
+
+priv fn Workspace.draw_talks(ws: Workspace, i: u64, plan: ChatPlan, b: Brush, mut v: ui.View<u8>) {
+    let c = ws.chats[i]
+    let w = plan.r.w - CHAT_PAD * 2.0
+    let ink = c_ui(b.ch.tab_text)
+    let end = CHAT_HEAD_H + 8.0 - plan.scroll
+    for k in 0..c.talks.len() {
+        let top = CHAT_HEAD_H + plan.tops[k] - plan.scroll
+        let h = c.talks[k].h()
+        end = top + h
+        if top > CHAT_HEAD_H + plan.body_h || top + h < CHAT_HEAD_H { continue }
+        let prose = c.talks[k].prose
+        match c.talks[k].entry {
+            .You { about, .. } => {
+                b.box(spot(CHAT_PAD, top, w, h), c_ui(b.ch.tab_active_bg), c_ui(b.ch.bar_border), 10.0, 1.0, mut v)
+                let lead = if about.is_empty() { 0.0 } else { ABOUT_H }
+                if !about.is_empty() { b.ink(about, spot(CHAT_PAD + BUBBLE_PAD, top + 6.0, w - BUBBLE_PAD * 2.0, ABOUT_H), c_ui(b.ch.tab_muted), ui.Font.sized(CODE_PT, ws.faces.regular), mut v) }
+                b.prose(prose, CHAT_PAD + BUBBLE_PAD, top + BUBBLE_PAD + lead, ws.faces.regular, ink, mut v)
+            }
+            .Said { .. } => b.prose(prose, CHAT_PAD, top, ws.faces.regular, ink, mut v)
+            .Did(step) => ws.draw_step(b, step, spot(CHAT_PAD, top, w, STEP_H), c.over == .Some(.Step(k)), mut v)
+            .Note { .. } => {
+                b.box(spot(CHAT_PAD, top, w, h), c_ui(mix(b.ch.bar_bg, b.ch.danger, 0.08)), c_ui(mix(b.ch.bar_bg, b.ch.danger, 0.45)), 10.0, 1.0, mut v)
+                b.prose(prose, CHAT_PAD + BUBBLE_PAD, top + BUBBLE_PAD, ws.faces.regular, ink, mut v)
+            }
+        }
+    }
+    for pair in plan.spots { if pair.0 is .Copy { .. } | .Insert { .. } | .Help(_) { ws.draw_knob(i, b, pair.0, pair.1, mut v) } }
+    let y = end + 6.0
+    if c.busy && c.questions.is_empty() {
+        let secs = (ws.pulse * PULSE_NS) / SECOND_NS
+        let doing = if c.stopping > 0 { "Stopping" } else if !c.jobs.is_empty() { "Waiting for the terminal" } else { "Working" }
+        b.ink("$doing${DOTS[ws.pulse % 4]}", spot(CHAT_PAD, y, w * 0.7, WORKS_H), c_ui(b.ch.tab_muted), ui.Font.sized(13.5, ui.FACE_REGULAR), mut v)
+        if secs > 2 { b.ink(format_duration(secs * SECOND_NS), spot(CHAT_PAD, y, w, WORKS_H), c_ui(b.ch.tab_muted), ui.Font.aligned(13.0, ui.FACE_TABULAR_MONO, .Right), mut v) }
+        y += WORKS_H
+    }
+    for letter in c.later {
+        b.ink("Next: ${ui.tokens.fit(one_line(letter.text), (w / 7.6).to_u64(), .Right)}", spot(CHAT_PAD, y, w, WORKS_H), c_ui(b.ch.tab_muted), ui.Font.sized(13.5, ui.FACE_REGULAR), mut v)
+        y += WORKS_H
+    }
+    if plan.all > plan.body_h {
+        let thumb = std.f32.max(THUMB_LEAST_H, plan.body_h * plan.body_h / plan.all)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(plan.r.w - 9.0, 3.0 + plan.scroll / (plan.all - plan.body_h) * (plan.body_h - thumb - 6.0), 5.0, thumb), fill: c_ui(mix(b.ch.tab_active_bg, b.ch.tab_muted, 0.5)), radius: 2.5 })
+    }
+}
+
+priv fn Workspace.draw_question(ws: Workspace, i: u64, plan: ChatPlan, b: Brush, mut v: ui.View<u8>) {
+    let c = ws.chats[i]
+    let q = c.questions[0]
+    let w = plan.r.w - CHAT_PAD * 2.0
+    let tint = if q.harm { b.ch.danger } else { b.ch.accent }
+    b.box(spot(CHAT_PAD, plan.card_y, w, plan.card_h), c_ui(mix(b.ch.tab_active_bg, tint, 0.06)), c_ui(mix(b.ch.bar_border, tint, 0.6)), 10.0, 1.0, mut v)
+    b.ink(question_title(q), spot(CHAT_PAD + BUBBLE_PAD, plan.card_y + 5.0, w - BUBBLE_PAD * 2.0, CARD_TITLE_H), c_ui(if q.harm { b.ch.danger } else { b.ch.tab_text }), ui.Font.sized(14.0, ui.FACE_SEMIBOLD), mut v)
+    let y = plan.card_y + CARD_TITLE_H + 5.0
+    b.prose(c.card, CHAT_PAD + BUBBLE_PAD, y, ws.faces.regular, c_ui(b.ch.tab_text), mut v)
+    y += c.card.h + (if q.cuts.is_empty() { 0.0 } else { 6.0 })
+    let cols = ((w - BUBBLE_PAD * 2.0) / 7.7).to_u64()
+    for cut in q.cuts {
+        let color = if cut.0 { ws.theme.terminal.ansi[2] } else { ws.theme.terminal.ansi[1] }
+        let row = spot(CHAT_PAD + BUBBLE_PAD - 4.0, y, w - BUBBLE_PAD * 2.0 + 8.0, CODE_LINE_H)
+        b.box(row, c_ui(color, 0.12), c_ui(color, 0.0), 0.0, 0.0, mut v)
+        b.ink(ui.tokens.fit("${if cut.0 { "+" } else { "−" }} ${printable(cut.1, "    ", " ")}", cols, .Right), Spot { x: row.x + 4.0, ..row }, c_ui(b.ch.tab_text), ui.Font.sized(CODE_PT, ws.faces.regular), mut v)
+        y += CODE_LINE_H
+    }
+    if q.more > 0 { b.ink("and ${q.more} more lines", spot(CHAT_PAD + BUBBLE_PAD, y, w, CODE_LINE_H), c_ui(b.ch.tab_muted), ui.Font.sized(12.5, ui.FACE_REGULAR), mut v) }
+    ws.draw_knobs(i, plan, b, [.Allow, .Always, .Deny], mut v)
+}
+
+priv fn Workspace.draw_field(ws: Workspace, i: u64, plan: ChatPlan, b: Brush, mut v: ui.View<u8>) {
+    let c = ws.chats[i]
+    let d = c.draft
+    let w = plan.r.w - CHAT_PAD * 2.0
+    b.box(spot(CHAT_PAD, plan.field_y, w, plan.field_h), c_ui(b.ch.tab_active_bg), c_ui(if c.typing { b.ch.accent } else { b.ch.bar_border }), 11.0, 1.0, mut v)
+    let x = CHAT_PAD + FIELD_PAD
+    let y = plan.field_y + FIELD_PAD * 0.8
+    if !plan.about.is_empty() {
+        b.box(spot(x - 2.0, plan.field_y + 8.0, w - FIELD_PAD * 2.0 + 4.0, ABOUT_H), c_ui(b.ch.pill_hover_bg), c_ui(b.ch.bar_border), 7.0, 1.0, mut v)
+        b.ink(plan.about, spot(x + 6.0, plan.field_y + 8.0, w - FIELD_PAD * 2.0 - 32.0, ABOUT_H), c_ui(b.ch.tab_text), ui.Font.sized(CODE_PT, ws.faces.regular), mut v)
+        y += ABOUT_H + 6.0
+    }
+    let font = tone_font(.Plain, ws.faces.regular)
+    let (from, to) = d.span()
+    for k in plan.first_row..std.num.min(plan.first_row + plan.rows, d.lines.len()) {
+        let line = d.lines[k]
+        let top = y + (k - plan.first_row).to_f32() * LINE_H
+        if from < to && from <= line.end && to >= line.start && c.typing {
+            let (left, right) = (x_of(line, std.num.max(from, line.start)), x_of(line, std.num.min(to, line.end)) + (if to > line.end { 5.0 } else { 0.0 }))
+            if right > left { b.box(spot(x + left, top, right - left, LINE_H), c_ui(ws.theme.terminal.selection_bg), c_ui(ws.theme.terminal.selection_bg), 2.0, 0.0, mut v) }
+        }
+        let words = d.text[line.start..line.end].clone()
+        b.ink(words.replace("\n", ""), spot(x, top, w - FIELD_PAD * 2.0 + 8.0, LINE_H), c_ui(b.ch.tab_text), font, mut v)
+    }
+    if d.text.is_empty() && d.preedit.is_empty() {
+        let hint = if !c.questions.is_empty() { "Or write what to do instead" } else if c.busy { "Write what to do next" } else { "Ask or give a task" }
+        b.ink(hint, spot(x + 2.0, y, w - FIELD_PAD * 2.0, LINE_H), c_ui(b.ch.tab_muted), font, mut v)
+    }
+    if c.typing {
+        let (row, caret_x) = d.caret()
+        let top = y + (row - std.num.min(row, plan.first_row)).to_f32() * LINE_H
+        if !d.preedit.is_empty() {
+            let wide = ui.tokens.str_width_with(d.preedit, .Unicode).to_f32() * 8.4
+            b.box(spot(x + caret_x, top, wide, LINE_H), c_ui(b.ch.pill_hover_bg), c_ui(b.ch.accent), 3.0, 1.0, mut v)
+            b.ink(d.preedit, spot(x + caret_x + 1.0, top, wide + 8.0, LINE_H), c_ui(b.ch.tab_text), font, mut v)
+        }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b.x + x + caret_x - 0.5, b.y + top + 2.0, 1.5, LINE_H - 4.0), fill: c_ui(b.ch.accent), radius: 0.75 })
+    }
+    ws.draw_knobs(i, plan, b, [.Mode(false), .Mode(true), .Send, .Stop, .Detach], mut v)
+}
+
+priv fn x_of(line: DraftLine, at: u64) -> f32 {
+    for stop in line.stops { if stop.0 >= at { return stop.1 } }
+    line.stops[line.stops.len() - 1].1
+}

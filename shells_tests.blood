@@ -5,7 +5,7 @@ priv const PLAIN: str = "\x1b]3008;start=$GUEST;edit=2\x07"
 
 priv fn boots(versions: str) -> str { "\x1b]3008;start=$GUEST;boot=$versions\x07" }
 
-priv fn guest_ws(link: view Mutex<Hub>, mut sh: ui.Window) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+priv fn guest_ws(link: view Mutex<Hub>, mut sh: ui.Window) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
     let ws = typing_ws(link, mut sh, "/home/me/.zsh_history")?
     ws.guest_key = "key"
     learned(mut ws, "ssh box$ENTERED${RUN_C}box$$ ", 1)

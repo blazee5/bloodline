@@ -90,6 +90,7 @@ pub linear struct TermPane {
     pub elapsed: u64 = 0
     pub notice: str = ""
     pub notice_until: u64 = 0
+    pub path: str = ""
 }
 
 pub struct Tab {
@@ -97,6 +98,7 @@ pub struct Tab {
     pub active_pane: u64
     pub zoomed: bool = false
     pub together: bool = false
+    pub chat: u64 = 0
     pub panes: Vec<PaneRect> = []
     pub dividers: Vec<DividerRect> = []
 }
@@ -113,6 +115,9 @@ pub linear struct Workspace {
     pub family: str = ""
     pub edit_settings: bool = false
     pub sheet: Option<Sheet> = .None
+    pub chats: Vec<Chat>
+    pub ruler: Ruler = Ruler {}
+    pub pulse: u64 = 0
     pub hide: bool = false
     pub hidden: bool = false
     pub flash: bool = false
@@ -209,6 +214,7 @@ pub fn new_workspace(cfg: LaunchConfig, move command: (str, Vec<str>), faces: Fa
         tabs: []
         active_tab: 0
         panes: Vec.new_linear<TermPane>()
+        chats: Vec.new_linear<Chat>()
         next_id: 1
         theme: builtin_themes()[0].clone()
         given: Given { theme: !cfg.theme.is_empty(), font: !cfg.font_family.is_empty(), size: cfg.font_pt is .Some(_) }
@@ -248,8 +254,9 @@ pub fn TermPane.destroy(move pane: TermPane, mut sh: ui.Window) needs { ui.Windo
     if move session is .Some(s) { let _ = s.kill_and_close() }
 }
 
-pub fn Workspace.destroy(move ws: Workspace, mut sh: ui.Window) needs { ui.WindowHost, pty.PtySys, std.os.Libc } {
-    let Workspace { panes, .. } = move ws
+pub fn Workspace.destroy(move ws: Workspace, mut sh: ui.Window) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Process } {
+    let Workspace { panes, chats, .. } = move ws
+    Vec.drain_with(move chats) { move chat => chat.close() }
     Vec.drain_with(move panes) { move pane => pane.destroy(mut sh) }
 }
 
@@ -406,7 +413,7 @@ pub fn Workspace.add_demo_pane(mut ws: Workspace, rect: PaneRect) -> u64 {
 }
 
 pub fn Workspace.body(ws: Workspace) -> PaneRect {
-    PaneRect { pane_id: 0, x: ws.side_w(), y: TAB_BAR_H, w: std.f32.max(1.0, ws.win_w - ws.side_w()), h: std.f32.max(1.0, ws.win_h - TAB_BAR_H) }
+    PaneRect { pane_id: 0, x: ws.side_w(), y: TAB_BAR_H, w: std.f32.max(1.0, ws.win_w - ws.side_w() - ws.chat_room()), h: std.f32.max(1.0, ws.win_h - TAB_BAR_H) }
 }
 
 pub fn Workspace.push_tab(mut ws: Workspace, pane_id: u64, now: u64) {
@@ -581,7 +588,7 @@ pub fn Workspace.sync_focus(mut ws: Workspace, now: u64) {
     if ws.active_tab >= ws.tabs.len() { return }
     let active = ws.tabs[ws.active_tab].active_pane
     let split = ws.tabs[ws.active_tab].panes.len() > 1 && !ws.types_together()
-    let here: Attention = if ws.focused { .Focused } else { .Idle }
+    let here: Attention = if ws.focused && !ws.chat_types() { .Focused } else { .Idle }
     let elsewhere: Attention = if split { .Dimmed } else { .Idle }
     let offers = ws.offers_menu()
     each_pane(mut ws.panes) { mut p =>

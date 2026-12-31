@@ -1,0 +1,269 @@
+namespace bloodline
+
+pub const ASKS_FIRST: str = "ask"
+pub const ON_ITS_OWN: str = "auto"
+priv const MODELS: [str; 4] = ["", "opus", "sonnet", "haiku"]
+
+pub struct Idea {
+    pub label: str
+    pub text: str
+    pub about: Option<u64> = .None
+}
+
+pub fn ai_models() -> Vec<str> { MODELS.to_vec() }
+
+pub fn model_label(name: str) -> str { if name.is_empty() { "Default" } else { "${std.text.ascii_upper_str(name[0..1].clone())}${name[1..]}" } }
+
+pub fn Settings.check_ai(s: Settings) fails { CliError } {
+    if !s.ai_mode.is_empty() && s.ai_mode != ASKS_FIRST && s.ai_mode != ON_ITS_OWN { fail CliError { message: "ai-mode: expected \"ask\" or \"auto\", found \"${s.ai_mode}\"" } }
+    for b in std.bytes.of_str(s.ai_model) { if b <= 32 || b == 127 { fail CliError { message: "ai-model: expected a name like \"sonnet\"" } } }
+    if s.ai_model.starts_with("-") { fail CliError { message: "ai-model: expected a name like \"sonnet\"" } }
+}
+
+pub fn Settings.on_its_own(s: Settings) -> bool { s.ai_mode == ON_ITS_OWN }
+
+priv fn each_chat(mut chats: Vec<Chat>, f: |mut Chat| -> () from { f }) {
+    let i: u64 = 0
+    while i < chats.len() {
+        f(mut chats[i])
+        i += 1
+    }
+}
+
+pub fn Workspace.chat_of(ws: Workspace, tab: u64) -> Option<u64> {
+    if tab >= ws.tabs.len() || ws.tabs[tab].chat == 0 { return .None }
+    for i in 0..ws.chats.len() { if ws.chats[i].id == ws.tabs[tab].chat { return .Some(i) } }
+    .None
+}
+
+pub fn Workspace.shown_chat(ws: Workspace) -> Option<u64> {
+    let i = ws.chat_of(ws.active_tab)?
+    if ws.chats[i].open { .Some(i) } else { .None }
+}
+
+pub fn Workspace.chat_types(ws: Workspace) -> bool { ws.shown_chat() is .Some(i) && ws.chats[i].typing }
+
+pub fn Workspace.open_chat(mut ws: Workspace, about: Option<u64>, now: u64) -> bool {
+    let .Some(p) = ws.active_index() else { return false }
+    let t = ws.active_tab
+    if ws.chat_of(t) is .None {
+        let id = ws.next_id
+        ws.next_id += 1
+        ws.tabs[t].chat = id
+        Vec.push_linear(mut ws.chats, Chat { id, pane: ws.panes[p].id })
+    }
+    let .Some(i) = ws.chat_of(t) else { return false }
+    if !ws.chats[i].busy { ws.chats[i].pane = ws.panes[p].id }
+    if about is .Some(_) { ws.chats[i].about = about }
+    ws.chats[i].typing = true
+    ws.chats[i].news = ""
+    if ws.chats[i].open && ws.body_fits() { ws.sync_focus(now) }
+    ws.chats[i].open = true
+    ws.relayout(now)
+    true
+}
+
+priv fn Workspace.body_fits(ws: Workspace) -> bool { ws.tabs[ws.active_tab].panes.len() > 0 }
+
+pub fn Workspace.close_chat(mut ws: Workspace, now: u64) {
+    let .Some(i) = ws.shown_chat() else { return }
+    ws.chats[i].open = false
+    ws.chats[i].typing = false
+    ws.chats[i].over = .None
+    ws.relayout(now)
+}
+
+pub fn Workspace.toggle_chat(mut ws: Workspace, now: u64) { if ws.chat_types() { ws.close_chat(now) } else { let _ = ws.open_chat(.None, now) } }
+
+pub fn Workspace.leave_chat(mut ws: Workspace, now: u64) {
+    let .Some(i) = ws.shown_chat() else { return }
+    if !ws.chats[i].typing { return }
+    ws.chats[i].typing = false
+    ws.sync_focus(now)
+}
+
+pub fn Workspace.fix_block(mut ws: Workspace, id: u64, now: u64) {
+    let .Some(p) = ws.active_index() else { return }
+    if !(ws.panes[p].block(id) is .Some(_)) || !ws.open_chat(.None, now) { return }
+    let .Some(i) = ws.shown_chat() else { return }
+    ws.send(i, Letter { text: "Find out why this command failed and fix it.", about: .Some(id) }, now)
+}
+
+pub fn Workspace.ideas(ws: Workspace) -> Vec<Idea> {
+    let out: Vec<Idea> = []
+    let .Some(p) = ws.active_index() else { return out }
+    let n = ws.panes[p].blocks.len()
+    if n > 0 && ws.panes[p].blocks[n - 1].done {
+        let last = ws.panes[p].blocks[n - 1]
+        let name = ui.tokens.fit(one_line(ws.panes[p].command_text(last)), 26, .Right)
+        out.push(if last.failed() { Idea { label: "Fix “$name”", text: "Find out why this command failed and fix it.", about: .Some(last.id) } } else { Idea { label: "Explain the output of “$name”", text: "Explain what this output means, briefly.", about: .Some(last.id) } })
+    }
+    out.push(Idea { label: "What is in this folder?", text: "Look around and tell me briefly what is in this folder and how to start working with it." })
+    out.push(Idea { label: "What takes up the space here?", text: "Find what takes up the most space in this folder and tell me what can be safely removed. Do not remove anything yet." })
+    out.push(Idea { label: "What listens on the ports?", text: "Show which programs listen on network ports on this machine and what each one is." })
+    out
+}
+
+pub fn Workspace.about_label(ws: Workspace, pane: u64, about: Option<u64>) -> str {
+    if about is .Some(id) && ws.pane_index(pane) is .Some(p) && ws.panes[p].block(id) is .Some(b) {
+        let end = if b.exit_code is .Some(code) && code != 0 { "  exit $code" } else { "" }
+        "${ui.tokens.fit(one_line(ws.panes[p].command_text(b)), 38, .Right)}$end"
+    } else {
+        ""
+    }
+}
+
+pub fn Workspace.send(mut ws: Workspace, i: u64, letter: Letter, now: u64) {
+    if letter.text.trim().is_empty() { return }
+    ws.dirty = true
+    ws.chats[i].up = 0.0
+    if !ws.chats[i].questions.is_empty() {
+        ws.chats[i].push(.You { text: letter.text.trim().clone(), about: "" })
+        ws.chats[i].decide(false, false, letter.text, now)
+        return
+    }
+    if ws.chats[i].busy {
+        ws.chats[i].later.push(Letter { text: letter.text.clone(), about: letter.about })
+        return
+    }
+    if ws.active_index() is .Some(p) && ws.chat_of(ws.active_tab) == .Some(i) { ws.chats[i].pane = ws.panes[p].id }
+    let pane = ws.chats[i].pane
+    let label = ws.about_label(pane, letter.about)
+    let story = ""
+    let told = ws.chats[i].told
+    if ws.pane_index(pane) is .Some(p) {
+        story = ws.panes[p].story(told, letter.about, now)
+        let n = ws.panes[p].blocks.len()
+        if n > 0 { ws.chats[i].told = ws.panes[p].blocks[n - 1].id }
+        if ws.chats[i].folder.is_empty() { ws.chats[i].folder = ws.panes[p].cwd.clone() }
+    }
+    ws.chats[i].push(.You { text: letter.text.trim().clone(), about: label })
+    ws.chats[i].busy = true
+    ws.chats[i].since = now
+    ws.chats[i].wanted = true
+    ws.chats[i].news = ""
+    ws.chats[i].link.ask("$story\n${letter.text.trim()}")
+}
+
+pub fn Workspace.send_draft(mut ws: Workspace, i: u64, now: u64) {
+    let text = ws.chats[i].draft.text.clone()
+    if text.trim().is_empty() { return }
+    let about = std.mem.replace(mut ws.chats[i].about, .None)
+    ws.chats[i].draft = Draft {}
+    ws.send(i, Letter { text, about }, now)
+}
+
+priv fn Workspace.drop_chats(mut ws: Workspace) needs { std.sys.Process } {
+    let i: u64 = 0
+    while i < ws.chats.len() {
+        let id = ws.chats[i].id
+        if ws.tabs.any({ tab => tab.chat == id }) {
+            i += 1
+            continue
+        }
+        let gone: Option<Chat> = try { .Some(Vec.swap_remove(mut ws.chats, i)?) } catch { std.NotFound {} => .None }
+        if move gone is .Some(chat) { chat.close() }
+    }
+}
+
+priv fn Chat.start(mut c: Chat, path: str, model: str, now: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    c.wanted = false
+    let waiting = c.link.tx.view_of().to_vec()
+    c.link.tx.clear()
+    let there = c.link.start(path, c.folder, model, c.session) catch {
+        std.sys.IoError { kind, .. } => {
+            c.busy = false
+            c.note("Claude Code could not be started: ${std.text.show(kind)}", .None)
+            return
+        }
+    }
+    if !there {
+        c.busy = false
+        c.note("This works through Claude Code, and it is not installed on this computer.", .Install)
+        return
+    }
+    c.model = model.clone()
+    c.link.tx.push_bytes(waiting)
+    c.rest_at = now + REST_NS
+}
+
+priv fn Chat.lost(mut c: Chat, now: u64) needs { std.sys.Process } {
+    let why = c.link.trouble.clone()
+    c.link.stop()
+    if !c.busy { return }
+    let short = clip(why, 0, 600)
+    c.end_turn(if c.stopping > 0 { "" } else if short.is_empty() { "Claude Code has stopped unexpectedly. Send the message again to go on." } else { "Claude Code has stopped: $short" }, now)
+}
+
+pub fn Workspace.think(mut ws: Workspace, now: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if ws.chats.is_empty() { return }
+    ws.drop_chats()
+    let auto = ws.setup.settings.on_its_own()
+    let model = ws.setup.settings.ai_model.clone()
+    for i in 0..ws.chats.len() {
+        let at = ws.pane_index(ws.chats[i].pane)
+        if ws.chats[i].drop {
+            let waiting = ws.chats[i].link.tx.view_of().to_vec()
+            ws.chats[i].link.stop()
+            if ws.chats[i].wanted { ws.chats[i].link.tx.push_bytes(waiting) }
+            ws.chats[i].drop = false
+        }
+        if ws.chats[i].wanted {
+            if ws.chats[i].link.runs() && ws.chats[i].model != model {
+                let waiting = ws.chats[i].link.tx.view_of().to_vec()
+                ws.chats[i].link.stop()
+                ws.chats[i].link.tx.push_bytes(waiting)
+            }
+            if ws.chats[i].link.runs() { ws.chats[i].wanted = false } else { ws.chats[i].start(if at is .Some(p) { ws.panes[p].path } else { "" }, model, now) }
+            ws.dirty = true
+        }
+        if !ws.chats[i].link.runs() { continue }
+        let lines: Vec<str> = []
+        let alive = ws.chats[i].link.listen(mut lines)
+        let was = ws.chats[i].busy
+        for line in lines {
+            for heard in ws.chats[i].link.hear(line) {
+                ws.chats[i].hear(heard, auto, now)
+                ws.dirty = true
+            }
+        }
+        if at is .Some(p) { ws.chats[i].work(mut ws.panes[p], auto, now) } else if !ws.chats[i].jobs.is_empty() { ws.chats[i].drop_jobs() }
+        if !alive || !ws.chats[i].link.flush() || (ws.chats[i].stopping > 0 && now >= ws.chats[i].stopping) {
+            ws.chats[i].lost(now)
+            ws.dirty = true
+        }
+        if was && !ws.chats[i].busy && !ws.chats[i].later.is_empty() {
+            let next = ws.chats[i].later[0]
+            let letter = Letter { text: next.text.clone(), about: next.about }
+            ws.chats[i].later = ws.chats[i].later[1..].to_vec()
+            ws.send(i, letter, now)
+        }
+        if !ws.chats[i].busy && now >= ws.chats[i].rest_at && !ws.chats[i].wanted { ws.chats[i].link.stop() }
+        if ws.chats[i].busy && ws.shown_chat() == .Some(i) && (now - ws.chats[i].since) / PULSE_NS != ws.pulse {
+            ws.pulse = (now - ws.chats[i].since) / PULSE_NS
+            ws.dirty = true
+        }
+    }
+}
+
+pub fn Workspace.chat_due(ws: Workspace, now: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..ws.chats.len() {
+        let c = ws.chats[i]
+        let at = if c.wanted || c.drop { now } else if c.link.runs() && c.busy { now + LISTEN_NS } else if c.link.runs() { c.rest_at } else { continue }
+        best = .Some(std.num.min(at, best ?? at))
+    }
+    best
+}
+
+pub fn Workspace.stop_chat(mut ws: Workspace, i: u64, now: u64) {
+    if ws.chats[i].running_block() is .Some(_) && ws.pane_index(ws.chats[i].pane) is .Some(p) { ws.panes[p].send_text("\x03") }
+    ws.chats[i].stop(now)
+    ws.dirty = true
+}
+
+pub fn Workspace.run_line(mut ws: Workspace, i: u64, text: str, run: bool, now: u64) {
+    let .Some(p) = ws.pane_index(ws.chats[i].pane) else { return }
+    ws.panes[p].offer(text, if run { .Run } else { .Insert }, now)
+    ws.leave_chat(now)
+}

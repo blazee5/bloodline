@@ -11,7 +11,7 @@ priv fn catch_up(mut ws: Workspace) {
     while ws.feed_menu(0, 1) || ws.panes[0].replay(1) {}
 }
 
-priv fn menu_ws(link: view Mutex<Hub>, mut sh: ui.Window, rows: str, base: str) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+priv fn menu_ws(link: view Mutex<Hub>, mut sh: ui.Window, rows: str, base: str) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
     let ws = typing_ws(link, mut sh, "/home/me/.zsh_history")?
     learned(mut ws, "ls $base", 1)
     learned(mut ws, offered_by(rows, base), 1)

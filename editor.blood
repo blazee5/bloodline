@@ -511,7 +511,7 @@ priv fn TermPane.pass_over(mut p: TermPane, ask: Ask, now: u64) {
     }
 }
 
-priv fn TermPane.has_draft(p: TermPane) -> bool {
+pub fn TermPane.has_draft(p: TermPane) -> bool {
     let .Some(mark) = p.prompt_end() else { return false }
     let after = p.text_between(mark, vt.AbsPoint { abs_row: mark.abs_row, col: p.state.term.cols() - 1 })
     !p.typed_line().is_empty() || !(after.trim().is_empty() || after.starts_with("   "))

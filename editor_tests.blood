@@ -40,7 +40,7 @@ priv fn goes_on(mut ws: Workspace) -> str {
     got
 }
 
-priv fn line_ws(link: view Mutex<Hub>, mut sh: ui.Window, text: str) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+priv fn line_ws(link: view Mutex<Hub>, mut sh: ui.Window, text: str) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
     let ws = open_ws(link, "sleep 60", mut sh)?
     learned(mut ws, "${PROMPT_A}ls${RUN_C}some old output\r\n$END_OK$PROMPT_A$EDITS$text", 1)
     ws.prepare(mut sh)

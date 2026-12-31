@@ -104,6 +104,7 @@ pub fn actions(setup: Setup) -> Vec<Choice> {
     let out: Vec<Choice> = setup.settings.commands.map { c => Choice { label: c.label(), text: c.run.clone() } }
     let fixed: Vec<Choice> = [
         hot("Search command history", 'r', CMD),
+        hot("Ask Claude or give it a task", 'i', CMD),
         hot("New tab", 't', CMD),
         hot("Split right", 'd', CMD),
         hot("Split down", 'd', CMD | SHIFT),

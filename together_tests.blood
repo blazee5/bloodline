@@ -1,6 +1,6 @@
 namespace bloodline
 
-priv fn trio(link: view Mutex<Hub>, mut sh: ui.Window) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+priv fn trio(link: view Mutex<Hub>, mut sh: ui.Window) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
     let ws = open_ws(link, "sleep 60", mut sh)?
     let split = try {
         ws.split_active(link, .Horizontal, 1)?
@@ -137,7 +137,7 @@ test "a command from the palette goes to all panes, and Tab opens no menu there"
     }
 }
 
-priv fn duo(link: view Mutex<Hub>, mut sh: ui.Window) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+priv fn duo(link: view Mutex<Hub>, mut sh: ui.Window) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
     let ws = typing_ws(link, mut sh, "/home/me/.zsh_history")?
     let split = try { ws.split_active(link, .Horizontal, 1)? }
     assert split is .Ok(_)

@@ -205,7 +205,7 @@ priv fn close_spot(r: PaneRect) -> Spot { Spot { knob: .Close, x: r.w - SHEET_PA
 
 priv fn file_spot(r: PaneRect) -> Spot { Spot { knob: .File, x: r.w - SHEET_PAD - FILE_W, y: r.h - (SHEET_FOOT_H + KNOB_H) * 0.5, w: FILE_W, h: KNOB_H } }
 
-priv fn Spot.holds(s: Spot, x: f32, y: f32) -> bool { x >= s.x && x < s.x + s.w && y >= s.y && y < s.y + s.h }
+pub fn Spot.holds(s: Spot, x: f32, y: f32) -> bool { x >= s.x && x < s.x + s.w && y >= s.y && y < s.y + s.h }
 
 pub fn Workspace.knob_at(ws: Workspace, sheet: Sheet, x: f32, y: f32) -> Option<Knob> {
     let rows = ws.sheet_rows(sheet)
@@ -476,28 +476,28 @@ pub fn Workspace.keep_hotkey(mut ws: Workspace, text: str, mut sh: ui.Window, no
 }
 
 @derive(Copy)
-priv struct Brush {
-    ch: ChromePalette
-    x: f32
-    y: f32
+pub struct Brush {
+    pub ch: ChromePalette
+    pub x: f32
+    pub y: f32
 }
 
-priv fn Brush.box(b: Brush, s: Spot, fill: ui.Color, border: ui.Color, radius: f32, border_w: f32, mut v: ui.View<u8>) {
+pub fn Brush.box(b: Brush, s: Spot, fill: ui.Color, border: ui.Color, radius: f32, border_w: f32, mut v: ui.View<u8>) {
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b.x + s.x, b.y + s.y, s.w, s.h), fill, radius, border_w, border_color: border })
 }
 
-priv fn Brush.ink(b: Brush, text: str, s: Spot, color: ui.Color, font: ui.Font, mut v: ui.View<u8>) {
+pub fn Brush.ink(b: Brush, text: str, s: Spot, color: ui.Color, font: ui.Font, mut v: ui.View<u8>) {
     let h = font.size_pt * LINE_PART
     let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(b.x + s.x, b.y + s.y + (s.h - h) * 0.5, s.w, h), color, font })
 }
 
-priv fn Brush.button(b: Brush, text: str, s: Spot, on: bool, over: bool, mut v: ui.View<u8>) {
+pub fn Brush.button(b: Brush, text: str, s: Spot, on: bool, over: bool, mut v: ui.View<u8>) {
     let fill = if on { c_ui(mix(b.ch.tab_active_bg, b.ch.accent, 0.14)) } else if over { c_ui(b.ch.pill_hover_bg) } else { c_ui(b.ch.tab_active_bg) }
     b.box(s, fill, if on { c_ui(b.ch.accent) } else { c_ui(b.ch.bar_border) }, 7.0, 1.0, mut v)
     b.ink(text, s, c_ui(b.ch.tab_text), ui.Font.aligned(SHEET_PT, ui.FACE_REGULAR, .Center), mut v)
 }
 
-priv fn Brush.switch(b: Brush, s: Spot, on: bool, over: bool, mut v: ui.View<u8>) {
+pub fn Brush.switch(b: Brush, s: Spot, on: bool, over: bool, mut v: ui.View<u8>) {
     let track = Spot { y: s.y + (s.h - 26.0) * 0.5, h: 26.0, ..s }
     let fill = c_ui(if on { b.ch.accent } else { mix(b.ch.tab_active_bg, b.ch.tab_muted, 0.6) })
     b.box(track, fill, if over { c_ui(b.ch.tab_text) } else { fill }, 13.0, 1.0, mut v)

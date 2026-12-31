@@ -1,0 +1,303 @@
+namespace bloodline
+
+pub const PROSE_PT: f32 = 14.0
+pub const CODE_PT: f32 = 12.5
+pub const LINE_H: f32 = 21.0
+pub const CODE_LINE_H: f32 = 18.0
+pub const CODE_HEAD_H: f32 = 32.0
+priv const CODE_PAD: f32 = 10.0
+priv const PART_GAP: f32 = 10.0
+priv const STEP_W: f32 = 20.0
+pub const TAG_PAD: f32 = 4.0
+priv const KNOWN_MAX: u64 = 20_000
+
+@derive(Copy, Eq, Show)
+pub enum Tone {
+    Plain
+    Strong
+    Code
+    Link
+    Quiet
+    Block
+}
+
+pub struct Bit {
+    pub text: str
+    pub tone: Tone
+    pub to: str = ""
+}
+
+@derive(Eq, Show)
+pub struct Piece {
+    pub text: str
+    pub tone: Tone
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub to: str = ""
+}
+
+pub struct CodeBox {
+    pub text: str
+    pub lang: str
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+pub struct Prose {
+    pub pieces: Vec<Piece> = []
+    pub boxes: Vec<CodeBox> = []
+    pub bars: Vec<(f32, f32, f32)> = []
+    pub h: f32 = 0.0
+}
+
+pub struct Ruler {
+    pub known: Map<str, f32> = Map.new<str, f32>()
+    pub mono: u8 = ui.FACE_MONO
+}
+
+@derive(Copy, Eq)
+priv enum PartKind {
+    Words
+    Title
+    Code
+    Rule
+}
+
+priv struct Part {
+    kind: PartKind
+    depth: u64
+    quotes: u64
+    mark: str = ""
+    tight: bool = false
+    lang: str = ""
+    bits: Vec<Bit> = []
+}
+
+pub fn tone_font(tone: Tone, mono: u8) -> ui.Font {
+    match tone {
+        .Strong => ui.Font.sized(PROSE_PT, ui.FACE_SEMIBOLD)
+        .Code | .Block => ui.Font.sized(CODE_PT, mono)
+        _ => ui.Font.sized(PROSE_PT, ui.FACE_REGULAR)
+    }
+}
+
+pub fn Ruler.width(mut r: Ruler, text: str, font: ui.Font, sh: ui.Window) -> f32 needs { ui.WindowHost } {
+    let name = "${font.face}/${(font.size_pt * 10.0).to_u64()}/$text"
+    if r.known.lookup(name) is .Some(w) { return w }
+    let seen = sh.measure_text(text, font.size_pt, font.face, "")
+    let w = if seen > 0.0 { seen } else { ui.tokens.str_width_with(text, .Unicode).to_f32() * font.size_pt * 0.6 }
+    if r.known.len() >= KNOWN_MAX { r.known = Map.new<str, f32>() }
+    let _ = r.known.insert(name, w)
+    w
+}
+
+priv fn bits_of(text: [u8], mut inl: md.Inlines) -> Vec<Bit> {
+    let out: Vec<Bit> = []
+    let strong: u64 = 0
+    let link = ""
+    inl.parse(text) { item =>
+        match item {
+            .Text { text } => out.push(Bit { text: std.text.from_utf8_lossy(text), tone: if !link.is_empty() { .Link } else if strong > 0 { .Strong } else { .Plain }, to: link.clone() })
+            .Code { text } => out.push(Bit { text: std.text.from_utf8_lossy(text), tone: .Code })
+            .Html { text } => out.push(Bit { text: std.text.from_utf8_lossy(text), tone: .Plain })
+            .Autolink { text, .. } => out.push(Bit { text: std.text.from_utf8_lossy(text), tone: .Link, to: std.text.from_utf8_lossy(text) })
+            .Open { tag } => { if tag is .Strong { strong += 1 } }
+            .Close { tag } => { if tag is .Strong { strong = strong.saturating_sub(1) } }
+            .Link { dest, .. } => { link = std.text.from_utf8_lossy(dest) }
+            .EndLink => { link = "" }
+            .Break { kind } => out.push(Bit { text: if kind is .Hard { "\n" } else { " " }, tone: .Plain })
+            _ => {}
+        }
+    }
+    out
+}
+
+priv fn table_text(raw: [u8]) -> str {
+    let out: Vec<str> = []
+    for line in std.text.from_utf8_lossy(raw).lines() {
+        if line.contains("---") && line.replace("-", "").replace("|", "").replace(":", "").trim().is_empty() { continue }
+        out.push(line.trim().trim_matches("|").trim().clone())
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn read_parts(text: str) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let depth: u64 = 0
+    let quotes: u64 = 0
+    let mark = ""
+    md.parse_events(text, .Gfm) { batch, inl =>
+        for k in 0..batch.events.len() {
+            match batch.events[k] {
+                .Quote { count } => { quotes += count }
+                .EndQuote { count } => { quotes = quotes.saturating_sub(count) }
+                .EndList { count, .. } => { depth = depth.saturating_sub(count) }
+                .Item { kind, position, task } => {
+                    if position is .First { .. } { depth += 1 }
+                    mark = match task {
+                        .Checked => "☑"
+                        .Unchecked => "☐"
+                        .None => match kind {
+                            .Bullet => "•"
+                            .Ordered { start } => "$start."
+                        }
+                    }
+                }
+                .EndItem => { mark = "" }
+                .Heading { text, .. } => {
+                    out.push(Part { kind: .Title, depth, quotes, mark: std.mem.take(mut mark), bits: bits_of(text.slice(batch.text), mut inl).map { bit => Bit { tone: if bit.tone is .Plain { .Strong } else { bit.tone }, text: bit.text.clone(), to: bit.to.clone() } } })
+                }
+                .Para { text, .. } => out.push(Part { kind: .Words, depth, quotes, mark: std.mem.take(mut mark), tight: md.is_tight_para(batch.events, k), bits: bits_of(text.slice(batch.text), mut inl) })
+                .Rule => out.push(Part { kind: .Rule, depth, quotes })
+                .Code { info, text } => out.push(Part { kind: .Code, depth, quotes, mark: std.mem.take(mut mark), lang: std.text.from_utf8_lossy(info.slice(batch.text)).trim().clone(), bits: [Bit { text: std.text.from_utf8_lossy(text.slice(batch.text)), tone: .Block }] })
+                .Raw { text } => out.push(Part { kind: .Words, depth, quotes, bits: [Bit { text: std.text.from_utf8_lossy(text.slice(batch.text)), tone: .Plain }] })
+                .Table { text, .. } => out.push(Part { kind: .Code, depth, quotes, lang: "table", bits: [Bit { text: table_text(text.slice(batch.text)), tone: .Block }] })
+            }
+        }
+    }
+    out
+}
+
+priv fn words_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    let spaced = false
+    for ch in text.chars() {
+        let c: u32 = ch
+        if c == '\n' {
+            if !word.is_empty() { out.push(word) }
+            out.push("\n")
+            word = ""
+            spaced = false
+            continue
+        }
+        if c != ' ' && spaced {
+            out.push(word)
+            word = ""
+        }
+        spaced = c == ' '
+        word.push(if c < 32 { " " } else { std.text.from_scalar(c) })
+    }
+    if !word.is_empty() { out.push(word) }
+    out
+}
+
+priv struct Pen {
+    left: f32
+    right: f32
+    x: f32
+    y: f32
+    line_h: f32
+}
+
+priv fn Prose.put(mut p: Prose, mut pen: Pen, text: str, bit: Bit, w: f32) {
+    let tone = bit.tone
+    let last = p.pieces.len()
+    if last > 0 && p.pieces[last - 1].tone == tone && p.pieces[last - 1].to == bit.to && p.pieces[last - 1].y == pen.y && tone != .Code && pen.x > pen.left {
+        p.pieces[last - 1].text.push(text)
+        p.pieces[last - 1].w += w
+    } else {
+        p.pieces.push(Piece { text: text.clone(), tone, x: pen.x, y: pen.y, w, to: bit.to.clone() })
+    }
+    pen.x += w
+}
+
+priv fn Pen.turn(mut pen: Pen) {
+    pen.x = pen.left
+    pen.y += pen.line_h
+}
+
+priv fn Prose.flow(mut p: Prose, mut pen: Pen, bits: [Bit], mut r: Ruler, sh: ui.Window) needs { ui.WindowHost } {
+    for bit in bits {
+        let font = tone_font(bit.tone, r.mono)
+        let pad = if bit.tone is .Code { TAG_PAD } else { 0.0 }
+        for word in words_of(bit.text) {
+            if word == "\n" {
+                pen.turn()
+                continue
+            }
+            let w = r.width(word, font, sh) + pad * 2.0
+            let bare = if word.ends_with(" ") { r.width(std.text.trim_end(word), font, sh) + pad * 2.0 } else { w }
+            if pen.x + bare > pen.right && pen.x > pen.left { pen.turn() }
+            if pen.x == pen.left && word.trim().is_empty() && !(bit.tone is .Block) { continue }
+            if pen.x + bare <= pen.right {
+                p.put(mut pen, word, bit, w)
+                continue
+            }
+            let (chunk, wide, at) = ("", pad * 2.0, 0u64)
+            while at < word.len() {
+                let to = std.text.next_grapheme(word, at)
+                let sign = word[at..to].clone()
+                let next = r.width(sign, font, sh)
+                if pen.x + wide + next > pen.right && !(chunk.is_empty() && pen.x == pen.left) {
+                    if !chunk.is_empty() { p.put(mut pen, chunk, bit, wide) }
+                    pen.turn()
+                    chunk = ""
+                    wide = pad * 2.0
+                }
+                chunk.push(sign)
+                wide += next
+                at = to
+            }
+            if !chunk.is_empty() { p.put(mut pen, chunk, bit, wide) }
+        }
+    }
+}
+
+pub fn lay_plain(text: str, w: f32, mut r: Ruler, sh: ui.Window) -> Prose needs { ui.WindowHost } {
+    let out = Prose {}
+    let pen = Pen { left: 0.0, right: w, x: 0.0, y: 0.0, line_h: LINE_H }
+    out.flow(mut pen, [Bit { text: text.clone(), tone: .Plain }], mut r, sh)
+    out.h = pen.y + LINE_H
+    out
+}
+
+pub fn lay_code(text: str, w: f32, most: u64, mut r: Ruler, sh: ui.Window) -> Prose needs { ui.WindowHost } {
+    let out = Prose {}
+    let pen = Pen { left: 0.0, right: w, x: 0.0, y: 0.0, line_h: CODE_LINE_H }
+    out.flow(mut pen, [Bit { text: text.replace("\t", "    "), tone: .Block }], mut r, sh)
+    let end = most.to_f32() * CODE_LINE_H
+    out.pieces = out.pieces.filter { piece => piece.y < end }
+    out.h = std.f32.min(pen.y + CODE_LINE_H, end)
+    out
+}
+
+pub fn lay_prose(text: str, w: f32, mut r: Ruler, sh: ui.Window) -> Prose needs { ui.WindowHost } {
+    let out = Prose {}
+    let y: f32 = 0.0
+    let first = true
+    for part in read_parts(text) {
+        if !first { y += if part.tight { PART_GAP * 0.4 } else { PART_GAP } }
+        first = false
+        let left = part.quotes.to_f32() * STEP_W + part.depth.to_f32() * STEP_W
+        let from = y
+        if !part.mark.is_empty() { out.pieces.push(Piece { text: part.mark.clone(), tone: .Quiet, x: left - STEP_W + 2.0, y, w: STEP_W }) }
+        match part.kind {
+            .Rule => {
+                out.bars.push((0.0, y + 4.0, w))
+                y += 9.0
+            }
+            .Code => {
+                let pen = Pen { left: left + CODE_PAD, right: w - CODE_PAD, x: left + CODE_PAD, y: y + CODE_HEAD_H, line_h: CODE_LINE_H }
+                let code = part.bits[0].text.trim_end().clone()
+                out.flow(mut pen, [Bit { text: code.replace("\t", "    "), tone: .Block }], mut r, sh)
+                let end = pen.y + CODE_LINE_H + CODE_PAD
+                out.boxes.push(CodeBox { text: code, lang: part.lang.clone(), x: left, y, w: w - left, h: end - y })
+                y = end
+            }
+            _ => {
+                let pen = Pen { left, right: w, x: left, y, line_h: LINE_H }
+                out.flow(mut pen, part.bits.view_of(), mut r, sh)
+                y = pen.y + LINE_H
+            }
+        }
+        for k in 0..part.quotes { out.bars.push((k.to_f32() * STEP_W + 4.0, from, 0.0 - (y - from))) }
+    }
+    out.h = y
+    out
+}
+
+pub fn is_shell_code(lang: str) -> bool { among("sh bash zsh fish shell console shell-session powershell ps1", std.text.lower(lang)) }

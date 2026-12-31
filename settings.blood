@@ -30,6 +30,8 @@ pub struct Settings {
     pub completion_menu: bool = true
     pub tabs: str = ""
     pub hotkey: str = ""
+    pub ai_mode: str = ""
+    pub ai_model: str = ""
     pub commands: Vec<SavedCommand> = []
     pub themes: Vec<OwnTheme> = []
 }
@@ -62,6 +64,8 @@ pub fn settings_template() -> str {
     # hotkey = "ctrl+`"       # ${hotkey_help()}
     # notify-after = 10       # seconds a command has to run, 0 is never
     # completion-menu = true  # Tab opens a menu in zsh, false leaves Tab to zsh
+    # ai-mode = "ask"         # "ask" before each change or "auto", dangerous things are asked about anyway
+    # ai-model = "sonnet"     # a model of Claude Code, its own choice when not set
 
     # Commands listed in the palette (${key_label('p', CMD)}). ${key_label('s', CMD)} adds the last command here.
     # [[commands]]
@@ -97,6 +101,7 @@ pub fn parse_settings(file: str, text: str) -> Setup fails { CliError } {
         fail CliError { message: "font-size: expected ${MIN_FONT_PT.to_u64()} to ${MAX_FONT_PT.to_u64()}" }
     }
     settings.check_tabs()?
+    settings.check_ai()?
     let _ = parse_hotkey(settings.hotkey, on_mac())?
     let whole = toml.parse(text) catch { e => fail CliError { message: "line ${e.line}: ${e.msg}" } }
     if !is_plain(whole) { fail CliError { message: "dates, nan and inf have to be in quotes" } }
