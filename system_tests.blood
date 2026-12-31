@@ -151,7 +151,7 @@ $global:asked = $false
             assert p.block_text(p.blocks[0], .Command) == exits && p.block_text(p.blocks[3], .Both) == "echo secret\nsecret"
             assert p.block_text(p.blocks[4], .Output) == "two" && p.block_text(p.blocks[6], .Both) == "echo offered\noffered"
             assert ws.recent == [exits.clone(), "Write-Error no -ErrorAction Ignore", "Get-Item nope-nope", "if (1) {\n'two' }", "if 1 {}", "echo offered"]
-            assert row(ws, 0, 0) == "at ok > $exits" && row(ws, 0, 1) == "at no 7> Write-Error no -ErrorAction Ignore" && row(ws, 0, 2) == "at no 7> Get-Item nope-nope"
+            assert row(ws, 0, 0) == "at ok > $exits" && row(ws, 0, 2) == "at no 7> Write-Error no -ErrorAction Ignore" && row(ws, 0, 4) == "at no 7> Get-Item nope-nope" && spaced(p, 3)
             ws.destroy(mut sh)
         }
     }

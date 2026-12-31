@@ -71,3 +71,18 @@ test "the time stands right after the command and never on top of text" {
         ws.destroy(mut sh)
     }
 }
+
+test "the border between commands lies in the middle of the empty row the shell leaves" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        learned(mut ws, "${PROMPT_A}one${RUN_C}out\r\n$END_OK\r\n${PROMPT_A}two$RUN_C$END_OK${PROMPT_A}three", 1)
+        look(mut ws, mut sh, 2)
+        let p = ws.panes[0]
+        assert p.blocks.map { b => p.gap_above(b.start) } == [false, true] && !p.gap_above(p.blocks[1].end) && p.blocks[1].start == 3
+        assert p.block_text(p.blocks[0], .Both) == "one\nout"
+        ws.destroy(mut sh)
+    }
+}

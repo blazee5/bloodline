@@ -715,6 +715,11 @@ priv fn TermPane.written(p: TermPane, row: u64) -> Vec<(u64, u64)> {
     out
 }
 
+pub fn TermPane.gap_above(p: TermPane, row: u64) -> bool {
+    let top = p.top_row()
+    row > top && row - top <= p.state.snap.rows.len() && p.row_end(row - top - 1) == 0
+}
+
 priv fn TermPane.row_end(p: TermPane, row: u64) -> u64 {
     let words = p.written(row)
     if words.is_empty() { 0 } else { words[words.len() - 1].1 }
@@ -740,8 +745,9 @@ pub fn draw_blocks(p: TermPane, ch: ChromePalette, w: f32, mut v: ui.View<u8>) {
         v.decorative()
         for b in p.blocks {
             if b.end <= top || b.start >= bottom { continue }
-            let y0 = m.pad_y + b.start.saturating_sub(top).to_f32() * m.cell_h
-            let y1 = m.pad_y + (std.num.min(b.end, bottom) - top).to_f32() * m.cell_h
+            let row_y = m.pad_y + b.start.saturating_sub(top).to_f32() * m.cell_h
+            let y0 = row_y - (if p.gap_above(b.start) { m.cell_h * 0.5 } else { 0.0 })
+            let y1 = m.pad_y + (std.num.min(b.end, bottom) - top).to_f32() * m.cell_h - (if b.done && p.gap_above(b.end) { m.cell_h * 0.5 } else { 0.0 })
             let failed = b.failed()
             let picked = p.picked == .Some(b.id)
             let body = ui.Rect.new(0.0, y0, w, y1 - y0)
@@ -769,7 +775,7 @@ pub fn draw_blocks(p: TermPane, ch: ChromePalette, w: f32, mut v: ui.View<u8>) {
                 let free_from = m.pad_x + (std.num.max(p.row_end(b.start - top), taken) + 2).to_f32() * m.cell_w
                 if !note.is_empty() && p.hovered != .Some(b.id) && free_from < w - TOOL_RIGHT - note.len().to_f32() * NOTE_CHAR_W {
                     let _ = v.paint_text(note, ui.PaintText {
-                        at: ui.Rect.new(w - TOOL_RIGHT - NOTE_W, y0, NOTE_W, m.cell_h)
+                        at: ui.Rect.new(w - TOOL_RIGHT - NOTE_W, row_y, NOTE_W, m.cell_h)
                         color: c_ui(if failed { ch.danger } else { ch.tab_muted })
                         font: ui.Font.aligned(NOTE_PT, ui.FACE_TABULAR_MONO, .Right)
                     })

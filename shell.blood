@@ -37,6 +37,7 @@ __blood_term_arm() {
     local st=$?
     __blood_term_in_preexec=1
     if [ "${1-}" = first ]; then
+        [ "${__blood_term_in_cmd:-0}" -eq 1 ] && printf '\n'
         case $- in *e*) __term_strict=1; set +e ;; esac
     fi
     if [ "${1-}" != last ]; then
@@ -94,6 +95,9 @@ unset -f __term_forget
 priv const FISH_READY: str = r##"
 function __term_ready --on-event fish_prompt
     printf '\033]3008;start=%s;edit=2\007' $__term_id
+end
+function __term_gap --on-event fish_postexec
+    contains -- "$argv[1]" clear reset; or echo
 end
 function __term_clear
     commandline -r ''
@@ -162,6 +166,7 @@ function global:prompt {
     if ($global:__term_ran) {
         $global:__term_ran = $false
         $out = __term_mark "133;D;$(__term_exit $ok $code)"
+        if (-not $global:__term_wiped) { $out += "`r`n" }
     }
     if ($PWD.Provider.Name -eq 'FileSystem' -and $PWD.ProviderPath -notmatch '[\x00-\x1f\x7f]') { $out += __term_mark "9;9;$($PWD.ProviderPath)" }
     $out += __term_mark '133;A'
@@ -187,6 +192,7 @@ if ($global:__term_read) {
                 $global:__term_unread = $errors.Count -gt 0
                 $global:__term_error = __term_newest
                 if ($global:LASTEXITCODE -is [int]) { $global:LASTEXITCODE = $global:__term_code = [int]::Parse("$global:LASTEXITCODE") }
+                $global:__term_wiped = $line.Trim() -in 'clear', 'cls', 'Clear-Host'
                 $global:__term_ran = $true
             } catch {}
         }
@@ -226,10 +232,14 @@ __term_mark_end() {
     (( ${#line} > 4000 )) && line=
     __term_saves "$line" && save=1
     __term_tell "save=$save;cmdline=$(__blood_term_urlencode "$line")"
+    __term_gap=1
+    [[ "$3" == (clear|reset) ]] && __term_gap=0
     __term_began="${EPOCHREALTIME-}"
 }
 __term_mark_time() {
     setopt localoptions noerrexit noerrreturn nowarncreateglobal nowarnnestedvar
+    (( ${__term_gap-0} )) && printf '\n'
+    __term_gap=0
     [[ -n "${__term_began-}" ]] || return 0
     integer took
     (( took = (EPOCHREALTIME - __term_began) * 1000000 ))

@@ -4,6 +4,7 @@ priv const MIN_SPLIT: f32 = 40.0
 pub const MIN_WIN_W: f32 = 480.0
 pub const MIN_WIN_H: f32 = 200.0
 priv const FRESH: str = "\x1b[?1049l\x1b[!p\x1b[<99u\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?2004l"
+priv const PAD_X: f32 = 16.0
 priv const UNFOCUSED_DIM: f32 = 0.2
 
 @derive(Copy)
@@ -187,7 +188,7 @@ pub fn measure(sh: ui.Window, face: u8, pt: f32) -> ui.terminal.CellMetrics need
     let measured = sh.measure_text("MMMMMMMMMM", pt, face, "") / 10.0
     let cell_w = if measured > 1.0 { measured } else { base.cell_w * k }
     let .Some(fm) = sh.font_metrics(pt, face) else {
-        return ui.terminal.CellMetrics { cell_w, cell_h: base.cell_h * k, ascent: base.ascent * k, descent: base.descent * k, scale_factor: scale, ..base }
+        return ui.terminal.CellMetrics { cell_w, cell_h: base.cell_h * k, ascent: base.ascent * k, descent: base.descent * k, scale_factor: scale, pad_x: PAD_X, ..base }
     }
     ui.terminal.CellMetrics {
         cell_w
@@ -195,6 +196,7 @@ pub fn measure(sh: ui.Window, face: u8, pt: f32) -> ui.terminal.CellMetrics need
         ascent: fm.ascent
         descent: fm.descent
         scale_factor: scale
+        pad_x: PAD_X
         ..base
     }
 }

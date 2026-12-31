@@ -442,6 +442,7 @@ test "a real bash has blocks, and so do a zsh and a bash opened inside it" {
             std.tasks.Task.join_ok(move reader)
         }
         let p = ws.panes[0]
+        assert spaced(p, 0) && spaced(p, 1) && spaced(p, 2) && spaced(p, 4)
         assert p.block_text(p.blocks[0], .Both) == "echo $$MARK\nmine" && p.blocks[0].exit_code == .Some(0)
         assert p.block_text(p.blocks[1], .Both) == "sh -c 'exit 3'" && p.blocks[1].exit_code == .Some(3)
         assert p.block_text(p.blocks[2], .Both) == "set -eu; false && :" && p.blocks[2].exit_code == .Some(1)

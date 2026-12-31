@@ -339,6 +339,14 @@ priv fn learned(mut ws: Workspace, text: str, now: u64) {
     ws.panes[0].track(now)
 }
 
+priv fn spaced(p: TermPane, i: u64) -> bool {
+    let screen = p.state.term.primary
+    let end = p.blocks[i].end
+    let filled: Vec<bool> = []
+    for at in end - 2..=end { filled.push(!row_text(screen, at, 0, screen.cols - 1).is_empty()) }
+    filled == [true, false, true]
+}
+
 priv fn await_block(mut ws: Workspace, link: view Mutex<Hub>, mut sh: ui.Window, n: u64) needs { ui.WindowHost, ui.desktop.Host, std.sys.Process, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
     while ws.panes[0].blocks.len() < n || !ws.panes[0].blocks[n - 1].done {
         settle(mut ws, link, mut sh, 1)
@@ -554,8 +562,10 @@ test "a real zsh with a prompt theme reports each command once and in full" {
             while !ws.panes[0].editing { settle(mut ws, link, mut sh, 1) }
             assert (try ws.panes[0].send("echo 'a\rb'\r")) is .Ok(_)
             await_block(mut ws, link, mut sh, 1)
+            while !ws.panes[0].editing { settle(mut ws, link, mut sh, 1) }
             assert (try ws.panes[0].send("\r\rfalse\r")) is .Ok(_)
             await_block(mut ws, link, mut sh, 2)
+            while !ws.panes[0].editing { settle(mut ws, link, mut sh, 1) }
             assert (try ws.panes[0].send("half \"typed\x02\x02")) is .Ok(_)
             while !ws.panes[0].typed_line().starts_with("half") { settle(mut ws, link, mut sh, 1) }
             ws.panes[0].offer("echo 'one%41\ntwo'", .Run, std.sys.Clock.now())
@@ -583,6 +593,7 @@ test "a real zsh with a prompt theme reports each command once and in full" {
         assert !ran && blocks.len() == 4 && blocks[0].exit_code == .Some(0) && blocks[1].exit_code == .Some(1)
         assert ws.panes[0].block_text(blocks[0], .Both) == "echo 'a\nb'\na\nb"
         assert ws.panes[0].block_text(blocks[1], .Both) == "false"
+        assert spaced(ws.panes[0], 0) && spaced(ws.panes[0], 1) && spaced(ws.panes[0], 2) && blocks[1].start == blocks[0].end + 2
         assert ws.panes[0].block_text(blocks[2], .Both) == "echo 'one%41\ntwo'\none%41\ntwo"
         assert ws.panes[0].block_text(blocks[3], .Both) == "true"
         assert ws.panes[0].said.filter { said => said.ns is .Some(ns) && ns < 60 * SECOND_NS }.map { said => said.id } == blocks.map { b => b.id }
