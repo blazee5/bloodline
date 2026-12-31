@@ -90,7 +90,10 @@ test "the settings window is walked by keys, and none of them reaches the shell"
             ws.on_event(key(',', CMD), link, mut sh, 1)
             walk(mut ws, [down, right, right, left], link, mut sh)
             assert ws.theme.key == "catppuccin-mocha" && read(on_disk()).theme == "catppuccin-mocha"
-            walk(mut ws, [down, down, right], link, mut sh)
+            walk(mut ws, [down, down, down], link, mut sh)
+            ws.on_event(pointer(ui.engine.EV_MOVE, 300.0, 300.0), link, mut sh, 1)
+            ws.on_event(key(ui.engine.HOST_KEY_TAB, SHIFT), link, mut sh, 1)
+            walk(mut ws, [right], link, mut sh)
             assert read(on_disk()).font_size == .Some(DEFAULT_FONT_PT + 1.0)
             walk(mut ws, [down, enter], link, mut sh)
             assert ws.side_w() > 0.0
@@ -144,15 +147,17 @@ test "a low settings window scrolls, and only what is seen can be pressed" {
         assert spot_of(ws, .Theme(0)).0 > 0.0 && spot_of(ws, .Notify { up: true }).0 == 0.0 && spot_of(ws, .File).0 > 0.0
         let (x, y) = spot_of(ws, .Theme(0))
         ws.on_event(pointer(ui.engine.EV_MOVE, x, y), link, mut sh, 1)
-        for _ in 0..60 { ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: -16, t_ns: 0 }, link, mut sh, 1) }
+        ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: -640, t_ns: 0 }, link, mut sh, 1)
+        assert ws.sheet is .Some(once) && once.scroll == 40.0
+        for _ in 0..60 { ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: -640, t_ns: 0 }, link, mut sh, 1) }
         assert spot_of(ws, .Theme(0)).0 == 0.0 && spot_of(ws, .Notify { up: true }).0 > 0.0
         if ws.sheet is .Some(sheet) {
             let r = ws.sheet_rect(ws.sheet_rows(sheet).view_of())
             assert r.x >= 0.0 && r.x + r.w <= ws.win_w && r.y + r.h <= ws.win_h && sheet.scroll > 0.0
         }
-        for _ in 0..60 { ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: 16, t_ns: 0 }, link, mut sh, 1) }
+        for _ in 0..60 { ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: 640, t_ns: 0 }, link, mut sh, 1) }
         assert spot_of(ws, .Theme(0)).0 > 0.0
-        for _ in 0..60 { ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: -16, t_ns: 0 }, link, mut sh, 1) }
+        for _ in 0..60 { ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: -640, t_ns: 0 }, link, mut sh, 1) }
         ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0, a: 900 * 16, b: 1200 * 16, t_ns: 0 }, link, mut sh, 1)
         assert ws.sheet is .Some(big) && big.scroll == 0.0
         ws.destroy(mut sh)
@@ -172,6 +177,10 @@ test "a hotkey is recorded by pressing it, a bad one is explained, Esc keeps the
             ws.on_event(key(',', CMD), link, mut sh, 1)
             hit(mut ws, .Hotkey, link, mut sh)
             assert ws.sheet is .Some(s) && s.listens
+            ws.on_event(letter('k'), link, mut sh, 1)
+            assert noted(ws).contains("to 'k'")
+            ws.on_event(key(ui.engine.HOST_KEY_UP, CMD), link, mut sh, 1)
+            assert noted(ws) == "This key cannot be a hotkey, try another one"
             ws.on_event(ui.engine.HostEvent { mods: 0, ..key('k', 0) }, link, mut sh, 1)
             assert noted(ws).contains("to 'k'") && ws.sheet is .Some(s) && s.listens
             ws.on_event(ui.engine.HostEvent { mods: if on_mac() { CTRL } else { CMD }, ..key('k', 0) }, link, mut sh, 1)
@@ -331,7 +340,7 @@ test "a file changed meanwhile is shown first, and only then changed" {
             for i in 0..40 { many.push("[[commands]]\nrun = \"run $i\"\n") }
             save(many)
             come_back(mut ws, link, mut sh)
-            for _ in 0..60 { ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: -16, t_ns: 0 }, link, mut sh, 1) }
+            for _ in 0..60 { ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: -640, t_ns: 0 }, link, mut sh, 1) }
             assert ws.sheet is .Some(long) && long.scroll > 0.0
             save("")
             come_back(mut ws, link, mut sh)
@@ -364,6 +373,38 @@ test "the settings window shows the font and the size in use, not only those of 
             assert ws.font_size_pt == 17.0 && ws.base_pt == 17.0 && read(on_disk()).font_size == .Some(17.0)
         }
         assert size_text(13.0) == "13" && size_text(13.5) == "13.5"
+        ws.destroy(mut sh)
+    }
+}
+
+test "the settings window fits the smallest window and keeps the chosen theme in sight" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        ws.win_w = MIN_WIN_W
+        ws.win_h = MIN_WIN_H
+        provide { std.sys.MemFs } {
+            let own = ""
+            for i in 0..15 { own.push("[[themes]]\nname = \"A theme with a long name $i\"\nbackground = \"#101010\"\nforeground = \"#f0f0f0\"\n") }
+            save(own)
+            ws.setup = read_setup(HOME)
+            ws.on_event(key(',', CMD), link, mut sh, 1)
+            if ws.sheet is .Some(sheet) {
+                let rows = ws.sheet_rows(sheet)
+                let r = ws.sheet_rect(rows.view_of())
+                assert r.y >= TAB_BAR_H && r.y + r.h <= ws.win_h && r.x >= 0.0 && r.x + r.w <= ws.win_w
+                for row in rows {
+                    for spot in row.spots { assert spot.x >= 0.0 && spot.x + spot.w <= r.w && (!(spot.knob is .Theme(_)) || spot.w >= 104.0) }
+                }
+            }
+            walk(mut ws, [ui.engine.HOST_KEY_DOWN], link, mut sh)
+            for i in 1..ws.setup.themes.len() {
+                walk(mut ws, [ui.engine.HOST_KEY_RIGHT], link, mut sh)
+                assert ws.theme_index() == i && spot_of(ws, .Theme(i)).0 > 0.0
+            }
+        }
         ws.destroy(mut sh)
     }
 }

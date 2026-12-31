@@ -18,8 +18,11 @@ priv const REMOVE_W: f32 = 84.0
 priv const FILE_W: f32 = 118.0
 priv const CARD_H: f32 = 64.0
 priv const CARD_NAME_H: f32 = 24.0
+priv const CARD_LEAST_W: f32 = 104.0
 priv const CARDS: u64 = 5
+priv const CHIP_LEAST_W: f32 = 124.0
 priv const CHIPS: u64 = 4
+priv const THUMB_LEAST_H: f32 = 24.0
 priv const LINE_PART: f32 = 1.21
 priv const NOTIFY_STEPS: [u64; 9] = [0, 5, 10, 20, 30, 60, 120, 300, 600]
 priv const PROBE_FACE: u8 = ui.FACE_USER + 4
@@ -116,6 +119,8 @@ priv fn Workspace.listen(mut ws: Workspace, on: bool, mut sh: ui.Window) needs {
 
 priv fn sheet_w(ws: Workspace) -> f32 { std.f32.min(SHEET_W, ws.win_w - SHEET_GAP * 2.0) }
 
+priv fn columns(w: f32, least: f32, most: u64) -> u64 { std.num.clamp(((w + KNOB_GAP) / (least + KNOB_GAP)).to_u64(), 1, most) }
+
 priv fn grid(count: u64, columns: u64, w: f32, y: f32, cell_h: f32, h: f32, knob: |u64| -> Knob) -> Vec<Spot> {
     let cell_w = (w - KNOB_GAP * (columns - 1).to_f32()) / columns.to_f32()
     let out: Vec<Spot> = []
@@ -146,13 +151,15 @@ pub fn Workspace.sheet_rows(ws: Workspace, sheet: Sheet) -> Vec<SheetRow> {
     out.push(SheetRow { name: "Theme", y, h: SHEET_TITLE_H })
     y += SHEET_TITLE_H
     let pitch = CARD_H + CARD_NAME_H + KNOB_GAP
-    out.push(SheetRow { name: "", y, h: pitch * rows_of(themes, CARDS), spots: grid(themes, CARDS, w, y, pitch, CARD_H, { i => Knob.Theme(i) }) })
-    y += pitch * rows_of(themes, CARDS)
+    let cards = columns(w, CARD_LEAST_W, CARDS)
+    out.push(SheetRow { name: "", y, h: pitch * rows_of(themes, cards), spots: grid(themes, cards, w, y, pitch, CARD_H + CARD_NAME_H, { i => Knob.Theme(i) }) })
+    y += pitch * rows_of(themes, cards)
     out.push(SheetRow { name: "Font", y, h: SHEET_TITLE_H })
     y += SHEET_TITLE_H
     let fonts = sheet.fonts.len()
-    out.push(SheetRow { name: "", y, h: (KNOB_H + KNOB_GAP) * rows_of(fonts, CHIPS), spots: grid(fonts, CHIPS, w, y, KNOB_H + KNOB_GAP, KNOB_H, { i => Knob.Font(i) }) })
-    y += (KNOB_H + KNOB_GAP) * rows_of(fonts, CHIPS)
+    let chips = columns(w, CHIP_LEAST_W, CHIPS)
+    out.push(SheetRow { name: "", y, h: (KNOB_H + KNOB_GAP) * rows_of(fonts, chips), spots: grid(fonts, chips, w, y, KNOB_H + KNOB_GAP, KNOB_H, { i => Knob.Font(i) }) })
+    y += (KNOB_H + KNOB_GAP) * rows_of(fonts, chips)
     out.push(SheetRow { name: "Size", y, h: SHEET_ROW_H, spots: at_right(w, y, [(Knob.Size { up: false }, KNOB_H), (Knob.Size { up: true }, KNOB_H)], STEP_VALUE_W) })
     y += SHEET_ROW_H
     out.push(SheetRow { name: "Behavior", y, h: SHEET_TITLE_H })
@@ -171,7 +178,7 @@ pub fn Workspace.sheet_rows(ws: Workspace, sheet: Sheet) -> Vec<SheetRow> {
         out.push(SheetRow { name: "Show and hide from any app", y, h: SHEET_ROW_H, spots: at_right(w, y, keys.view_of(), KNOB_GAP) })
         y += SHEET_ROW_H
     }
-    out.push(SheetRow { name: "Saved commands", note: "${key_label('s', CMD)} saves the last one, ${key_label('p', CMD)} lists them", y, h: SHEET_TITLE_H })
+    out.push(SheetRow { name: "Saved commands", note: "${key_label('s', CMD)} adds the last command", y, h: SHEET_TITLE_H })
     y += SHEET_TITLE_H
     for i in 0..s.commands.len() {
         out.push(SheetRow { name: s.commands[i].label(), y, h: SHEET_ROW_H, spots: at_right(w, y, [(Knob.Remove(i), REMOVE_W)], 0.0) })
@@ -184,9 +191,10 @@ priv fn rows_h(rows: [SheetRow]) -> f32 { rows[rows.len() - 1].y + rows[rows.len
 
 pub fn Workspace.sheet_rect(ws: Workspace, rows: [SheetRow]) -> PaneRect {
     let w = sheet_w(ws)
-    let room = std.f32.max(ws.win_h - TAB_BAR_H - SHEET_GAP * 2.0, SHEET_HEAD_H + SHEET_FOOT_H + SHEET_ROW_H)
-    let h = std.f32.min(rows_h(rows) + SHEET_HEAD_H + SHEET_FOOT_H, room)
-    PaneRect { pane_id: 0, x: std.f32.floor((ws.win_w - w) * 0.5), y: std.f32.floor(TAB_BAR_H + SHEET_GAP + (room - h) * 0.5), w, h }
+    let room = ws.win_h - TAB_BAR_H
+    let most = std.f32.max(room - SHEET_GAP * 2.0, std.f32.min(room, SHEET_HEAD_H + SHEET_FOOT_H + SHEET_ROW_H))
+    let h = std.f32.min(rows_h(rows) + SHEET_HEAD_H + SHEET_FOOT_H, most)
+    PaneRect { pane_id: 0, x: std.f32.floor((ws.win_w - w) * 0.5), y: std.f32.floor(TAB_BAR_H + (room - h) * 0.5), w, h }
 }
 
 priv fn seen_h(r: PaneRect) -> f32 { r.h - SHEET_HEAD_H - SHEET_FOOT_H }
@@ -219,13 +227,13 @@ pub fn Workspace.sheet_event(mut ws: Workspace, ev: ui.engine.HostEvent, mut sh:
     let press: Option<Knob> = .None
     if ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_DOWN {
         sheet.over = ws.knob_at(sheet, ws.x, ws.y)
-        sheet.keys = false
+        if ev.kind == ui.engine.EV_DOWN { sheet.keys = false }
         if ev.kind == ui.engine.EV_DOWN && ui.engine.button_from_mods(ev.mods) is .Left {
             let outside = ws.x < r.x || ws.x >= r.x + r.w || ws.y < r.y || ws.y >= r.y + r.h
             press = if outside { .Some(.Close) } else { sheet.over }
         }
     } else if ev.kind == ui.engine.EV_SCROLL {
-        sheet.scroll -= ev.b.to_f32() / 16.0 * SHEET_ROW_H
+        sheet.scroll -= ev.b.to_f32() / 16.0
         sheet.fit(rows.view_of(), r)
         sheet.over = ws.knob_at(sheet, ws.x, ws.y)
     }
@@ -238,6 +246,12 @@ pub fn Workspace.sheet_event(mut ws: Workspace, ev: ui.engine.HostEvent, mut sh:
         return false
     }
     if ev.kind == ui.engine.EV_KEY_UP { return ws.swallow(ev) }
+    if ev.kind == ui.engine.EV_TEXT && ev.b > 32 {
+        let letter = if ev.b >= 'A' && ev.b <= 'Z' { ev.b | 32 } else { ev.b }
+        if !ws.swallowed.contains(letter) { ws.swallowed.push(letter) }
+        if listens { ws.hear_hotkey(ui.engine.HostEvent { a: ev.b, ..ev }, mut sh, now) }
+        return true
+    }
     if ev.kind == ui.engine.EV_KEY {
         let (code, mods) = mac_keys(ev)
         if !listens && mods.super_key && (code | 32) == 'q' { return false }
@@ -248,9 +262,10 @@ pub fn Workspace.sheet_event(mut ws: Workspace, ev: ui.engine.HostEvent, mut sh:
         }
         let closes = code == ui.engine.HOST_KEY_ESCAPE || (mods.super_key && (code == ',' || (code | 32) == 'w'))
         let again = (ev.mods & ui.engine.MOD_REPEAT) != 0 && !is_step(code)
-        press = if again { .None } else if closes { .Some(.Close) } else if mods.super_key || mods.ctrl || mods.alt { .None } else { ws.sheet_key(code, at) }
+        press = if again { .None } else if closes { .Some(.Close) } else if mods.super_key || mods.ctrl || mods.alt { .None } else { ws.sheet_key(if code == ui.engine.HOST_KEY_TAB && mods.shift { ui.engine.HOST_KEY_UP } else { code }, at) }
     }
     if press is .Some(knob) { ws.turn(knob, mut sh, now) }
+    if ev.kind == ui.engine.EV_KEY { ws.reveal() }
     true
 }
 
@@ -265,10 +280,6 @@ priv fn Workspace.sheet_key(mut ws: Workspace, code: i32, at: u64) -> Option<Kno
     sheet.at = std.num.min(at, stops.len() - 1)
     if code == ui.engine.HOST_KEY_UP || code == ui.engine.HOST_KEY_DOWN || code == ui.engine.HOST_KEY_TAB {
         if shown { sheet.at = if code == ui.engine.HOST_KEY_UP { sheet.at.saturating_sub(1) } else { std.num.min(sheet.at + 1, stops.len() - 1) } }
-        let row = rows[stops[sheet.at]]
-        let r = ws.sheet_rect(rows.view_of())
-        sheet.scroll = std.f32.max(row.y + row.h + KNOB_GAP - seen_h(r), std.f32.min(sheet.scroll, row.y - SHEET_TITLE_H))
-        sheet.fit(rows.view_of(), r)
     }
     sheet.keys = true
     let knob = rows[stops[sheet.at]].spots[0].knob
@@ -291,6 +302,24 @@ priv fn Workspace.sheet_key(mut ws: Workspace, code: i32, at: u64) -> Option<Kno
         .Remove(i) => if pushed || erased { .Some(.Remove(i)) } else { .None }
         _ => .None
     }
+}
+
+priv fn Workspace.reveal(mut ws: Workspace) {
+    let .Some(sheet) = std.mem.replace(mut ws.sheet, .None) else { return }
+    let rows = ws.sheet_rows(sheet)
+    let stops = rows.filter { row => !row.spots.is_empty() }
+    if sheet.keys && sheet.at < stops.len() {
+        let spots = stops[sheet.at].spots
+        let spot = match spots[0].knob {
+            .Theme(_) => spots[ws.theme_index()]
+            .Font(_) => spots[font_index(sheet.fonts.view_of(), ws.family)]
+            _ => spots[0]
+        }
+        let r = ws.sheet_rect(rows.view_of())
+        sheet.scroll = std.f32.min(spot.y - SHEET_TITLE_H, std.f32.max(sheet.scroll, spot.y + spot.h + KNOB_GAP * 2.0 - seen_h(r)))
+        sheet.fit(rows.view_of(), r)
+    }
+    ws.sheet = .Some(move sheet)
 }
 
 priv fn beside(at: u64, step: i64, count: u64) -> u64 { if step < 0 { at.saturating_sub(1) } else { std.num.min(at + 1, count - 1) } }
@@ -397,7 +426,7 @@ pub fn hotkey_text(ev: ui.engine.HostEvent) -> str {
         out.push("tab")
     } else if a == ui.engine.HOST_KEY_SPACE {
         out.push("space")
-    } else if a > 32 {
+    } else if a > 32 && a < 127 {
         out.push(std.text.lower(std.text.from_scalar(a.to_u32())))
     }
     out
@@ -423,6 +452,10 @@ priv fn Workspace.hear_hotkey(mut ws: Workspace, ev: ui.engine.HostEvent, mut sh
         return
     }
     let text = hotkey_text(ev)
+    if text.is_empty() || text.ends_with("+") {
+        let _ = ws.note("This key cannot be a hotkey, try another one")
+        return
+    }
     let want = parse_hotkey(text, on_mac()) catch {
         CliError { message } => {
             let _ = ws.note(message)
@@ -464,20 +497,22 @@ priv fn Brush.button(b: Brush, text: str, s: Spot, on: bool, over: bool, mut v: 
     b.ink(text, s, c_ui(b.ch.tab_text), ui.Font.aligned(SHEET_PT, ui.FACE_REGULAR, .Center), mut v)
 }
 
-priv fn Brush.switch(b: Brush, s: Spot, on: bool, mut v: ui.View<u8>) {
+priv fn Brush.switch(b: Brush, s: Spot, on: bool, over: bool, mut v: ui.View<u8>) {
     let track = Spot { y: s.y + (s.h - 26.0) * 0.5, h: 26.0, ..s }
-    b.box(track, if on { c_ui(b.ch.accent) } else { c_ui(b.ch.pill_hover_bg) }, if on { c_ui(b.ch.accent) } else { c_ui(b.ch.bar_border) }, 13.0, 1.0, mut v)
+    let fill = c_ui(if on { b.ch.accent } else { mix(b.ch.tab_active_bg, b.ch.tab_muted, 0.6) })
+    b.box(track, fill, if over { c_ui(b.ch.tab_text) } else { fill }, 13.0, 1.0, mut v)
     let white = ui.terminal.srgb_to_ui(vt.Rgb { r: 255, g: 255, b: 255 }, 1.0)
     b.box(Spot { x: if on { track.x + track.w - 23.0 } else { track.x + 3.0 }, y: track.y + 3.0, w: 20.0, h: 20.0, ..track }, white, white, 10.0, 0.0, mut v)
 }
 
-priv fn Brush.card(b: Brush, theme: Theme, s: Spot, on: bool, over: bool, mono: u8, mut v: ui.View<u8>) {
+priv fn Brush.card(b: Brush, theme: Theme, whole: Spot, on: bool, over: bool, mono: u8, mut v: ui.View<u8>) {
     let t = theme.terminal
+    let s = Spot { h: CARD_H, ..whole }
     b.box(s, c_ui(t.bg), if on { c_ui(b.ch.accent) } else if over { c_ui(b.ch.tab_muted) } else { c_ui(b.ch.bar_border) }, 9.0, if on { 2.0 } else { 1.0 }, mut v)
     b.ink("$$", Spot { x: s.x + 12.0, y: s.y + 8.0, w: 12.0, h: 22.0, ..s }, c_ui(t.ansi[2]), ui.Font.sized(12.0, mono), mut v)
     b.ink("blood", Spot { x: s.x + 26.0, y: s.y + 8.0, w: s.w - 30.0, h: 22.0, ..s }, c_ui(t.fg), ui.Font.sized(12.0, mono), mut v)
     for i in 0..6 { b.box(Spot { x: s.x + 12.0 + i.to_f32() * 14.0, y: s.y + 40.0, w: 9.0, h: 9.0, ..s }, c_ui(t.ansi[i + 1]), c_ui(t.ansi[i + 1]), 4.5, 0.0, mut v) }
-    b.ink(ui.tokens.fit(theme.label, 16, .Right), Spot { y: s.y + s.h, h: CARD_NAME_H, ..s }, c_ui(if on { b.ch.tab_text } else { b.ch.tab_muted }), ui.Font.aligned(12.5, ui.FACE_REGULAR, .Center), mut v)
+    b.ink(ui.tokens.fit(theme.label, (s.w / 7.0).to_u64(), .Right), Spot { y: s.y + s.h, h: CARD_NAME_H, ..s }, c_ui(if on { b.ch.tab_text } else { b.ch.tab_muted }), ui.Font.aligned(12.5, ui.FACE_REGULAR, .Center), mut v)
 }
 
 priv fn Workspace.draw_spot(ws: Workspace, sheet: Sheet, b: Brush, s: Spot, mut v: ui.View<u8>) {
@@ -488,8 +523,8 @@ priv fn Workspace.draw_spot(ws: Workspace, sheet: Sheet, b: Brush, s: Spot, mut 
         .Font(i) => b.button(ui.tokens.fit(sheet.fonts[i], ((s.w - 12.0) / 7.4).to_u64(), .Right), s, i == font_index(sheet.fonts.view_of(), ws.family), over, mut v)
         .Size { up } | .Notify { up } => b.button(if up { "+" } else { "−" }, s, false, over, mut v)
         .Side { left } => b.button(if left { "On the left" } else { "On top" }, s, left == (ws.side_w() > 0.0), over, mut v)
-        .Restore => b.switch(s, set.restore_tabs, mut v)
-        .Menu => b.switch(s, set.completion_menu, mut v)
+        .Restore => b.switch(s, set.restore_tabs, over, mut v)
+        .Menu => b.switch(s, set.completion_menu, over, mut v)
         .Hotkey => b.button(if sheet.listens { "Press the keys…" } else if set.hotkey.is_empty() { "Not set" } else { hotkey_label(set.hotkey) }, s, sheet.listens, over, mut v)
         .NoHotkey | .Close => {
             if over { b.box(s, c_ui(b.ch.pill_hover_bg), c_ui(b.ch.bar_border), 7.0, 1.0, mut v) }
@@ -537,11 +572,11 @@ priv fn Workspace.draw_rows(ws: Workspace, sheet: Sheet, rows: [SheetRow], r: Pa
         let whole = Spot { knob: .Close, x: 0.0, y: row.y, w, h: row.h }
         let title = row.spots.is_empty()
         if !title {
-            if sheet.keys && stop == sheet.at { b.box(Spot { x: -12.0, y: row.y - (if row.name.is_empty() { 8.0 } else { 0.0 }), w: w + 24.0, ..whole }, c_ui(ch.tab_active_bg), c_ui(ch.tab_muted), 9.0, 1.0, mut v) }
+            if sheet.keys && stop == sheet.at { b.box(Spot { x: -12.0, y: row.y - (if row.name.is_empty() { 8.0 } else { 0.0 }), w: w + 24.0, ..whole }, c_ui(ch.pill_hover_bg), c_ui(ch.tab_muted), 9.0, 1.0, mut v) }
             stop += 1
         }
         if row.y + row.h < sheet.scroll || row.y > sheet.scroll + seen_h(r) { continue }
-        let name_w = if title { 160.0 } else { w - row.spots.len().to_f32() * REMOVE_W - KNOB_GAP }
+        let name_w = if title { w } else { row.spots[0].x - KNOB_GAP }
         if title {
             b.ink(row.name, whole, c_ui(ch.accent), ui.Font.sized(13.0, ui.FACE_SEMIBOLD), mut v)
             b.ink(row.note, whole, c_ui(ch.tab_muted), ui.Font.aligned(12.5, ui.FACE_REGULAR, .Right), mut v)
@@ -557,9 +592,10 @@ priv fn Workspace.draw_rows(ws: Workspace, sheet: Sheet, rows: [SheetRow], r: Pa
         }
         if !value.is_empty() { b.ink(value, Spot { x: row.spots[0].x + KNOB_H, w: STEP_VALUE_W, ..row.spots[0] }, c_ui(ch.tab_text), ui.Font.aligned(SHEET_PT, ui.FACE_REGULAR, .Center), mut v) }
     }
-    let part = seen_h(r) / rows_h(rows)
-    if part < 1.0 {
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(r.w - 11.0, sheet.scroll * part + 3.0, 5.0, seen_h(r) * part - 6.0), fill: c_ui(mix(ch.tab_active_bg, ch.tab_muted, 0.5)), radius: 2.5 })
+    let (seen, all) = (seen_h(r), rows_h(rows))
+    if seen < all {
+        let thumb = std.f32.max(THUMB_LEAST_H, seen * seen / all)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(r.w - 11.0, 3.0 + sheet.scroll / (all - seen) * (seen - thumb - 6.0), 5.0, thumb), fill: c_ui(mix(ch.tab_active_bg, ch.tab_muted, 0.5)), radius: 2.5 })
     }
 }
 

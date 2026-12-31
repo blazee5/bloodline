@@ -182,6 +182,7 @@ pub fn Workspace.reload_settings(mut ws: Workspace, mut sh: ui.Window, now: u64)
     let next = read_setup(ws.setup.file)
     if next.text == ws.setup.text && next.trouble == ws.setup.trouble { return }
     if next.trouble.is_empty() {
+        ws.note("")
         ws.adopt(next, mut sh, now)
         return
     }

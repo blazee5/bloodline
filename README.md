@@ -103,8 +103,8 @@ Bloodline adds its hooks when it starts a shell. It does not change your `.zshrc
 Measured on an Apple M5 Pro with macOS, version 0.12.0. Size and tests are for 0.14.0:
 
 - **Output:** 139 MB/s, the median of six runs, 120 MiB of colored text through a real PTY.
-- **Size:** 4.7 MB binary, 8,436 lines of Blood and 5,605 lines of tests.
-- **Tests:** 172, among them sessions in a real zsh, bash and PowerShell.
+- **Size:** 4.7 MB binary, 8,511 lines of Blood and 5,761 lines of tests.
+- **Tests:** 177, among them sessions in a real zsh, bash and PowerShell.
 
 ## Status
 
