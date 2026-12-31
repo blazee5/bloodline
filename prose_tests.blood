@@ -81,3 +81,65 @@ test "the message field edits, wraps, moves by words and rows and undoes" {
         assert d.at == d.text.len() && d.stop_at(0, -5.0) == 0
     }
 }
+
+test "lists, quotes and tables keep their marks inside of the panel, however deep they are" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let r = Ruler {}
+        let table = lay_prose("- | a | b |\n  | - | --: |\n  | **bold** | `x\\|y` |\n  | long words that have to fold because the panel is narrow | 2 |\n\nnext", 330.0, mut r, sh)
+        assert table.boxes.len() == 1 && table.boxes[0].text.starts_with("a") && table.boxes[0].text.contains("bold") && table.boxes[0].text.contains("x|y") && !table.boxes[0].text.contains("*") && !table.boxes[0].text.contains("--")
+        let lines = table.boxes[0].text.lines()
+        assert lines.len() > 4 && lines[0].ends_with("  b") && lines[1].contains("─  ─") && lines[2].ends_with("x|y")
+        for piece in table.pieces { assert piece.x >= 0.0 && piece.x + piece.w <= 338.0 }
+        let deep = ""
+        for k in 0..12 { deep.push("${" ".repeat(k * 2)}- level $k\n") }
+        let p = lay_prose("$deep\n${" ".repeat(24)}```sh\n${" ".repeat(24)}ls\n${" ".repeat(24)}```\n", 224.0, mut r, sh)
+        for code in p.boxes { assert code.w >= 100.0 && code.x + code.w <= 224.5 }
+        for piece in p.pieces { assert piece.x >= 0.0 && piece.x < 224.0 }
+        let quote = lay_prose("- > quoted", 300.0, mut r, sh)
+        assert quote.pieces[0].text == "•" && quote.bars[0].0 > quote.pieces[0].x + quote.pieces[0].w
+        let count = lay_prose("100. hundredth", 300.0, mut r, sh)
+        assert count.pieces[1].x >= count.pieces[0].x + count.pieces[0].w
+        let link = lay_prose("[`foo`](https://a.b) **`a`**`b`", 300.0, mut r, sh)
+        assert link.pieces[0].to == "https://a.b" && link.pieces.filter({ piece => piece.tone is .Code }).len() == 3
+        let folded = lay_prose("`hello    world_long_word_here`", 120.0, mut r, sh)
+        assert folded.pieces[0].text == "hello" && folded.pieces[0].w <= r.width("hello", tone_font(.Code, r.mono), sh) + TAG_PAD * 2.0 + 0.5
+        assert rows_in(lay_plain("abcdefg\thijklmn\topqrst", 100.0, mut r, sh))[0].trim() == "abcdefg"
+    }
+}
+
+test "in wrapped lines of the field the rows go one by one, and a click stays in its row" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let r = Ruler {}
+        let d = Draft {}
+        d.put("aaaaaaaaa bb ccccccccc")
+        d.lay(90.0, mut r, sh)
+        assert d.lines.len() == 3 && d.is_soft(0) && !d.is_soft(2)
+        for k in 0..3 {
+            d.at = d.stop_at(k, 999.0)
+            assert d.caret().0 == k
+        }
+        for k in 0..2 {
+            d.go(.Row, false)
+            assert d.caret().0 == 1 - k
+        }
+        d.go(.Row, true)
+        assert d.caret().0 == 1
+        d.set("hi${" ".repeat(40)}end\ta")
+        d.lay(90.0, mut r, sh)
+        for line in d.lines { for stop in line.stops { assert stop.1 <= 90.0 } }
+        assert d.lines[1].start == 42 && d.lines[1].stops[4].1 > d.lines[1].stops[3].1 + 10.0
+        d.set("")
+        for sign in ["a", "b", "c", " ", "d", "e"] { d.put(sign) }
+        d.undo(true)
+        assert d.text == "abc "
+        d.undo(true)
+        d.undo(true)
+        assert d.text.is_empty()
+        d.set("a \u{0301}b")
+        d.go(.All, true)
+        d.go(.Word, false)
+        assert std.text.prev_grapheme(d.text, d.at + 1) <= d.at && d.at != 2
+    }
+}

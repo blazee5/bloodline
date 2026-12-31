@@ -1,6 +1,7 @@
 namespace bloodline
 
 priv const UNDO_MOST: u64 = 100
+pub const TAB_AS: str = "    "
 
 pub struct Draft {
     pub text: str = ""
@@ -11,6 +12,8 @@ pub struct Draft {
     pub next: Vec<(str, u64)> = []
     pub lines: Vec<DraftLine> = []
     pub laid: f32 = 0.0
+    pub typed: u64 = std.u64.MAX
+    pub preedit_w: f32 = 0.0
 }
 
 pub struct DraftLine {
@@ -44,7 +47,9 @@ priv fn Draft.keep(mut d: Draft) {
 pub fn Draft.put(mut d: Draft, text: str) {
     let (from, to) = d.span()
     if text.is_empty() && from == to { return }
-    d.keep()
+    let letter = !text.is_empty() && !is_space(text.byte(0)) && std.text.next_grapheme(text, 0) == text.len()
+    if !(letter && from == to && d.typed == from) { d.keep() }
+    d.typed = if letter { from + text.len() } else { std.u64.MAX }
     d.text = "${d.text[0..from]}$text${d.text[to..]}"
     d.at = from + text.len()
     d.from = d.at
@@ -62,6 +67,7 @@ pub fn Draft.undo(mut d: Draft, back: bool) {
     let found = if back { try { d.past.pop()? } } else { try { d.next.pop()? } }
     let .Ok(source) = found else { return }
     if back { d.next.push(here) } else { d.past.push(here) }
+    d.typed = std.u64.MAX
     d.text = source.0.clone()
     d.at = std.num.min(source.1, d.text.len())
     d.from = d.at
@@ -70,6 +76,8 @@ pub fn Draft.undo(mut d: Draft, back: bool) {
 
 priv fn is_space(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' }
 
+priv fn is_gap(text: str, from: u64, to: u64) -> bool { to == from + 1 && is_space(text.byte(from)) }
+
 priv fn Draft.beside(d: Draft, step: Stride, ahead: bool) -> u64 {
     let n = d.text.len()
     let at = d.at
@@ -77,11 +85,11 @@ priv fn Draft.beside(d: Draft, step: Stride, ahead: bool) -> u64 {
         .Letter => if ahead { if at < n { std.text.next_grapheme(d.text, at) } else { n } } else if at > 0 { std.text.prev_grapheme(d.text, at) } else { 0 }
         .Word => {
             if ahead {
-                while at < n && is_space(d.text.byte(at)) { at += 1 }
-                while at < n && !is_space(d.text.byte(at)) { at += 1 }
+                while at < n && is_gap(d.text, at, std.text.next_grapheme(d.text, at)) { at = std.text.next_grapheme(d.text, at) }
+                while at < n && !is_gap(d.text, at, std.text.next_grapheme(d.text, at)) { at = std.text.next_grapheme(d.text, at) }
             } else {
-                while at > 0 && is_space(d.text.byte(at - 1)) { at -= 1 }
-                while at > 0 && !is_space(d.text.byte(at - 1)) { at -= 1 }
+                while at > 0 && is_gap(d.text, std.text.prev_grapheme(d.text, at), at) { at = std.text.prev_grapheme(d.text, at) }
+                while at > 0 && !is_gap(d.text, std.text.prev_grapheme(d.text, at), at) { at = std.text.prev_grapheme(d.text, at) }
             }
             at
         }
@@ -124,18 +132,22 @@ pub fn Draft.caret(d: Draft) -> (u64, f32) {
     (0, 0.0)
 }
 
+pub fn Draft.is_soft(d: Draft, k: u64) -> bool { k + 1 < d.lines.len() && d.lines[k + 1].start == d.lines[k].end }
+
 pub fn Draft.stop_at(d: Draft, row: u64, x: f32) -> u64 {
     if d.lines.is_empty() { return 0 }
-    let line = d.lines[std.num.min(row, d.lines.len() - 1)]
+    let k = std.num.min(row, d.lines.len() - 1)
+    let line = d.lines[k]
     let best = line.stops[0]
-    for stop in line.stops { if (stop.1 - x).abs() < (best.1 - x).abs() { best = stop } }
+    for stop in line.stops { if (stop.1 - x).abs() < (best.1 - x).abs() && !(stop.0 == line.end && d.is_soft(k)) { best = stop } }
     best.0
 }
 
 pub fn Draft.lay(mut d: Draft, w: f32, mut r: Ruler, sh: ui.Window) needs { ui.WindowHost } {
+    let font = tone_font(.Plain, r.mono)
+    d.preedit_w = if d.preedit.is_empty() { 0.0 } else { r.width(d.preedit, font, sh) }
     if d.laid == w { return }
     d.laid = w
-    let font = tone_font(.Plain, r.mono)
     let out: Vec<DraftLine> = []
     let line = DraftLine { start: 0, end: 0, stops: [(0, 0.0)] }
     let x: f32 = 0.0
@@ -152,8 +164,9 @@ pub fn Draft.lay(mut d: Draft, w: f32, mut r: Ruler, sh: ui.Window) needs { ui.W
             i = to
             continue
         }
-        let step = r.width(d.text[i..to].clone(), font, sh)
-        if x + step > w && i > line.start && d.text.byte(i) != ' ' {
+        let gap = is_gap(d.text, i, to)
+        let step = r.width(if d.text.byte(i) == '\t' { TAB_AS } else { d.text[i..to].clone() }, font, sh)
+        if x + step > w && i > line.start && !gap {
             let cut = if space > line.start { space } else { i }
             let rest: Vec<(u64, f32)> = []
             let base: f32 = 0.0
@@ -166,9 +179,9 @@ pub fn Draft.lay(mut d: Draft, w: f32, mut r: Ruler, sh: ui.Window) needs { ui.W
             x -= base
             space = cut
         }
-        x += step
+        x = if gap { std.f32.max(x, std.f32.min(x + step, w)) } else { x + step }
         line.stops.push((to, x))
-        if d.text.byte(i) == ' ' { space = to }
+        if gap { space = to }
         i = to
     }
     line.end = d.text.len()
