@@ -1,7 +1,7 @@
 namespace bloodline
 
 pub const TAB_BAR_H: f32 = 38.0
-priv const BAR_LEFT: f32 = 80.0
+priv const MAC_BUTTONS_W: f32 = 80.0
 priv const BAR_PAD_X: f32 = 10.0
 priv const BAR_GAP: f32 = 6.0
 priv const TAB_MAX_W: f32 = 200.0
@@ -19,6 +19,8 @@ priv const ZOOM_BTN_W: f32 = 58.0
 priv const BAR_ITEM_H: f32 = 30.0
 priv const ICON_W: f32 = 18.0
 priv const ICON_H: f32 = 14.0
+
+pub fn bar_left() -> f32 { if on_mac() { MAC_BUTTONS_W } else { BAR_PAD_X } }
 
 @derive(Copy, Eq, Hash, Show)
 pub enum TabBarHit {
@@ -71,13 +73,13 @@ pub fn compute_tab_bar_metrics(win_w: f32, tab_count: u64, active: u64, show_zoo
     let split_d_x = theme_x - BAR_GAP - ACTION_BTN_W
     let split_r_x = split_d_x - BAR_GAP - ACTION_BTN_W
 
-    let left_avail = std.f32.max(80.0, (split_r_x - BAR_GAP) - BAR_LEFT - NEW_TAB_BTN_W - BAR_GAP)
+    let left_avail = std.f32.max(80.0, (split_r_x - BAR_GAP) - bar_left() - NEW_TAB_BTN_W - BAR_GAP)
     let shown = std.num.clamp(((left_avail + TAB_GAP) / (TAB_FLOOR_W + TAB_GAP)).to_u64(), 1, cnt)
     let first = std.num.min(active.saturating_sub(shown / 2), cnt - shown)
     let gaps_total = (shown - 1).to_f32() * TAB_GAP
     let tab_w = std.f32.floor(std.f32.min((left_avail - gaps_total) / shown.to_f32(), TAB_MAX_W))
     let tabs_total_w = shown.to_f32() * tab_w + gaps_total
-    let new_tab_x = BAR_LEFT + tabs_total_w + BAR_GAP
+    let new_tab_x = bar_left() + tabs_total_w + BAR_GAP
 
     TabBarMetrics {
         tab_w,
@@ -103,7 +105,7 @@ pub fn hit_test_tab_bar(m: TabBarMetrics, x: f32, y: f32) -> TabBarHit {
     }
     let i: u64 = 0
     while i < m.shown {
-        let tx = BAR_LEFT + i.to_f32() * (m.tab_w + TAB_GAP)
+        let tx = bar_left() + i.to_f32() * (m.tab_w + TAB_GAP)
         if x >= tx && x < tx + m.tab_w {
             if m.tab_w >= 76.0 && x >= tx + m.tab_w - TAB_CLOSE_W - 4.0 {
                 return .CloseTab(m.first + i)
@@ -221,12 +223,12 @@ priv fn draw_tab_bar(ws: Workspace, ch: ChromePalette, mut v: ui.View<u8>) {
             w: .Fill,
             h: .Fixed { pt: TAB_BAR_H - 1.0 },
             align: .Center,
-            pad: ui.Insets { left: BAR_LEFT, top: 0.0, right: BAR_PAD_X, bottom: 0.0 },
+            pad: ui.Insets { left: bar_left(), top: 0.0, right: BAR_PAD_X, bottom: 0.0 },
             gap: 0.0,
         }) { mut v =>
             if ws.side_w() > 0.0 {
                 let quiet = v.style(ui.Style { color: .Some(c_ui(ch.tab_muted)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM), text_trim: .Cap })
-                v.text("title", truncate_label(ws.heading(), std.f32.max((metrics.split_r_x - BAR_LEFT - BAR_GAP) / TITLE_CHAR_W, 1.0).to_u64()), quiet)
+                v.text("title", truncate_label(ws.heading(), std.f32.max((metrics.split_r_x - bar_left() - BAR_GAP) / TITLE_CHAR_W, 1.0).to_u64()), quiet)
             } else {
                 v.row("tabs", ui.Box { w: .Hug, h: .Fixed { pt: BAR_ITEM_H }, align: .Center, gap: TAB_GAP }) { mut v =>
                     for item in items[metrics.first..metrics.first + metrics.shown] {
@@ -555,7 +557,7 @@ priv fn draw_leaf_pane(
             }
         }
 
-        let status = if pane.exit_status is .Some(msg) { "$msg  ·  Enter to restart  ·  ⌘W to close" } else { pane.notice.clone() }
+        let status = if pane.exit_status is .Some(msg) { "$msg  ·  Enter to restart  ·  ${key_label('w', CMD)} to close" } else { pane.notice.clone() }
         if !status.is_empty() {
             let wrap_st = v.style(ui.Style {
                 pad: ui.Insets.all(12.0),

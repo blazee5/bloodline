@@ -55,15 +55,15 @@ pub fn settings_template() -> str {
     # Take the "#" away from a line to use it.
 
     # theme = "blood-dark"    # blood-dark, catppuccin-mocha, tokyo-night, gruvbox-dark, light or your own
-    # font = "SF Mono"
+    # font = "${default_font()}"
     # font-size = 13
     # restore-tabs = true
-    # tabs = "left"           # "top" or "left", Cmd+Shift+L changes it too
-    # hotkey = "ctrl+`"       # shows and hides Bloodline from any app: cmd, ctrl, opt, shift and a key
+    # tabs = "left"           # "top" or "left", ${key_label('l', CMD | SHIFT)} changes it too
+    # hotkey = "ctrl+`"       # ${hotkey_help()}
     # notify-after = 10       # seconds a command has to run, 0 is never
     # completion-menu = true  # Tab opens a menu in zsh, false leaves Tab to zsh
 
-    # Commands listed in the palette (Cmd+P). Cmd+S adds the last command here.
+    # Commands listed in the palette (${key_label('p', CMD)}). ${key_label('s', CMD)} adds the last command here.
     # [[commands]]
     # name = "Disk usage"
     # run = "du -sh *"
@@ -82,8 +82,8 @@ pub fn settings_template() -> str {
 }
 
 pub fn settings_file() -> str needs { std.sys.Env } {
-    let home = std.sys.Env.var("HOME") ?? ""
-    if home.is_empty() { "" } else { "$home/.config/bloodline/settings.toml" }
+    let dir = config_dir()
+    if dir.is_empty() { "" } else { "$dir/settings.toml" }
 }
 
 pub fn parse_settings(file: str, text: str) -> Setup fails { CliError } {
@@ -97,7 +97,7 @@ pub fn parse_settings(file: str, text: str) -> Setup fails { CliError } {
         fail CliError { message: "font-size: expected ${MIN_FONT_PT.to_u64()} to ${MAX_FONT_PT.to_u64()}" }
     }
     settings.check_tabs()?
-    let _ = parse_hotkey(settings.hotkey)?
+    let _ = parse_hotkey(settings.hotkey, on_mac())?
     let whole = toml.parse(text) catch { e => fail CliError { message: "line ${e.line}: ${e.msg}" } }
     if !is_plain(whole) { fail CliError { message: "dates, nan and inf have to be in quotes" } }
     for c in settings.commands {
@@ -208,7 +208,7 @@ priv fn Workspace.adopt(mut ws: Workspace, next: Setup, mut sh: ui.Window, now: 
 }
 
 pub fn Workspace.check_font(mut ws: Workspace, family: str) {
-    if !family.is_empty() && family != DEFAULT_FONT && ws.faces.regular == ui.FACE_MONO { ws.tell("The font '$family' is not installed") }
+    if !family.is_empty() && family != default_font() && ws.faces.regular == ui.FACE_MONO { ws.tell("The font '$family' is not installed") }
 }
 
 priv fn Workspace.set_font(mut ws: Workspace, family: str, mut sh: ui.Window, now: u64) needs { ui.WindowHost, std.sys.Stdio } {
@@ -297,7 +297,7 @@ pub fn Workspace.save_command(mut ws: Workspace, mut sh: ui.Window, now: u64) ->
     let saved = was.settings.commands.map { c => c.run.clone() }
     if saved.contains(run) {
         ws.adopt(was, mut sh, now)
-        ws.tell("Already saved, Cmd+P lists it")
+        ws.tell("Already saved, ${key_label('p', CMD)} lists it")
         return true
     }
     let text = with_command(was, run) catch {
@@ -309,7 +309,7 @@ pub fn Workspace.save_command(mut ws: Workspace, mut sh: ui.Window, now: u64) ->
     if !saved.is_empty() && (try { let _ = parse_settings(was.file, text)? }) is .Err(_) {
         ws.tell("Not saved. The commands in settings.toml have to be written as [[commands]]")
     } else if ws.store(was, text, mut sh, now) {
-        ws.tell("Saved, Cmd+P lists it")
+        ws.tell("Saved, ${key_label('p', CMD)} lists it")
     }
     true
 }

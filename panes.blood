@@ -33,6 +33,7 @@ pub linear struct TermPane {
     pub tracker: ui.terminal.InputTracker
     pub session: Option<ui.terminal.LocalSession>
     pub rx: std.bytes.Bytes
+    pub got: bool = false
     pub outbox: Vec<ui.terminal.PaneAction>
     pub rect: PaneRect
     pub visible: bool
@@ -109,6 +110,8 @@ pub linear struct Workspace {
     pub edit_settings: bool = false
     pub hide: bool = false
     pub hidden: bool = false
+    pub flash: bool = false
+    pub stirred: u64 = 0
     pub font_size_pt: f32
     pub metrics: ui.terminal.CellMetrics
     pub faces: Faces
@@ -153,7 +156,7 @@ priv fn bind_face(mut sh: ui.Window, slot: u8, names: [str], weight: u8, fallbac
 }
 
 pub fn bind_faces(mut sh: ui.Window, family: str) -> Faces needs { ui.WindowHost, std.sys.Stdio } {
-    if !family.is_empty() && family != DEFAULT_FONT {
+    if !family.is_empty() && family != default_font() {
         if sh.font(ui.FACE_USER + 3, family, 0) {
             let regular = ui.FACE_USER + 3
             return Faces {
@@ -165,6 +168,7 @@ pub fn bind_faces(mut sh: ui.Window, family: str) -> Faces needs { ui.WindowHost
         }
         std.sys.Stdio.eprintln("bloodline: font '$family' not found, using the default")
     }
+    if !on_mac() { return Faces { bold: bind_face(mut sh, ui.FACE_USER, [default_font(), "Consolas"], 3, ui.FACE_MONO) } }
     Faces {
         bold: bind_face(mut sh, ui.FACE_USER, ["SF Mono", "Menlo"], 3, ui.FACE_MONO)
         italic: bind_face(mut sh, ui.FACE_USER + 1, ["SFMono-RegularItalic", "Menlo-Italic"], 0, ui.FACE_MONO)

@@ -10,26 +10,6 @@ priv const CAPTURE_NS: u64 = 450_000_000
 
 priv fn on(mut _unit: u8, move _msg: u8, move cmds: ui.Cmds<u8>) -> ui.Cmds<u8> { cmds }
 
-priv fn open_target(target: ui.terminal.LinkTarget) needs { ui.desktop.Host, std.sys.Stdio } {
-    try {
-        match target {
-            .Url(url) => ui.desktop.open_url(url)?
-            .File { path, .. } => ui.desktop.reveal_file(path)?
-        }
-    } catch {
-        e => std.sys.Stdio.eprintln("bloodline: cannot open link: $e")
-    }
-}
-
-priv fn open_text(file: str) needs { std.sys.Process, std.sys.Stdio } {
-    let command = std.sys.command("/usr/bin/open")
-    command.args = ["-t", file.clone()]
-    try { let _ = std.sys.Process.run(command)? } catch {
-        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("bloodline: cannot open $file: ${std.text.show(kind)}")
-        std.sys.Nonzero { .. } => std.sys.Stdio.eprintln("bloodline: cannot open $file")
-    }
-}
-
 pub fn TermPane.send(mut p: TermPane, bytes: [u8]) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
     let .Some(s) = std.mem.replace(mut p.session, .None) else { return }
     let sent = try { let _ = s.send(bytes)? }
@@ -52,7 +32,7 @@ pub fn TermPane.flush_tx(mut p: TermPane) -> bool needs { pty.PtySys, std.os.Lib
     pending
 }
 
-pub fn Workspace.dispatch(mut ws: Workspace, sh: ui.Window, now: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Stdio } {
+pub fn Workspace.dispatch(mut ws: Workspace, sh: ui.Window, now: u64) needs { ui.WindowHost, ui.desktop.Host, std.sys.Process, pty.PtySys, std.os.Libc, std.sys.Stdio } {
     for i in 0..ws.panes.len() {
         while !ws.panes[i].outbox.is_empty() || ws.feed_menu(i, now) || ws.panes[i].replay(now) {
             let batch = std.mem.replace(mut ws.panes[i].outbox, [])
@@ -64,7 +44,7 @@ pub fn Workspace.dispatch(mut ws: Workspace, sh: ui.Window, now: u64) needs { ui
     }
 }
 
-priv fn Workspace.act(mut ws: Workspace, i: u64, move action: ui.terminal.PaneAction, sh: ui.Window, now: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn Workspace.act(mut ws: Workspace, i: u64, move action: ui.terminal.PaneAction, sh: ui.Window, now: u64) needs { ui.WindowHost, ui.desktop.Host, std.sys.Process, pty.PtySys, std.os.Libc, std.sys.Stdio } fails { std.sys.IoError } {
     match move action {
         .SendBytes(bytes) => ws.panes[i].send(bytes.view_of())?
         .ResizePty { size, pixels } => {
@@ -98,8 +78,8 @@ pub fn TermPane.paste(mut p: TermPane, clip: str, now: u64) {
     p.state.handle_input(ui.terminal.PaneInput.Paste(clip.clone()), now, mut p.outbox)
 }
 
-pub fn TermPane.pump(mut p: TermPane, link: view Mutex<Hub>, limits: ui.terminal.KittyTransferLimits, now: u64) -> bool needs { ui.terminal.KittyTransferSys } {
-    let ended = p.rx.is_empty() && take(link, p.id, mut p.rx)
+pub fn TermPane.pump(mut p: TermPane, link: view Mutex<Hub>, limits: ui.terminal.KittyTransferLimits, now: u64) -> bool needs { ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc } {
+    let ended = p.fetch(link)
     if p.rx.len() == 0 { return ended }
     let from: u64 = 0
     while p.newest > 0 && p.running is .None && from < p.rx.len() {
@@ -120,11 +100,12 @@ pub fn TermPane.pump(mut p: TermPane, link: view Mutex<Hub>, limits: ui.terminal
     false
 }
 
-pub fn Workspace.pump(mut ws: Workspace, link: view Mutex<Hub>, mut sh: ui.Window, now: u64) needs { ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
+pub fn Workspace.pump(mut ws: Workspace, link: view Mutex<Hub>, mut sh: ui.Window, now: u64) needs { ui.WindowHost, ui.desktop.Host, std.sys.Process, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
     let ended: Vec<u64> = []
     let i: u64 = 0
     while i < ws.panes.len() {
         if ws.panes[i].pump(link, ws.limits, now) { ended.push(ws.panes[i].id) }
+        if ws.panes[i].got { ws.stirred = now }
         if !ws.panes[i].rx.is_empty() {
             ws.dispatch(sh, now)
             ws.panes[i].track(now)
@@ -192,6 +173,8 @@ pub fn Workspace.wants_frame(ws: Workspace, sh: ui.Window) -> bool {
     }
     false
 }
+
+priv fn look_again_ms(quiet: u64) -> u64 { if quiet == 0 { 0 } else if quiet < SECOND_NS / 4 { 1 } else if quiet < SECOND_NS * 5 { 8 } else { 30 } }
 
 priv fn wait_ms(now: u64, deadline: Option<u64>) -> u64 {
     let .Some(at) = deadline else { return IDLE_MS }
@@ -288,11 +271,13 @@ priv fn render(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace) ne
     let _ = sh.flush_a11y()
 }
 
-priv fn ui_loop(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, link: view Mutex<Hub>) needs { AppKit, ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn ui_loop(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, link: view Mutex<Hub>) needs { AppKit, WinHost, ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let blank = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(EVENT_CAP, blank)
     let last_frame: u64 = 0
     let shown = false
+    let held: u32 = 0
+    let front: u64 = 0
     ws.bind_hotkey(mut sh)
     loop {
         let now = std.sys.Clock.now()
@@ -305,7 +290,8 @@ priv fn ui_loop(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, l
         ws.dispatch(sh, now)
         ws.keep(now)
         if std.mem.replace(mut ws.edit_settings, false) { open_text(ws.setup.file) }
-        if std.mem.replace(mut ws.hide, false) { hide_app() }
+        if std.mem.replace(mut ws.hide, false) { hide_app(mut sh) }
+        if std.mem.replace(mut ws.flash, false) { flash(front) }
         ws.sync_cursor(mut sh)
         let next = last_frame + if ws.hidden { SECOND_NS } else { FRAME_NS }
         if now >= next && ws.wants_frame(sh) {
@@ -324,14 +310,21 @@ priv fn ui_loop(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, l
             wait_ms(now, ws.next_deadline(now))
         }
         each_pane(mut ws.panes) { mut p => if p.flush_tx() { wait = std.num.min(wait, 1) } }
+        if on_windows() { wait = std.num.min(wait, look_again_ms(now - ws.stirred)) }
         let count: u64 = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, EVENT_CAP)
             sh.poll_window(wait, mut into, mut scene, ui.OutlineText {})
         }
         for k in 0..count {
             let ev = events.get(k)
-            if ev.kind == ui.engine.EV_QUIT { return }
+            if ev.kind == ui.engine.EV_MODS { held = ev.mods }
+            if ev.kind == ui.engine.EV_QUIT {
+                if !eats_quit(held) { return }
+                ev = chord('q', CTRL)
+            }
+            if ev.kind == ui.engine.EV_FOCUS { front = front_window() }
             let at = std.sys.Clock.now()
+            ws.stirred = at
             ws.on_event(ev, link, mut sh, at)
             ws.dispatch(sh, at)
             if ev.kind == ui.engine.EV_RESIZE {
@@ -344,7 +337,7 @@ priv fn ui_loop(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, l
     }
 }
 
-priv fn capture(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, link: view Mutex<Hub>, path: str) -> bool needs { ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
+priv fn capture(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, link: view Mutex<Hub>, path: str) -> bool needs { ui.WindowHost, ui.desktop.Host, std.sys.Process, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
     ws.hold = true
     let end = std.sys.Clock.now() + CAPTURE_NS
     while std.sys.Clock.now() < end {
@@ -364,7 +357,7 @@ priv fn capture(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, l
     sh.screenshot(path)
 }
 
-priv fn run(cfg: LaunchConfig) -> u8 needs { AppKit, ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, HostWake, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, CliError } {
+priv fn run(cfg: LaunchConfig) -> u8 needs { AppKit, WinHost, ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, HostWake, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, CliError } {
     let setup = read_setup(settings_file())
     if !setup.trouble.is_empty() { std.sys.Stdio.eprintln("bloodline: ${setup.trouble}") }
     let name = if cfg.theme.is_empty() { setup.settings.theme.clone() } else { cfg.theme.clone() }
@@ -406,7 +399,7 @@ priv fn run(cfg: LaunchConfig) -> u8 needs { AppKit, ui.WindowHost, ui.desktop.H
     let trouble = setup.trouble.clone()
     ws.start_with(move setup, theme, pt)
     ws.color_emoji = sh.has_cap(ui.CAP_ICONS)
-    if ws.cwd.is_empty() { ws.cwd = home_for_finder() }
+    if ws.cwd.is_empty() { ws.cwd = start_folder() }
     ws.shell_env = locale_env()
     if cfg.blocks {
         ws.signal_id = fresh_signal_id()
@@ -463,15 +456,19 @@ pub fn main() -> u8 {
         ui.desktop.Host.Live
         HostWake
         AppKit
+        WinHost
         std.tasks.Tasks = std.tasks.PoolTasks
     } {
         std.sys.Process.ignore_sigpipe()
         try {
+            let from_shell = join_console()
             let cfg = parse_args(std.os.args().view_of())?
             if cfg.help || cfg.version {
                 std.sys.Stdio.write_out(if cfg.help { usage_text() } else { "bloodline $VERSION\n" })?
                 0
             } else {
+                leave_console()
+                if on_windows() && !from_shell && cfg.cwd.is_empty() { cfg.cwd = std.sys.home_dir() ?? "" }
                 run(cfg)?
             }
         } catch {

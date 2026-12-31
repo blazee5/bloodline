@@ -3,6 +3,7 @@ namespace bloodline
 priv const READ_CAP: u64 = 65_536
 priv const BACKLOG_MAX: u64 = 4_194_304
 priv const BURST: u64 = 64
+priv const DIRECT_MAX: u64 = 262_144
 priv const EV_PTY: u64 = 0x4002
 
 priv shareable extern service HostWake {
@@ -65,6 +66,7 @@ priv fn close_hub(move link: Mutex<Hub>) {
 }
 
 priv fn attach(link: view Mutex<Hub>, id: u64, fd: i32) {
+    if on_windows() { return }
     link.with { mut h =>
         h.feeds.push(Feed { id, fd, data: std.bytes.Bytes.with_capacity(READ_CAP) })
         h.waker.wake()
@@ -111,6 +113,21 @@ priv fn take(link: view Mutex<Hub>, id: u64, mut rx: std.bytes.Bytes) -> bool {
         }
         ended
     }
+}
+
+pub fn TermPane.fetch(mut p: TermPane, link: view Mutex<Hub>) -> bool needs { pty.PtySys, std.os.Libc } {
+    if !p.rx.is_empty() { return false }
+    if !on_windows() { return take(link, p.id, mut p.rx) }
+    let .Some(s) = std.mem.replace(mut p.session, .None) else { return false }
+    let ended = false
+    while !ended && p.rx.len() < DIRECT_MAX {
+        let got = s.poll_read(mut p.rx) catch { std.sys.IoError { .. } => ui.terminal.PollRead.Eof }
+        if got is .Pending { break }
+        ended = got is .Eof
+    }
+    p.got = p.rx.len() > 0
+    p.adopt(move s)
+    ended
 }
 
 priv fn arm(link: view Mutex<Hub>) -> bool {

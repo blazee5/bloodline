@@ -107,6 +107,58 @@ for mode in default insert visual replace
 end
 "##
 
+priv const POWERSHELL_HEAD: str = r##"$global:__term_id = $env:TERM_SIGNAL_ID
+Remove-Item Env:TERM_SIGNAL_ID -ErrorAction SilentlyContinue
+"##
+
+priv const POWERSHELL_READY: str = r##"
+if (Test-Path function:global:__blood_term_orig_prompt) {
+    Copy-Item function:global:__blood_term_orig_prompt function:global:__term_prompt
+}
+function global:__term_tell([string]$what) { "$([char]27)]3008;start=$($global:__term_id);$what$([char]7)" }
+function global:__blood_term_orig_prompt {
+    $out = __term_tell 'edit=2'
+    if (Test-Path function:global:__term_prompt) { $out += (& __term_prompt) } else { $out += "PS $($PWD.ProviderPath)> " }
+    $out
+}
+if (Get-Module -Name PSReadLine -ErrorAction SilentlyContinue) {
+    try {
+        $file = (Get-PSReadLineOption).HistorySavePath
+        if ($file) { [Console]::Write((__term_tell "lines=$([uri]::EscapeDataString($file))")) }
+    } catch {}
+    Set-PSReadLineKeyHandler -Chord 'Ctrl+Alt+Shift+F12' -ScriptBlock {
+        $line = $null
+        $cursor = $null
+        [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
+        if ($line.Length) { [Microsoft.PowerShell.PSConsoleReadLine]::Replace(0, $line.Length, '') }
+    }
+    if ($null -ne $script:__blood_term_prev_enter -or $null -ne $script:__blood_term_prev_enter_fn) {
+        Set-PSReadLineKeyHandler -Key Enter -ScriptBlock {
+            param($key, $arg)
+            $line = $null
+            $cursor = $null
+            $tokens = $null
+            $errors = $null
+            [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
+            [void][System.Management.Automation.Language.Parser]::ParseInput($line, [ref]$tokens, [ref]$errors)
+            $runs = $line.Trim() -and -not ($errors | Where-Object { $_.IncompleteInput })
+            if ($null -ne $script:__blood_term_prev_enter) {
+                & $script:__blood_term_prev_enter $key $arg
+            } elseif ($script:__blood_term_prev_enter_fn -eq 'ValidateAndAcceptLine') {
+                [Microsoft.PowerShell.PSConsoleReadLine]::ValidateAndAcceptLine($key, $arg)
+            } else {
+                [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine($key, $arg)
+            }
+            if (-not $runs) { return }
+            $script:__blood_term_cmd_ran = $true
+            $save = if ($line.StartsWith(' ')) { 0 } else { 1 }
+            $said = if ($line.Length -gt 4000) { '' } else { [uri]::EscapeDataString($line) }
+            [Console]::Write((__term_tell "save=$save;cmdline=$said") + "$([char]27)]133;C$([char]7)")
+        }
+    }
+}
+"##
+
 priv fn zsh_hooks() -> str {
     let marks = ui.terminal.shell_integration_script(.Zsh)
     let head = r##"__term_end=$'%{\e]133;D\a%}'
@@ -402,15 +454,15 @@ pub fn guest_hooks(program: str, id: str) -> str {
 }
 
 pub fn known_shell(program: str, args: [str]) -> Option<ui.terminal.ShellKind> {
-    let plain: Vec<str> = ["-l", "-i", "-il", "-li", "--login"]
+    let plain: Vec<str> = ["-l", "-i", "-il", "-li", "--login", "-NoLogo"]
     for a in args {
         if !plain.contains(a) { return .None }
     }
-    let name = std.path.file_name(program) catch { std.NotFound {} => return .None }
-    match name {
+    match program_name(program) {
         "zsh" => .Some(.Zsh)
         "bash" => .Some(.Bash)
         "fish" => .Some(.Fish)
+        "pwsh" | "powershell" => .Some(.PowerShell)
         _ => .None
     }
 }
@@ -451,15 +503,14 @@ pub fn fresh_signal_id() -> str needs { std.sys.Random, std.sys.Stdio } {
 
 pub fn shell_setup(program: str, args: [str], signal_id: str) -> (Vec<str>, Vec<(str, str)>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let same = args.to_vec()
-    let home = std.sys.Env.var("HOME") ?? ""
     if signal_id.is_empty() { return (same, []) }
     let .Some(shell) = known_shell(program, args) else { return (same, []) }
-    let dir = "$home/Library/Caches/bloodline"
+    let dir = cache_dir()
     if shell is .Fish {
         same.push("-C")
         same.push("set -g __term_id $signal_id\n${fish_hooks()}")
         (same, [])
-    } else if home.is_empty() {
+    } else if dir.is_empty() {
         (same, [])
     } else if shell is .Bash {
         let file = "$dir/bash/startup.bash"
@@ -467,6 +518,13 @@ pub fn shell_setup(program: str, args: [str], signal_id: str) -> (Vec<str>, Vec<
         let env: Vec<(str, str)> = [("TERM_SIGNAL_ID", signal_id.clone())]
         if std.text.join(args.to_vec(), "").contains("l") { env.push(("TERM_LOGIN", "1")) }
         (["--rcfile", file, "-i"], env)
+    } else if shell is .PowerShell {
+        let file = "$dir/powershell/startup.ps1"
+        if !put_startup(file, "$POWERSHELL_HEAD${ui.terminal.shell_integration_script(.PowerShell)}$POWERSHELL_READY") { return (same, []) }
+        same.push("-NoExit")
+        same.push("-Command")
+        same.push(". ([ScriptBlock]::Create([IO.File]::ReadAllText('${file.replace("'", "''")}')))")
+        (same, [("TERM_SIGNAL_ID", signal_id.clone())])
     } else {
         if !put_startup("$dir/zsh/.zshenv", "$ZSH_HEAD${zsh_hooks()}") { return (same, []) }
         let env: Vec<(str, str)> = [("ZDOTDIR", "$dir/zsh"), ("TERM_SIGNAL_ID", signal_id.clone())]

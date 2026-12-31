@@ -37,7 +37,7 @@ test "typing goes to all panes of the tab only while it is asked for" {
             (letter('b'), "b|b|b|"),
             (key('c', CTRL), "\x03|\x03|\x03|"),
             (key(ui.engine.HOST_KEY_ENTER, 0), "\r|\r|\r|"),
-            (key(LEFT, CMD), "\x01|\x01|\x01|"),
+            (key(LEFT, CMD), if on_mac() { "\x01|\x01|\x01|" } else { "\x1b[H|\x1b[H|\x1b[H|" }),
             (key(ui.engine.HOST_KEY_UP, CMD), "|||"),
         ] {
             ws.on_event(case.0, link, mut sh, 1)
@@ -298,7 +298,7 @@ test "a cut takes the selection from all panes in vi command mode too, and only 
         ws.on_event(key('a', CMD), link, mut sh, 1)
         told_all(mut ws)
         assert marked(ws) == "11"
-        for mods in [CMD | SHIFT, CMD | OPT] {
+        for mods in [CMD | SHIFT, if on_mac() { CMD | OPT } else { CMD | SHIFT }] {
             ws.on_event(key('x', mods), link, mut sh, 1)
             assert ws.panes[0].asking is .None && ws.panes[1].asking is .None
         }

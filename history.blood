@@ -2,7 +2,8 @@ namespace bloodline
 
 priv const HOOKS_LINE: u64 = 700
 pub const WAKE_NS: u64 = 15_000_000_000
-priv const ALREADY_ON: str = "Command blocks are already on here. If this is another shell, press ⇧⌘E again"
+
+priv fn already_on() -> str { "Command blocks are already on here. If this is another shell, press ${key_label('e', CMD | SHIFT)} again" }
 
 priv const HISTORY_TAIL: u64 = 4_194_304
 priv const RECENT_MAX: u64 = 1000
@@ -12,6 +13,7 @@ priv const META: u8 = 0x83
 pub struct HistorySource {
     pub file: str = ""
     pub live: bool = false
+    pub plain: bool = false
 }
 
 priv fn stamp_len(line: [u8]) -> u64 {
@@ -57,14 +59,29 @@ pub fn parse_history(raw: [u8]) -> Vec<str> {
     out
 }
 
-pub fn read_history(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn parse_lines(raw: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let entry = ""
+    for line in std.sys.decode_utf8_lossy(raw.to_vec()).lines() {
+        if line.ends_with("`") {
+            entry.push("${line[0..line.len() - 1]}\n")
+            continue
+        }
+        entry.push(line)
+        if !entry.trim().is_empty() { out.push(entry.clone()) }
+        entry = ""
+    }
+    out
+}
+
+pub fn read_history(path: str, plain: bool) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .ReadNonBlock)?
     defer std.sys.Fs.close_quiet(move fd)
     let stat = std.sys.Fs.stat_fd(fd)?
     if !(stat.kind is .File) { fail std.sys.io(.Invalid, path) }
     let from = stat.len.saturating_sub(HISTORY_TAIL)
     let raw = std.sys.Fs.read_exact_at(fd, from, stat.len - from)?
-    let all = parse_history(raw.view_of())
+    let all = if plain { parse_lines(raw.view_of()) } else { parse_history(raw.view_of()) }
     if from > 0 && !all.is_empty() { all[1..].to_vec() } else { all }
 }
 
@@ -142,6 +159,7 @@ pub fn Workspace.learn(mut ws: Workspace, i: u64, signal: vt.ContextSignal, now:
                 ws.panes[i].keymap = text
             }
             "histfile" if !guest => { ws.panes[i].history = HistorySource { file: text, live: false } }
+            "lines" if !guest => { ws.panes[i].history = HistorySource { file: text, plain: true } }
             "live" if !guest => { ws.panes[i].history.live = text == "1" }
             _ => {}
         }
@@ -161,11 +179,11 @@ pub fn Workspace.wake_shell(mut ws: Workspace, now: u64) -> bool {
     let .Some(i) = ws.active_index() else { return false }
     if ws.guest_key.is_empty() || !(ws.panes[i].state.term.modes().screen is .Primary) || ws.panes[i].exit_status is .Some(_) { return false }
     if ws.panes[i].waking is .Some(wake) && now < wake.until { return true }
-    let sure = !ws.panes[i].guests.is_empty() && ws.panes[i].notice == ALREADY_ON
+    let sure = !ws.panes[i].guests.is_empty() && ws.panes[i].notice == already_on()
     if (ws.panes[i].editing || ws.panes[i].at_plain_prompt()) && !sure {
-        ws.panes[i].tell(if ws.panes[i].guests.is_empty() { "Command blocks are already on in this shell" } else { ALREADY_ON })
+        ws.panes[i].tell(if ws.panes[i].guests.is_empty() { "Command blocks are already on in this shell" } else { already_on() })
     } else if ws.panes[i].state.is_password_input() || ws.panes[i].state.term.primary.cursor.col == 0 {
-        ws.panes[i].tell("Press ⇧⌘E at the prompt of the shell")
+        ws.panes[i].tell("Press ${key_label('e', CMD | SHIFT)} at the prompt of the shell")
     } else {
         ws.panes[i].wake(ws.guest_key, now)
     }
@@ -183,7 +201,7 @@ pub fn TermPane.hint(mut p: TermPane) -> bool {
     let .Some(run) = p.running else { return false }
     let .Some(b) = p.block(run.id) else { return false }
     if !opens_shell(p.command_text(b)) { return false }
-    p.tell("⇧⌘E turns on command blocks in the shell it opens")
+    p.tell("${key_label('e', CMD | SHIFT)} turns on command blocks in the shell it opens")
     true
 }
 
@@ -246,7 +264,7 @@ priv fn told_number(text: str) -> u64 {
 pub fn Workspace.commands(ws: Workspace, i: u64) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } {
     let source = ws.panes[i].history
     let older: Vec<str> = if source.file.is_empty() { [] } else {
-        read_history(source.file) catch {
+        read_history(source.file, source.plain) catch {
             std.sys.IoError { kind, .. } => {
                 if !(kind is .NotFound) { report("cannot read ${source.file}", kind) }
                 []

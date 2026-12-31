@@ -1,10 +1,106 @@
 namespace bloodline
 
 pub const VERSION: str = "0.12.1"
-pub const DEFAULT_FONT: str = "SF Mono"
 pub const DEFAULT_FONT_PT: f32 = 13.0
 pub const MIN_FONT_PT: f32 = 9.0
 pub const MAX_FONT_PT: f32 = 32.0
+
+priv const MAC_KEYS: str = """
+      Cmd+T                  New tab
+      Cmd+W                  Close split or tab
+      Cmd+Shift+W            Close window
+      Cmd+D / Cmd+Shift+D    Split right / down
+      Cmd+[ / Cmd+]          Previous / next split
+      Cmd+Opt+Arrows         Focus split in that direction
+      Cmd+Shift+Enter        Zoom the active split
+      Cmd+Opt+I              Type into all splits of the tab at once, again to stop
+      Cmd+1..8 / Cmd+9       Go to tab 1..8 / last tab
+      Cmd+Shift+[ / ]        Previous / next tab
+      Cmd+P, Cmd+Shift+P     Command palette, saved commands come first
+      Cmd+R                  Search command history
+      Cmd+F                  Find in scrollback
+      Cmd+C / Cmd+V          Copy the selection or the selected block / paste
+      Cmd+K                  Clear scrollback
+      Cmd+= / Cmd+- / Cmd+0  Font size up / down / reset
+      Cmd+Shift+T            Next color theme
+      Cmd+Shift+L            Tabs on the left or on top
+      Cmd+,                  Open the settings file
+      Cmd+Up / Cmd+Down      Select previous / next command block
+      Cmd+Shift+Up / Down    Select previous / next failed command
+      Cmd+B / Cmd+Shift+B    Bookmark the selected or last command / go to the previous bookmark
+      Cmd+Shift+F            Filter the output of the selected or last command, Enter goes to
+                             the line, Cmd+C copies all lines found
+      Cmd+Shift+E            Turn on blocks in a shell opened inside: ssh, docker, su, bash, fish
+      Cmd+S                  Save the selected or last command for the palette
+      Cmd+Shift+R            Run the selected or last command again
+      Cmd+Shift+C            Copy the command of the selected or last block
+      Cmd+Opt+Shift+C        Copy the output of the selected or last block
+      Tab                    Menu of completions in zsh: type to filter, Tab and arrows move,
+                             Enter picks, Esc closes
+      Click                  Put the cursor there in the zsh command line
+      Shift+Arrows, Shift+Click
+                             Select in the command line, typing replaces it,
+                             with Opt or Cmd by words or to the end
+      Shift+Enter            Add a line to the command
+      Opt+Left / Opt+Right   Move by one word
+      Cmd+Left / Cmd+Right   Go to the start / end of the line, also Home / End
+      Opt/Cmd+Backspace      Erase to the start of the word or line
+      Opt/Cmd+Delete         Erase to the end of the word or line
+      Cmd+A / Cmd+X          Select the whole command line / cut
+      Cmd+Z / Cmd+Shift+Z    Undo / redo in the command line
+      Cmd+Ctrl+F             Full screen
+      Cmd+Q                  Quit
+    """
+
+priv const PC_KEYS: str = """
+      Ctrl+Shift+T                New tab
+      Ctrl+Shift+W                Close split or tab
+      Ctrl+Shift+Alt+W            Close window
+      Ctrl+Shift+D                Split right
+      Ctrl+Shift+Alt+D            Split down
+      Ctrl+Shift+[ / ]            Previous / next split
+      Ctrl+Alt+Arrows             Focus split in that direction
+      Ctrl+Shift+Alt+Enter        Zoom the active split
+      Ctrl+Alt+I                  Type into all splits of the tab at once, again to stop
+      Alt+1..8 / Alt+9            Go to tab 1..8 / last tab
+      Ctrl+Tab / Ctrl+Shift+Tab   Next / previous tab, also Ctrl+PageDown / PageUp
+      Ctrl+Shift+P                Command palette, saved commands come first
+      Ctrl+Shift+R                Search command history
+      Ctrl+Shift+F                Find in scrollback
+      Ctrl+Shift+C / V            Copy the selection or the selected block / paste,
+                                  also Ctrl+Insert / Shift+Insert
+      Ctrl+Shift+K                Clear scrollback
+      Ctrl+= / Ctrl+- / Ctrl+0    Font size up / down / reset
+      Ctrl+Shift+Alt+T            Next color theme
+      Ctrl+Shift+Alt+L            Tabs on the left or on top
+      Ctrl+,                      Open the settings file
+      Ctrl+Shift+Up / Down        Select previous / next command block
+      Ctrl+Shift+Alt+Up / Down    Select previous / next failed command
+      Ctrl+Shift+B                Bookmark the selected or last command
+      Ctrl+Shift+Alt+B            Go to the previous bookmark
+      Ctrl+Shift+Alt+F            Filter the output of the selected or last command, Enter goes to
+                                  the line, Ctrl+Shift+C copies all lines found
+      Ctrl+Shift+Alt+E            Turn on blocks in a shell opened inside: ssh, docker, su, bash, fish
+      Ctrl+Shift+S                Save the selected or last command for the palette
+      Ctrl+Shift+Alt+R            Run the selected or last command again
+      Ctrl+Shift+Alt+C            Copy the command of the selected or last block
+      Ctrl+Alt+C                  Copy the output of the selected or last block
+      Tab                         Menu of completions in zsh: type to filter, Tab and arrows move,
+                                  Enter picks, Esc closes
+      Click                       Put the cursor there in the zsh command line
+      Shift+Arrows, Shift+Click   Select in the command line, typing replaces it, with Ctrl by words
+      Shift+Enter                 Add a line to the command
+      Ctrl+Left / Ctrl+Right      Move by one word
+      Home / End                  Go to the start / end of the line
+      Ctrl+Backspace / Delete     Erase to the start / end of the word
+      Ctrl+Shift+Backspace / Delete
+                                  Erase to the start / end of the line
+      Ctrl+Shift+A / X            Select the whole command line / cut
+      Ctrl+Shift+Z                Undo in the command line, with Alt redo
+      Ctrl+Click                  Open a link
+      F11                         Full screen
+      Ctrl+Shift+Q                Quit
+    """
 
 @derive(Eq, Show)
 pub struct CliError {
@@ -98,23 +194,6 @@ priv fn parse_points(flag: str, value: str, lo: f32, hi: f32) -> f32 fails { Cli
     pt
 }
 
-pub fn resolve_shell() -> (str, Vec<str>) needs { std.sys.Env } {
-    let shell = std.sys.Env.var("SHELL") ?? ""
-    if shell.is_empty() { shell = "/bin/zsh" }
-    (shell, ["-l"])
-}
-
-pub fn home_for_finder() -> str needs { std.sys.Env } {
-    if std.sys.Env.var_non_empty("PWD") is .Some(_) { "" } else { std.sys.Env.var("HOME") ?? "" }
-}
-
-pub fn locale_env() -> Vec<(str, str)> needs { std.sys.Env } {
-    for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
-        if std.sys.Env.var_non_empty(name) is .Some(_) { return [] }
-    }
-    [("LANG", "en_US.UTF-8")]
-}
-
 pub fn usage_text() -> str {
     """
     Bloodline $VERSION, a fast native terminal written in Blood
@@ -126,7 +205,7 @@ pub fn usage_text() -> str {
       -d, --cwd <DIR>                  Initial working directory
       -t, --theme <NAME>               blood-dark | catppuccin-mocha | tokyo-night | gruvbox-dark | light
                                        or one of your own from the settings file
-          --font <FAMILY>              Monospace font family (default: SF Mono)
+          --font <FAMILY>              Monospace font family (default: ${default_font()})
           --font-size <PT>             Font size in points, 9..32 (default: 13)
           --title <TEXT>               Window title until the shell sets one
           --width <PT>                 Initial window width in points
@@ -140,67 +219,33 @@ pub fn usage_text() -> str {
       -h, --help                       Show this help
 
     SHORTCUTS:
-      Cmd+T                  New tab
-      Cmd+W                  Close split or tab
-      Cmd+Shift+W            Close window
-      Cmd+D / Cmd+Shift+D    Split right / down
-      Cmd+[ / Cmd+]          Previous / next split
-      Cmd+Opt+Arrows         Focus split in that direction
-      Cmd+Shift+Enter        Zoom the active split
-      Cmd+Opt+I              Type into all splits of the tab at once, again to stop
-      Cmd+1..8 / Cmd+9       Go to tab 1..8 / last tab
-      Cmd+Shift+[ / ]        Previous / next tab
-      Cmd+P, Cmd+Shift+P     Command palette, saved commands come first
-      Cmd+R                  Search command history
-      Cmd+F                  Find in scrollback
-      Cmd+C / Cmd+V          Copy the selection or the selected block / paste
-      Cmd+K                  Clear scrollback
-      Cmd+= / Cmd+- / Cmd+0  Font size up / down / reset
-      Cmd+Shift+T            Next color theme
-      Cmd+Shift+L            Tabs on the left or on top
-      Cmd+,                  Open the settings file
-      Cmd+Up / Cmd+Down      Select previous / next command block
-      Cmd+Shift+Up / Down    Select previous / next failed command
-      Cmd+B / Cmd+Shift+B    Bookmark the selected or last command / go to the previous bookmark
-      Cmd+Shift+F            Filter the output of the selected or last command, Enter goes to
-                             the line, Cmd+C copies all lines found
-      Cmd+Shift+E            Turn on blocks in a shell opened inside: ssh, docker, su, bash, fish
-      Cmd+S                  Save the selected or last command for the palette
-      Cmd+Shift+R            Run the selected or last command again
-      Cmd+Shift+C            Copy the command of the selected or last block
-      Cmd+Opt+Shift+C        Copy the output of the selected or last block
-      Tab                    Menu of completions in zsh: type to filter, Tab and arrows move,
-                             Enter picks, Esc closes
-      Click                  Put the cursor there in the zsh command line
-      Shift+Arrows, Shift+Click
-                             Select in the command line, typing replaces it,
-                             with Opt or Cmd by words or to the end
-      Shift+Enter            Add a line to the command
-      Opt+Left / Opt+Right   Move by one word
-      Cmd+Left / Cmd+Right   Go to the start / end of the line, also Home / End
-      Opt/Cmd+Backspace      Erase to the start of the word or line
-      Opt/Cmd+Delete         Erase to the end of the word or line
-      Cmd+A / Cmd+X          Select the whole command line / cut
-      Cmd+Z / Cmd+Shift+Z    Undo / redo in the command line
-      Cmd+Ctrl+F             Full screen
-      Cmd+Q                  Quit
+    ${shortcuts_text()}
 
     NOTES:
-      Settings are in ~/.config/bloodline/settings.toml: theme, font, font size, place of the tabs,
+      Settings are in ${settings_place()}: theme, font, font size, place of the tabs,
       saved commands, your own themes. A saved change applies when you come back to the window. Options
       on the command line go before the file.
-      Blocks work in zsh, bash and fish. In a shell opened inside another one, on another
-      machine too, press Cmd+Shift+E at its prompt: Bloodline types one line there and sends
+      Blocks work in zsh, bash, fish and PowerShell. In a shell opened inside another one, on another
+      machine too, press ${key_label('e', CMD | SHIFT)} at its prompt: Bloodline types one line there and sends
       the hooks. No files are made on that side, only its zsh may keep the line in its
       history. If blocks are on there already, a second press sends the hooks again.
-      The mouse, Mac keys and the menu of completions work in the zsh command line only,
+      The mouse, keys for editing and the menu of completions work in the zsh command line only,
       completion-menu = false leaves Tab to zsh.
-      hotkey = "ctrl+`" in the settings makes a key that shows and hides Bloodline from any app.
+      hotkey = "ctrl+`" in the settings: ${hotkey_help()}.
       A notification comes when a command of 10 seconds or more (notify-after) ends while the
-      window is not in front. That needs Bloodline.app, the plain binary marks its Dock icon.
+      window is not in front. ${note_help()}
       The command stays at the top while its output is scrolled, click it to go there.
       Tabs, splits, their folders and the window size come back at the next start. Closing
       the last tab clears them. A second window, --cwd and COMMAND leave them alone,
       restore-tabs = false turns this off.
     """
+}
+
+priv fn shortcuts_text() -> str { if on_mac() { MAC_KEYS } else { PC_KEYS } }
+
+priv fn settings_place() -> str { if on_windows() { "%APPDATA%\\bloodline\\settings.toml" } else { "~/.config/bloodline/settings.toml" } }
+
+priv fn note_help() -> str {
+    if on_mac() { return "That needs Bloodline.app, the plain binary marks its Dock icon." }
+    if on_windows() { "The button of Bloodline in the taskbar flashes." } else { "That needs notify-send." }
 }

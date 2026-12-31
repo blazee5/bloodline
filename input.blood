@@ -35,7 +35,7 @@ pub fn TermPane.input(mut p: TermPane, ev: ui.engine.HostEvent, x: f32, y: f32, 
 }
 
 pub fn Workspace.on_event(mut ws: Workspace, raw: ui.engine.HostEvent, link: view Mutex<Hub>, mut sh: ui.Window, now: u64) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
-    let ev = ui.engine.HostEvent { t_ns: now, ..raw }
+    let ev = ui.engine.HostEvent { t_ns: now, ..clipboard_keys(raw) }
     if ev.kind == ui.engine.EV_RESIZE {
         ws.win_w = std.f32.max(1.0, ev.a.to_f32() / 16.0)
         ws.win_h = std.f32.max(1.0, ev.b.to_f32() / 16.0)
@@ -66,7 +66,7 @@ pub fn Workspace.on_event(mut ws: Workspace, raw: ui.engine.HostEvent, link: vie
     }
     if ev.kind == ui.engine.EV_KEY && ws.shortcut(ev, link, mut sh, now) { return }
     let .Some(i) = ws.active_index() else { return }
-    if ws.panes[i].picked is .Some(_) && ws.panes[i].state.overlay is .None && (ev.kind == ui.engine.EV_TEXT || ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_KEY) && !ui.terminal.mods_from_host(ev.mods).super_key {
+    if ws.panes[i].picked is .Some(_) && ws.panes[i].state.overlay is .None && (ev.kind == ui.engine.EV_TEXT || ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_KEY) && !mac_mods(ev).super_key {
         ws.panes[i].picked = .None
         ws.dirty = true
         if ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ESCAPE { return }
@@ -170,11 +170,11 @@ pub fn Workspace.hover_blocks(mut ws: Workspace, inside: bool) {
 }
 
 priv fn is_left_click(ev: ui.engine.HostEvent) -> bool {
-    let mods = ui.terminal.mods_from_host(ev.mods)
+    let mods = mac_mods(ev)
     ui.engine.button_from_mods(ev.mods) is .Left && !(mods.super_key || mods.ctrl || mods.alt)
 }
 
-priv fn is_plain_click(ev: ui.engine.HostEvent) -> bool { is_left_click(ev) && !ui.terminal.mods_from_host(ev.mods).shift }
+priv fn is_plain_click(ev: ui.engine.HostEvent) -> bool { is_left_click(ev) && !mac_mods(ev).shift }
 
 priv fn Workspace.plain_press(ws: Workspace, ev: ui.engine.HostEvent, i: u64) -> Option<Press> {
     if is_left_click(ev) && ws.active_index() == .Some(i) { .Some(Press { x: ws.x, y: ws.y, clean: ws.panes[i].state.selection is .None, shift: !is_plain_click(ev) }) } else { .None }
@@ -237,10 +237,14 @@ priv fn Workspace.copy_block(mut ws: Workspace, part: BlockPart) -> bool {
 }
 
 pub fn Workspace.shortcut(mut ws: Workspace, ev: ui.engine.HostEvent, link: view Mutex<Hub>, mut sh: ui.Window, now: u64) -> bool needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
-    let mods = ui.terminal.mods_from_host(ev.mods)
+    let (code, mods) = mac_keys(ev)
     let t = ws.active_tab
+    if !on_mac() && ev.a == ui.engine.HOST_KEY_F11 && (ev.mods & MOD_BITS) == 0 {
+        let _ = ui.WindowHost.toggle_fullscreen(sh.host_handle())
+        return true
+    }
     if !mods.super_key || t >= ws.tabs.len() { return false }
-    let key: i32 = if ev.a >= 'A' && ev.a <= 'Z' { ev.a + 32 } else { ev.a }
+    let key: i32 = if code >= 'A' && code <= 'Z' { code + 32 } else { code }
     if mods.ctrl {
         if key != 'f' || mods.alt || mods.shift { return false }
         let _ = ui.WindowHost.toggle_fullscreen(sh.host_handle())

@@ -3,7 +3,7 @@ namespace bloodline
 priv const NOTE_ID: str = "pane-"
 priv const NOTE_CHARS: u64 = 80
 
-pub fn Workspace.announce(mut ws: Workspace, now: u64) needs { ui.desktop.Host, std.sys.Stdio } {
+pub fn Workspace.announce(mut ws: Workspace, now: u64) needs { ui.desktop.Host, std.sys.Process, std.sys.Stdio } {
     let least = ws.setup.settings.notify_after.saturating_mul(SECOND_NS)
     for i in 0..ws.panes.len() {
         if !ws.hinted && !ws.guest_key.is_empty() { ws.hinted = ws.panes[i].hint() }
@@ -12,11 +12,10 @@ pub fn Workspace.announce(mut ws: Workspace, now: u64) needs { ui.desktop.Host, 
         ws.panes[i].bell = true
         ws.dirty = true
         if ws.focused { continue }
-        let sent = try { ui.desktop.notify(ws.panes[i].ended_note(run))? }
-        match sent {
-            .Ok(_) => { ws.noted = true }
-            .Err(e) => {
-                if !ws.badged { std.sys.Stdio.eprintln("bloodline: no notification, the Dock icon gets a mark: $e") }
+        match note_trouble(ws.panes[i].ended_note(run)) {
+            .None => { ws.noted = true }
+            .Some(why) => {
+                if !ws.badged && !on_windows() { std.sys.Stdio.eprintln("bloodline: no notification, the ${if on_mac() { "Dock icon" } else { "tab" }} gets a mark: $why") }
                 ws.set_badge(.Some("•"))
             }
         }
@@ -40,13 +39,17 @@ priv fn TermPane.ended_note(p: TermPane, run: Run) -> ui.desktop.Notification {
 
 priv fn Workspace.set_badge(mut ws: Workspace, label: Option<str>) needs { ui.desktop.Host, std.sys.Stdio } {
     ws.badged = label is .Some(_)
+    if !on_mac() {
+        ws.flash = ws.badged
+        return
+    }
     ui.desktop.set_dock_badge(label) catch { e => std.sys.Stdio.eprintln("bloodline: no mark on the Dock icon: $e") }
 }
 
 priv fn clicked_note() -> Option<u64> needs { ui.desktop.Host, std.sys.Stdio } {
     let clicked = ui.desktop.poll_notification_click() catch {
         e => {
-            std.sys.Stdio.eprintln("bloodline: a notification click was lost: $e")
+            if !(e is .Unsupported) { std.sys.Stdio.eprintln("bloodline: a notification click was lost: $e") }
             return .None
         }
     }

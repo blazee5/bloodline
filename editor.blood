@@ -533,7 +533,7 @@ priv fn runs(ev: ui.engine.HostEvent) -> bool {
     if ev.kind != ui.engine.EV_KEY { return false }
     if ev.a == ui.engine.HOST_KEY_ENTER { return true }
     let key: i32 = if ev.a >= 'A' && ev.a <= 'Z' { ev.a + 32 } else { ev.a }
-    ui.terminal.mods_from_host(ev.mods).ctrl && (key == 'j' || key == 'm' || key == 'o')
+    mac_mods(ev).ctrl && (key == 'j' || key == 'm' || key == 'o')
 }
 
 priv fn TermPane.distrust(mut p: TermPane, now: u64) {
@@ -620,7 +620,7 @@ pub fn TermPane.forget_picks(mut p: TermPane) {
 }
 
 priv fn picks(ev: ui.engine.HostEvent) -> bool {
-    let mods = ui.terminal.mods_from_host(ev.mods)
+    let mods = mac_mods(ev)
     ev.kind == ui.engine.EV_KEY && ((mods.shift && motion_of(ev.a, mods) is .Some(_)) || (mods.super_key && (ev.a == 'a' || ev.a == 'A')))
 }
 
@@ -638,7 +638,7 @@ pub fn TermPane.key(mut p: TermPane, ev: ui.engine.HostEvent, x: f32, y: f32, im
         p.refused = .None
     }
     let presses = ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_TEXT || ev.kind == ui.engine.EV_COMMIT
-    let mods = ui.terminal.mods_from_host(ev.mods)
+    let mods = mac_mods(ev)
     let stops = ev.kind == ui.engine.EV_KEY && mods.ctrl && !mods.super_key && (ev.a == 'c' || ev.a == 'C')
     if stops {
         p.asking = .None
@@ -655,6 +655,7 @@ pub fn TermPane.key(mut p: TermPane, ev: ui.engine.HostEvent, x: f32, y: f32, im
     }
     if !p.literal && p.edit_key(ev, ime, now) { return }
     let open = !(p.state.overlay is .None)
+    if !open && is_spare_chord(ev) && p.state.term.kitty_flags().is_empty() { return }
     p.input(ev, x, y, ime, now)
     if !presses || open { return }
     if p.editing && (stops || (runs(ev) && !p.literal)) {
@@ -707,7 +708,7 @@ priv fn TermPane.takes_edits(p: TermPane) -> bool {
 
 pub fn TermPane.edit_key(mut p: TermPane, ev: ui.engine.HostEvent, ime: str, now: u64) -> bool {
     if !p.takes_edits() { return false }
-    let mods = ui.terminal.mods_from_host(ev.mods)
+    let mods = mac_mods(ev)
     let ready = p.input_start() is .Some(_)
     let editing = ready || p.paused > 0
     let selected = p.selected() is .Some(_)

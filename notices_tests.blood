@@ -2,7 +2,7 @@ namespace bloodline
 
 priv const LONG_NS: u64 = 10_000_000_000
 
-priv fn long_run(mut ws: Workspace, text: str, end: str, from: u64, took: u64) needs { ui.desktop.Host, std.sys.Stdio } {
+priv fn long_run(mut ws: Workspace, text: str, end: str, from: u64, took: u64) needs { ui.desktop.Host, std.sys.Process, std.sys.Stdio } {
     learned(mut ws, "$PROMPT_A$text$RUN_C", from)
     learned(mut ws, "out\r\n$end$PROMPT_A", from + took)
     ws.announce(from + took)
@@ -73,12 +73,12 @@ test "a click on the notification opens the pane, and the Dock badge stands in w
         ws.announce(LONG_NS * 5)
         assert ws.tabs[0].active_pane == first && !ws.tabs[0].zoomed && ws.panes[0].visible
         ws.focused = false
-        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(.Unsupported))
+        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(.Failed { message: "no" }))
         long_run(mut ws, "make", END_OK, LONG_NS * 6, LONG_NS)
-        assert ui.desktop.MemoryDesktopCtrl.current_badge() == .Some("•")
+        assert ws.badged && (ws.flash || ui.desktop.MemoryDesktopCtrl.current_badge() == .Some("•"))
         ws.focused = true
         ws.announce(LONG_NS * 8)
-        assert ui.desktop.MemoryDesktopCtrl.current_badge() is .None
+        assert !ws.badged && !ws.flash && ui.desktop.MemoryDesktopCtrl.current_badge() is .None
         ws.destroy(mut sh)
     }
 }
@@ -237,7 +237,7 @@ test "a notice tells how a held program or a cleared command ended, and a hidden
         ws.toggle_zoom(1)
         assert !ws.tab_bar_items()[0].bell
         ws.focused = false
-        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(.Unsupported))
+        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(.Failed { message: "no" }))
         long_run(mut ws, "make", END_OK, LONG_NS * 3, LONG_NS)
         assert !ws.noted && ws.badged && !ws.tab_bar_items()[0].bell
         ws.panes[0].hear("make; clear", false)

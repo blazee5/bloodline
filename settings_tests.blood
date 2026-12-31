@@ -65,9 +65,9 @@ test "the file made for the user says what it does and every line of it works" {
     let text = settings_template()
     assert read(text) == Settings {} && read("") == Settings {}
     let all = read(opened(text))
-    assert all.theme == "blood-dark" && all.font == "SF Mono" && all.font_size == .Some(DEFAULT_FONT_PT) && all.restore_tabs && all.notify_after == Settings {}.notify_after
+    assert all.theme == "blood-dark" && all.font_size == .Some(DEFAULT_FONT_PT) && all.restore_tabs && all.notify_after == Settings {}.notify_after
     assert all.commands == [SavedCommand { name: "Disk usage", run: "du -sh *" }]
-    assert all.font == DEFAULT_FONT && all.themes.len() == 1 && all.themes[0].name == "Paper" && all.themes[0].accent == "#c2410c"
+    assert all.font == default_font() && all.themes.len() == 1 && all.themes[0].name == "Paper" && all.themes[0].accent == "#c2410c"
     for theme in builtin_themes() { assert text.contains(theme.key) }
     assert SavedCommand { name: "a\nb", run: "ls" }.label() == SavedCommand { name: "a ↵ b", run: "ls" }.label()
 }
@@ -198,10 +198,10 @@ test "changes in the file apply when the window comes back, and only what change
             ws.panes[0].notice = ""
             come_back(mut ws, link, mut sh)
             assert ws.panes[0].notice.is_empty()
-            save("font = \"$DEFAULT_FONT\"\n")
+            save("font = \"${default_font()}\"\n")
             ws.panes[0].notice = ""
             come_back(mut ws, link, mut sh)
-            assert ws.setup.settings.font == DEFAULT_FONT && ws.panes[0].notice.is_empty()
+            assert ws.setup.settings.font == default_font() && ws.panes[0].notice.is_empty()
             save("font = \"No Such Font\"\n")
             come_back(mut ws, link, mut sh)
             assert ws.font_size_pt == DEFAULT_FONT_PT && ws.panes[0].notice == "The font 'No Such Font' is not installed" && ws.theme.key == "blood-dark"
@@ -295,12 +295,12 @@ test "a command is saved once, with its own text, and waits in the palette" {
             let text = "echo \"a\\b\" 'c' $$HOME"
             say(mut ws, "$text$RUN_C$END_OK$PROMPT_A", 1)
             ws.on_event(key('s', CMD), link, mut sh, 1)
-            assert ws.panes[0].notice == "Saved, Cmd+P lists it" && read(on_disk()).commands == [SavedCommand { run: text.clone() }]
+            assert ws.panes[0].notice == "Saved, ${key_label('p', CMD)} lists it" && read(on_disk()).commands == [SavedCommand { run: text.clone() }]
             ws.on_event(key('s', CMD | ui.engine.MOD_REPEAT), link, mut sh, 1)
-            assert ws.panes[0].notice == "Saved, Cmd+P lists it"
+            assert ws.panes[0].notice == "Saved, ${key_label('p', CMD)} lists it"
             let once = on_disk()
             ws.on_event(key('s', CMD), link, mut sh, 1)
-            assert ws.panes[0].notice == "Already saved, Cmd+P lists it" && on_disk() == once
+            assert ws.panes[0].notice == "Already saved, ${key_label('p', CMD)} lists it" && on_disk() == once
             save("${once}name = \"Say\"\n")
             come_back(mut ws, link, mut sh)
             say(mut ws, "make$RUN_C$END_OK$PROMPT_A", 1)
@@ -472,7 +472,7 @@ test "a command is added to the file as it is now, in its own style" {
             assert read(on_disk()).commands == [SavedCommand { run: "make" }] && on_disk().starts_with(settings_template().trim_end())
             save("[[commands]]\nrun = \"make\"\n")
             ws.on_event(key('s', CMD), link, mut sh, 1)
-            assert ws.panes[0].notice == "Already saved, Cmd+P lists it" && ws.setup.text == on_disk()
+            assert ws.panes[0].notice == "Already saved, ${key_label('p', CMD)} lists it" && ws.setup.text == on_disk()
         }
         ws.destroy(mut sh)
     }

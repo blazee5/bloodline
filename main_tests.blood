@@ -75,7 +75,7 @@ priv fn open_ws(link: view Mutex<Hub>, script: str, mut sh: ui.Window) -> Worksp
     ws
 }
 
-priv fn settle(mut ws: Workspace, link: view Mutex<Hub>, mut sh: ui.Window, turns: u64) needs { ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
+priv fn settle(mut ws: Workspace, link: view Mutex<Hub>, mut sh: ui.Window, turns: u64) needs { ui.WindowHost, ui.desktop.Host, std.sys.Process, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
     for _ in 0..turns {
         ws.pump(link, mut sh, std.sys.Clock.now())
         each_pane(mut ws.panes) { mut p => { let _ = p.flush_tx() } }
@@ -86,7 +86,7 @@ priv fn settle(mut ws: Workspace, link: view Mutex<Hub>, mut sh: ui.Window, turn
 priv fn row(ws: Workspace, i: u64, r: u64) -> str { ws.panes[i].state.term.row_text(r).trim().clone() }
 
 priv fn key(code: i32, mods: u32) -> ui.engine.HostEvent {
-    ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: code, b: 0, t_ns: 0 }
+    chord(code, mods)
 }
 
 priv fn pointer(kind: u32, x: f32, y: f32) -> ui.engine.HostEvent {
@@ -293,9 +293,9 @@ test "quiet labels stay readable in every theme" {
 
 test "tab bar hits match what is drawn" {
     let m = compute_tab_bar_metrics(1040.0, 2, 0, true)
-    assert hit_test_tab_bar(m, 40.0, 16.0) is .None
-    assert hit_test_tab_bar(m, 100.0, 16.0) == .Tab(0)
-    assert hit_test_tab_bar(m, 80.0 + m.tab_w - 8.0, 16.0) == .CloseTab(0)
+    assert hit_test_tab_bar(m, bar_left() - 5.0, 16.0) is .None
+    assert hit_test_tab_bar(m, bar_left() + 20.0, 16.0) == .Tab(0)
+    assert hit_test_tab_bar(m, bar_left() + m.tab_w - 8.0, 16.0) == .CloseTab(0)
     assert hit_test_tab_bar(m, m.new_tab_x + 10.0, 16.0) == .NewTab
     assert hit_test_tab_bar(m, m.theme_x + 20.0, 16.0) == .CycleTheme
     assert hit_test_tab_bar(m, m.zoom_x + 20.0, 16.0) == .ResetZoom
@@ -307,7 +307,7 @@ test "tab bar hits match what is drawn" {
         let m = compute_tab_bar_metrics(480.0, 30, active, true)
         assert m.first <= active && active < m.first + m.shown && m.first + m.shown <= 30
         assert m.tab_w >= 36.0 && m.new_tab_x + 34.0 < m.split_r_x
-        assert hit_test_tab_bar(m, 80.0 + (active - m.first).to_f32() * (m.tab_w + 4.0) + 5.0, 16.0) == .Tab(active)
+        assert hit_test_tab_bar(m, bar_left() + (active - m.first).to_f32() * (m.tab_w + 4.0) + 5.0, 16.0) == .Tab(active)
     }
     assert format_tab_title("", "/Users/me/project", "/bin/zsh") == "project"
     assert format_tab_title("", "", "/bin/zsh") == "zsh"
@@ -330,7 +330,7 @@ priv fn learned(mut ws: Workspace, text: str, now: u64) {
     ws.panes[0].track(now)
 }
 
-priv fn await_block(mut ws: Workspace, link: view Mutex<Hub>, mut sh: ui.Window, n: u64) needs { ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
+priv fn await_block(mut ws: Workspace, link: view Mutex<Hub>, mut sh: ui.Window, n: u64) needs { ui.WindowHost, ui.desktop.Host, std.sys.Process, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
     while ws.panes[0].blocks.len() < n || !ws.panes[0].blocks[n - 1].done {
         settle(mut ws, link, mut sh, 1)
         ws.panes[0].track(std.sys.Clock.now())
@@ -762,10 +762,10 @@ test "only the end of a huge history is read and a missing or odd file is refuse
         let text = "first\n"
         while text.len() < HISTORY_TAIL { text.push("cut in half by the limit\n") }
         std.sys.write_text(file, "${text}last\n")?
-        let got = read_history(file)?
+        let got = read_history(file, false)?
         assert got[got.len() - 1] == "last" && got[0] == "cut in half by the limit" && !got.contains("first")
-        assert (try read_history(home.join("none")?)) is .Err(_)
-        assert (try read_history(home.join(".")?)) is .Err(_)
+        assert (try read_history(home.join("none")?, false)) is .Err(_)
+        assert (try read_history(home.join(".")?, false)) is .Err(_)
     }
 }
 
@@ -967,7 +967,7 @@ test "only plain keys and known shortcuts act while the panel is open" {
         say(mut ws, "\x1b[>11u", 1)
         ws.panes[0].outbox.clear()
         ws.on_event(key('r', CMD), link, mut sh, 1)
-        for ev in [key('a', CMD), key(ui.engine.HOST_KEY_LEFT, CMD), key(ui.engine.HOST_KEY_SPACE, CMD), key(ui.engine.HOST_KEY_SPACE, CTRL), key(ui.engine.HOST_KEY_ENTER, CTRL), key(ui.engine.HOST_KEY_ENTER, SHIFT)] {
+        for ev in [key('a', CMD), key(ui.engine.HOST_KEY_LEFT, CMD), key(ui.engine.HOST_KEY_SPACE, CMD), key(ui.engine.HOST_KEY_SPACE, CTRL), key(ui.engine.HOST_KEY_ENTER, if on_mac() { CTRL } else { OPT }), key(ui.engine.HOST_KEY_ENTER, SHIFT)] {
             ws.on_event(ev, link, mut sh, 1)
             ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_KEY_UP, mods: 0, a: ev.a, b: 0, t_ns: 0 }, link, mut sh, 1)
         }
@@ -1289,7 +1289,7 @@ test "every palette action works from the palette and shows its own shortcut" {
                 ws.panel = .None
             }
         }
-        assert key_label('d', CMD | SHIFT) == "⇧⌘D" && key_label('f', CMD | CTRL) == "⌃⌘F" && key_label(']', CMD) == "⌘]"
+        assert mac_label('d', CMD | SHIFT) == "⇧⌘D" && mac_label('f', CMD | CTRL) == "⌃⌘F" && mac_label(']', CMD) == "⌘]"
         let tabs = ws.tabs.len()
         ws.on_event(key('p', CMD), link, mut sh, 1)
         type_in(mut ws, "new t", link, mut sh)
@@ -1347,12 +1347,12 @@ test "the mouse picks what is drawn in the panel and never reaches the terminal 
 test "an app opened from Finder starts in the home folder with a UTF-8 locale" {
     let bare: std.sys.EnvMap = std.sys.EnvMap.from([("HOME", "/Users/me"), ("LANG", "")])?
     provide { std.sys.Env.Fixed(move bare) } {
-        assert home_for_finder() == "/Users/me" && locale_env() == [("LANG", "en_US.UTF-8")]
+        assert start_folder() == "/Users/me" && locale_env() == [("LANG", if on_mac() { "en_US.UTF-8" } else { "C.UTF-8" })]
     }
     let empty: std.sys.EnvMap = std.sys.EnvMap.from([("HOME", "/Users/me"), ("PWD", "")])?
-    provide { std.sys.Env.Fixed(move empty) } { assert home_for_finder() == "/Users/me" }
+    provide { std.sys.Env.Fixed(move empty) } { assert start_folder() == "/Users/me" }
     let full: std.sys.EnvMap = std.sys.EnvMap.from([("HOME", "/Users/me"), ("PWD", "/"), ("LC_CTYPE", "ru_RU.UTF-8")])?
     provide { std.sys.Env.Fixed(move full) } {
-        assert home_for_finder() == "" && locale_env().is_empty()
+        assert start_folder() == "" && locale_env().is_empty()
     }
 }

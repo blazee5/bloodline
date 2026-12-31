@@ -537,7 +537,7 @@ pub fn TermPane.step_marked(mut p: TermPane) -> bool {
             return true
         }
     }
-    p.tell("No bookmarks, Cmd+B adds one")
+    p.tell("No bookmarks, ${key_label('b', CMD)} adds one")
     true
 }
 

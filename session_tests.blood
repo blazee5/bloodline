@@ -29,7 +29,7 @@ test "tabs, splits, folders and the zoom come back" {
         let saved = std.json.decode<Saved>(std.json.encode(old.snapshot())) catch { std.json.Bad { .. } => Saved {} }
         assert saved == old.snapshot() && saved.tabs.len() == 2 && saved.tabs[0].zoomed && saved.active_tab == 0
         let ws = new_workspace(LaunchConfig {}, ("/bin/sh", ["-c", "pwd; sleep 60"]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
-        ws.cwd = "/private"
+        ws.cwd = "/usr/lib"
         ws.restore(link2, saved, 1)
         assert ws.snapshot().tabs == saved.tabs && ws.active_tab == 0 && ws.tabs[0].active_pane == old.tabs[0].active_pane
         assert ws.panes.len() == 3 && ws.panes[1].visible && !ws.panes[0].visible
@@ -50,7 +50,7 @@ test "tabs, splits, folders and the zoom come back" {
             }
             std.tasks.Task.join_ok(move reader)
         }
-        assert row(ws, 0, 0) == "/usr/share" && row(ws, 1, 0) == "/private" && row(ws, 2, 0) == "/private"
+        assert row(ws, 0, 0) == "/usr/share" && row(ws, 1, 0) == "/usr/lib" && row(ws, 2, 0) == "/usr/lib"
         ws.destroy(mut sh)
         old.destroy(mut sh)
     }
@@ -167,7 +167,7 @@ test "only the first window keeps the tabs, and a window opened for one thing ne
     let env: std.sys.EnvMap = std.sys.EnvMap.from([("HOME", "/Users/me")])?
     let bare: std.sys.EnvMap = std.sys.EnvMap.from([("PWD", "/")])?
     provide { std.sys.Env.Fixed(move env) } {
-        assert session_file(LaunchConfig {}) == "/Users/me/Library/Application Support/bloodline/session.json"
+        assert session_file(LaunchConfig {}) == "${state_dir()}/session.json" && session_file(LaunchConfig {}).starts_with("/Users/me/")
         let one_off: Vec<Vec<str>> = [["-d", "/tmp"], ["ls"], ["--demo"], ["--headless-screenshot", "a.png"]]
         for argv in one_off { assert session_file(parse_args(argv.view_of())?).is_empty() }
         assert !session_file(parse_args(["--fresh", "--hold"])?).is_empty() && parse_args(["--fresh"])?.fresh
@@ -183,7 +183,7 @@ test "a failed save is tried again, and a tab that cannot start does not move th
         let ws = new_workspace(LaunchConfig { cwd: "/nonexistent" }, ("/bin/sh", ["-c", "sleep 60"]), Faces {}, ui.terminal.CellMetrics.default_mono(), .None, 800.0, 600.0)
         let tabs: Vec<SavedTab> = []
         for id in 1u64..4 { tabs.push(SavedTab { root: .Leaf { pane_id: id }, active_pane: id }) }
-        ws.restore(link, Saved { active_tab: 1, tabs, panes: [SavedPane { id: 2, cwd: "/private" }, SavedPane { id: 3, cwd: "/usr" }] }, 1)
+        ws.restore(link, Saved { active_tab: 1, tabs, panes: [SavedPane { id: 2, cwd: "/usr/lib" }, SavedPane { id: 3, cwd: "/usr" }] }, 1)
         assert ws.tabs.len() == 2 && ws.tabs[ws.active_tab].active_pane == 2
         provide { std.sys.MemFs } {
             ws.session = "/missing/session.json"
@@ -192,11 +192,11 @@ test "a failed save is tried again, and a tab that cannot start does not move th
             ws.save_session()
             assert made is .Ok(_) && read_session(ws.session).tabs.len() == 2
         }
-        ws.cwd = "/private"
+        ws.cwd = "/usr/lib"
         ws.panes[0].cwd = "/gone"
-        assert ws.shortcut(key('t', CMD), link, mut sh, 1) && ws.panes[2].cwd == "/private"
+        assert ws.shortcut(key('t', CMD), link, mut sh, 1) && ws.panes[2].cwd == "/usr/lib"
         ws.panes[2].cwd = "/gone"
-        assert ws.shortcut(key('d', CMD), link, mut sh, 1) && ws.panes[3].cwd == "/private" && ws.snapshot().panes[3].cwd == "/private"
+        assert ws.shortcut(key('d', CMD), link, mut sh, 1) && ws.panes[3].cwd == "/usr/lib" && ws.snapshot().panes[3].cwd == "/usr/lib"
         for _ in 0..12 { assert ws.shortcut(key('d', CMD), link, mut sh, 1) }
         let widths = ws.tabs[ws.active_tab].panes.map { r => r.w }
         assert ws.panes.len() < 9 && !ws.panes[ws.active_index() ?? 0].notice.is_empty()
@@ -205,7 +205,7 @@ test "a failed save is tried again, and a tab that cannot start does not move th
         for _ in 0..12 { assert ws.shortcut(key('d', CMD | SHIFT), link, mut sh, 1) }
         assert ws.panes.len() > n && ws.panes.len() < n + 6
         ws.panes[0].cwd = "/gone"
-        assert (try { ws.restart(link, 0, 1)? }) is .Ok(_) && ws.panes[0].cwd == "/private"
+        assert (try { ws.restart(link, 0, 1)? }) is .Ok(_) && ws.panes[0].cwd == "/usr/lib"
         ws.destroy(mut sh)
     }
 }

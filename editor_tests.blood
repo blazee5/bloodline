@@ -411,12 +411,12 @@ test "outside the shell's editor the same keys do what other terminals send" {
         learned(mut ws, ENTERED, 1)
         ws.panes[0].outbox.clear()
         for (code, mods) in [(LEFT, CMD), (RIGHT, CMD), (ERASE, CMD), (DELETE, CMD), (LEFT, OPT), (RIGHT, OPT), (ERASE, OPT), (DELETE, OPT), ('a', CMD), ('z', CMD), ('x', CMD), (ui.engine.HOST_KEY_HOME, 0)] { press(mut ws, code, mods, link, mut sh) }
-        assert sent(ws.panes[0].outbox) == "\x01\x05\x15\x0b\x1bb\x1bf\x1b\x7f\x1bd\x1b[H"
+        assert sent(ws.panes[0].outbox) == "${if on_mac() { "\x01\x05" } else { "\x1b[H\x1b[F" }}\x15\x0b\x1bb\x1bf\x1b\x7f\x1bd\x1b[H"
         ws.panes[0].outbox.clear()
         say(mut ws, "\x1b[?1049h", 1)
         press(mut ws, LEFT, OPT, link, mut sh)
         press(mut ws, LEFT, CMD, link, mut sh)
-        assert sent(ws.panes[0].outbox) == "\x1b[1;3D"
+        assert sent(ws.panes[0].outbox) == if on_mac() { "\x1b[1;3D" } else { "\x1b[1;5D\x1b[H" }
         say(mut ws, "\x1b[?1049l\x1b[>11u", 1)
         ws.panes[0].outbox.clear()
         press(mut ws, LEFT, CMD, link, mut sh)
@@ -517,7 +517,7 @@ test "Control+C drops the unanswered edit with all that was typed after it" {
         assert sent(ws.panes[0].outbox) == "${asking(n)}\x03" && ws.panes[0].held.is_empty() && !ws.panes[0].editing
         ws.panes[0].outbox.clear()
         press(mut ws, LEFT, CMD, link, mut sh)
-        assert sent(ws.panes[0].outbox) == "\x01"
+        assert sent(ws.panes[0].outbox) == if on_mac() { "\x01" } else { "\x1b[H" }
         ws.panes[0].outbox.clear()
         learned(mut ws, "${told(text, 16, "main")}${takes(n)}", 1)
         assert framed(ws, n) == ""
@@ -569,7 +569,7 @@ test "nothing is asked while zsh waits for one more key" {
         let text = "echo hello world"
         let ws = line_ws(link, mut sh, text)?
         press(mut ws, 'v', CTRL, link, mut sh)
-        ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: CTRL, a: 0, b: 22, t_ns: 0 }, link, mut sh, 1)
+        ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: chord('v', CTRL).mods, a: 0, b: 22, t_ns: 0 }, link, mut sh, 1)
         ws.panes[0].outbox.clear()
         drag(mut ws, (2, 7), (2, 7), link, mut sh)
         press(mut ws, 'z', CMD, link, mut sh)
@@ -804,7 +804,7 @@ test "a paste too long to replace the selection first erases it" {
     }
 }
 
-priv fn soon(mut ws: Workspace, want: str, link: view Mutex<Hub>, mut sh: ui.Window) -> str needs { ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
+priv fn soon(mut ws: Workspace, want: str, link: view Mutex<Hub>, mut sh: ui.Window) -> str needs { ui.WindowHost, ui.desktop.Host, std.sys.Process, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
     for _ in 0..3000 {
         if ws.panes[0].asking is .None && ws.panes[0].held.is_empty() && ws.panes[0].shown_line() == want { break }
         settle(mut ws, link, mut sh, 1)

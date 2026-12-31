@@ -1,7 +1,7 @@
 namespace bloodline
 
-priv fn read_key(text: str) -> str {
-    let found = parse_hotkey(text) catch { CliError { message } => return message }
+priv fn read_key(text: str, mac: bool) -> str {
+    let found = parse_hotkey(text, mac) catch { CliError { message } => return message }
     let .Some(k) = found else { return "off" }
     "${k.code}${if k.mods.cmd { " cmd" } else { "" }}${if k.mods.ctrl { " ctrl" } else { "" }}${if k.mods.opt { " opt" } else { "" }}${if k.mods.shift { " shift" } else { "" }}"
 }
@@ -25,7 +25,26 @@ test "a hotkey is read as the key code of macOS and its modifiers" {
         ("ctrl+fn", "hotkey: unknown key 'fn'"),
         ("win+a", "hotkey: 'win' is not cmd, ctrl, opt or shift"),
     ] {
-        assert read_key(case.0) == case.1
+        assert read_key(case.0, true) == case.1
+    }
+}
+
+test "a hotkey is read as the key code of Windows and its modifiers" {
+    for case in [
+        ("", "off"),
+        ("ctrl+`", "192 cmd"),
+        ("Win + Shift + Space", "32 ctrl shift"),
+        ("alt+a", "65 opt"),
+        ("ctrl+9", "57 cmd"),
+        ("ctrl+/", "191 cmd"),
+        ("ctrl+enter", "13 cmd"),
+        ("f1", "112"),
+        ("shift+f12", "123 shift"),
+        ("a", "hotkey: add ctrl, alt or win to 'a'"),
+        ("ctrl+f13", "hotkey: unknown key 'f13'"),
+        ("cmd+a", "hotkey: 'cmd' is not ctrl, alt, win or shift"),
+    ] {
+        assert read_key(case.0, false) == case.1
     }
 }
 
@@ -50,7 +69,7 @@ test "the hotkey hides the window in front, and a bad one is refused in the sett
             ws.setup.file = HOME.clone()
             save("hotkey = \"ctrl+`\"\n")
             ws.reload_settings(mut sh, 1)
-            assert ws.setup.trouble.is_empty() && ws.panes[0].notice == "The hotkey ctrl+` could not be taken, try another one"
+            assert ws.setup.trouble.is_empty() && ws.panes[0].notice.contains(if on_mac() || on_windows() { "The hotkey ctrl+` could not be taken" } else { "does not work on Linux" })
             save("hotkey = \"ctrl+\"\n")
             ws.reload_settings(mut sh, 1)
             assert ws.panes[0].notice.contains("unknown key") && ws.setup.settings.hotkey == "ctrl+`"

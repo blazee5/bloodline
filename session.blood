@@ -28,8 +28,8 @@ pub struct Saved {
 
 pub fn session_file(cfg: LaunchConfig) -> str needs { std.sys.Env } {
     let one_off = cfg.program is .Some(_) || cfg.demo || cfg.screenshot is .Some(_) || !cfg.cwd.is_empty()
-    let home = std.sys.Env.var("HOME") ?? ""
-    if one_off || home.is_empty() { "" } else { "$home/Library/Application Support/bloodline/session.json" }
+    let dir = state_dir()
+    if one_off || dir.is_empty() { "" } else { "$dir/session.json" }
 }
 
 pub fn hold_session(file: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs, std.sys.Stdio } {

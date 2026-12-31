@@ -45,9 +45,8 @@ test "only shells started for typing get the hooks" {
     assert known_shell("/bin/zsh", ["-f"]) is .None && known_shell("/bin/bash", ["-c", "ls"]) is .None && known_shell("/bin/sh", []) is .None && known_shell("", []) is .None
     provide { std.sys.Host } {
         provide { std.sys.MemFs } {
-            let home = std.sys.Env.var("HOME") ?? ""
             let (args, env) = shell_setup("/bin/bash", ["-l"], SIGNAL)
-            let file = "$home/Library/Caches/bloodline/bash/startup.bash"
+            let file = "${cache_dir()}/bash/startup.bash"
             assert args == ["--rcfile", file.clone(), "-i"] && env == [("TERM_SIGNAL_ID", SIGNAL), ("TERM_LOGIN", "1")]
             let startup = std.sys.Fs.read_text(file)?
             assert startup.contains("133;A") && startup.starts_with(BASH_HEAD)
@@ -132,11 +131,11 @@ test "blocks that are on are not turned on again" {
         defer close_hub(move link)
         let ws = guest_ws(link, mut sh)?
         learned(mut ws, "$PLAIN$PROMPT_A", 1)
-        assert ws.shortcut(key('e', CMD | SHIFT), link, mut sh, 1) && ws.panes[0].outbox.is_empty() && ws.panes[0].notice == ALREADY_ON
+        assert ws.shortcut(key('e', CMD | SHIFT), link, mut sh, 1) && ws.panes[0].outbox.is_empty() && ws.panes[0].notice == already_on()
         assert ws.shortcut(key('e', CMD | SHIFT), link, mut sh, 1) && asks(mut ws)
         ws.panes[0].waking = .None
         learned(mut ws, "docker run -it x$ENTERED$RUN_C", 1)
-        assert ws.shortcut(key('e', CMD | SHIFT), link, mut sh, 1) && ws.panes[0].outbox.is_empty() && ws.panes[0].notice == "Press ⇧⌘E at the prompt of the shell"
+        assert ws.shortcut(key('e', CMD | SHIFT), link, mut sh, 1) && ws.panes[0].outbox.is_empty() && ws.panes[0].notice == "Press ${key_label('e', CMD | SHIFT)} at the prompt of the shell"
         learned(mut ws, "Password: ", 1)
         ws.panes[0].state.set_password_input(true)
         assert ws.shortcut(key('e', CMD | SHIFT), link, mut sh, 1) && ws.panes[0].outbox.is_empty()
@@ -151,7 +150,7 @@ test "blocks that are on are not turned on again" {
     }
 }
 
-priv fn arrives(mut ws: Workspace, link: view Mutex<Hub>, text: str, now: u64) needs { ui.terminal.KittyTransferSys } {
+priv fn arrives(mut ws: Workspace, link: view Mutex<Hub>, text: str, now: u64) needs { ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc } {
     ws.panes[0].rx.push_str(text)
     let _ = ws.panes[0].pump(link, ws.limits, now)
     learned(mut ws, "", now)
@@ -366,7 +365,7 @@ test "the way to turn blocks on is shown once, when a shell is opened inside" {
         assert ws.panes[0].notice.is_empty()
         learned(mut ws, "$END_OK$PROMPT_A${NEAR}ssh box$ENTERED$RUN_C", 1)
         ws.announce(1)
-        assert ws.panes[0].notice.starts_with("⇧⌘E")
+        assert ws.panes[0].notice.starts_with(key_label('e', CMD | SHIFT))
         ws.panes[0].notice = ""
         learned(mut ws, "$END_OK${PROMPT_A}ssh box$ENTERED${told}ssh%20box\x07$RUN_C", 1)
         ws.announce(1)

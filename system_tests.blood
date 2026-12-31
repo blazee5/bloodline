@@ -1,0 +1,60 @@
+namespace bloodline
+
+test "every shortcut of the Mac has its own keys on Linux and Windows, and they lead back to it" {
+    let seen: Map<str, str> = Map.new()
+    let odd: Vec<str> = []
+    let letters: [u8] = "abcdefghijklmnopqrstuvwxyz"
+    let arrows: Vec<i32> = [ui.engine.HOST_KEY_LEFT, ui.engine.HOST_KEY_RIGHT, ui.engine.HOST_KEY_UP, ui.engine.HOST_KEY_DOWN]
+    let sides: Vec<i32> = [ui.engine.HOST_KEY_LEFT, ui.engine.HOST_KEY_RIGHT, ui.engine.HOST_KEY_BACKSPACE, ui.engine.HOST_KEY_DELETE]
+    let signs: Vec<i32> = ['[', ']', ui.engine.HOST_KEY_UP, ui.engine.HOST_KEY_DOWN, ui.engine.HOST_KEY_ENTER]
+    let sizes: Vec<i32> = ['=', '-', '0', ',', ui.engine.HOST_KEY_BACKSPACE, ui.engine.HOST_KEY_DELETE]
+    for mods in [CMD, CMD | SHIFT] {
+        for letter in letters { odd.push(round(letter.to_i32(), mods, mut seen)) }
+        for key in signs { odd.push(round(key, mods, mut seen)) }
+    }
+    for key in sizes { odd.push(round(key, CMD, mut seen)) }
+    for key in arrows { odd.push(round(key, CMD | OPT, mut seen)) }
+    odd.push(round('i', CMD | OPT, mut seen))
+    for key in sides { odd.push(round(key, OPT, mut seen)) }
+    assert std.text.join(odd, "") == ""
+}
+
+priv fn round(code: i32, mods: u32, mut seen: Map<str, str>) -> str {
+    let want = mac_label(code, mods)
+    let (key, bits) = pc_chord(code, mods)
+    let taken = pc_label(key, bits)
+    if seen.get_cloned(taken) is .Some(other) { return "$taken is $other and $want; " }
+    let back = pc_keys(key, vt.KeyMods { ctrl: (bits & 1) != 0, shift: (bits & SHIFT) != 0, alt: (bits & OPT) != 0 })
+    let found = mac_label(back.0, (if back.1.super_key { CMD } else { 0 }) | (if back.1.shift { SHIFT } else { 0 }) | (if back.1.alt { OPT } else { 0 }) | (if back.1.ctrl { CTRL } else { 0 }))
+    seen.insert(taken.clone(), want.clone())
+    if found == want { "" } else { "$taken gives $found, not $want; " }
+}
+
+test "keys that programs need stay theirs on Linux and Windows" {
+    let letters: Vec<i32> = ['c', 'd', 'z', 'r', 'w', 'l', 'a', 'e', 'k', 'u']
+    for code in letters {
+        let raw = vt.KeyMods { ctrl: true }
+        assert pc_keys(code, raw) == (code, raw) && pc_chord(code, CTRL) == (code, 1)
+    }
+    let others: Vec<(i32, vt.KeyMods)> = [('x', vt.KeyMods { ctrl: true, alt: true }), ('b', vt.KeyMods { alt: true }), (ui.engine.HOST_KEY_UP, vt.KeyMods { shift: true })]
+    for (code, raw) in others { assert pc_keys(code, raw) == (code, raw) }
+    assert pc_label('t', 1 | SHIFT) == "Ctrl+Shift+T" && pc_label(ui.engine.HOST_KEY_F11, 0) == "F11"
+}
+
+test "PowerShell gets its hooks from a file and keeps its own arguments" {
+    assert known_shell("pwsh", ["-NoLogo"]) is .Some(.PowerShell) && known_shell("/usr/bin/pwsh", []) is .Some(.PowerShell)
+    assert known_shell("pwsh", ["-Command", "ls"]) is .None && known_shell("pwsh", ["-NoProfile"]) is .None
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs } {
+            let (args, env) = shell_setup("pwsh", ["-NoLogo"], "bloodline-id")
+            assert args.len() == 4 && args[0] == "-NoLogo" && args[1] == "-NoExit" && args[2] == "-Command" && args[3].contains("startup.ps1")
+            assert env == [("TERM_SIGNAL_ID", "bloodline-id")]
+            let script = std.sys.Fs.read_text("${cache_dir()}/powershell/startup.ps1")?
+            assert script.contains("133;A") && script.contains("edit=2") && script.contains("__blood_term_prev_enter_fn")
+        }
+    }
+}
+
+test "the history of PowerShell is one command per line, longer ones go on after a backtick" {
+    assert parse_lines(std.bytes.of_str("ls\r\nGet-ChildItem |`\n  Select-Object Name\n\necho привет\n").view_of()) == ["ls", "Get-ChildItem |\n  Select-Object Name", "echo привет"]
+}

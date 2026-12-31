@@ -90,7 +90,7 @@ priv fn Panel.step_by(mut p: Panel, back: bool, rows: u64) {
 }
 
 pub fn Panel.menu_press(mut p: Panel, ev: ui.engine.HostEvent, rows: u64) -> PanelStep {
-    let mods = ui.terminal.mods_from_host(ev.mods)
+    let mods = mac_mods(ev)
     if mods.super_key || mods.alt { return .Leave }
     if mods.ctrl {
         match ev.a | 32 {

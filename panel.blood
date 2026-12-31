@@ -22,10 +22,6 @@ pub const CLEAR_LINE: str = "\x1b[24;8~"
 priv const LINES_NS: u64 = 250_000_000
 priv const FILL_MAX: u64 = 16_000
 pub const NOT_READY: str = "The shell cannot take it now, the command is on the clipboard"
-priv const CMD: u32 = 1
-priv const SHIFT: u32 = 2
-priv const OPT: u32 = 4
-priv const CTRL: u32 = 8
 
 @derive(Copy, Eq, Show)
 pub enum PanelKind {
@@ -145,22 +141,6 @@ pub fn actions(setup: Setup) -> Vec<Choice> {
     ]
     out.append_move(move fixed)
     for i in 0..setup.themes.len() { out.push(Choice { label: "Theme: ${setup.themes[i].label}", act: .Theme(i) }) }
-    out
-}
-
-pub fn key_label(code: i32, mods: u32) -> str {
-    let out = ""
-    if (mods & CTRL) != 0 { out.push("⌃") }
-    if (mods & OPT) != 0 { out.push("⌥") }
-    if (mods & SHIFT) != 0 { out.push("⇧") }
-    if (mods & CMD) != 0 { out.push("⌘") }
-    if code == ui.engine.HOST_KEY_ENTER {
-        out.push("↩")
-    } else if code == ui.engine.HOST_KEY_UP {
-        out.push("↑")
-    } else {
-        out.push(std.text.from_scalar((if code >= 'a' && code <= 'z' { code - 32 } else { code }).to_u32()))
-    }
     out
 }
 
@@ -318,7 +298,7 @@ pub fn Panel.step(mut p: Panel, ev: ui.engine.HostEvent, ime: str, x: f32, y: f3
         let on_row = inside && row >= 0.0 && p.top + row.to_u64() < std.num.min(p.hits.len(), p.top + r.rows)
         if on_row { p.at = p.top + row.to_u64() }
         if ev.kind == ui.engine.EV_MOVE { return .Stay }
-        let mods = ui.terminal.mods_from_host(ev.mods)
+        let mods = mac_mods(ev)
         let on_preview = x >= r.x && x < r.x + r.w && y >= r.y + r.h && y < r.y + r.h + r.below
         return if on_preview { .Stay } else if !inside { .Close } else if on_row && ui.engine.button_from_mods(ev.mods) is .Left { .Choose { run: mods.super_key } } else { .Stay }
     }
@@ -355,7 +335,7 @@ priv fn readline_key(a: i32) -> i32 {
 }
 
 priv fn Panel.press(mut p: Panel, ev: ui.engine.HostEvent, rows: u64) -> PanelStep {
-    let mods = ui.terminal.mods_from_host(ev.mods)
+    let mods = mac_mods(ev)
     let own: i32 = match p.kind {
         .Actions => 'p'
         .History => 'r'
@@ -529,7 +509,7 @@ pub fn Workspace.choose(mut ws: Workspace, pane: u64, choice: Choice, run: bool,
     match choice.act {
         .Theme(at) => ws.pick_theme(ws.setup.themes[at].clone(), mut sh, now)
         .Key { code, mods } => {
-            let press = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: code, b: 0, t_ns: now }
+            let press = ui.engine.HostEvent { t_ns: now, ..chord(code, mods) }
             if ws.shortcut(press, link, mut sh, now) { return }
             ws.mirror(press, "", now)
             if ws.active_index() is .Some(i) && !ws.panes[i].edit_key(press, "", now) && mods == CMD && (code == 'f' || code == 'v') { ws.panes[i].key(press, ws.x, ws.y, "", now) }
