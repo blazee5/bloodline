@@ -105,7 +105,6 @@ jobs:
           $exe = Get-ChildItem "$env:RUNNER_TEMP\blood" -Recurse -Filter blood.exe | Select-Object -First 1
           $exe.DirectoryName | Out-File -Append $env:GITHUB_PATH
           'C:\Program Files\LLVM\bin' | Out-File -Append $env:GITHUB_PATH
-          'CCC_OVERRIDE_OPTIONS=#+-D__INTRIN_H' | Out-File -Append $env:GITHUB_ENV
       - run: blood check
       - name: Build
         shell: pwsh
@@ -115,7 +114,9 @@ jobs:
         shell: pwsh
         run: ./.github/look.ps1
       - name: Tests
-        run: blood test
+        if: always()
+        shell: pwsh
+        run: ./app/windows.ps1 -Test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

@@ -464,7 +464,7 @@ pub fn main() -> u8 {
             let from_shell = join_console()
             let cfg = parse_args(std.os.args().view_of())?
             if cfg.help || cfg.version {
-                std.sys.Stdio.write_out(if cfg.help { usage_text() } else { "bloodline $VERSION\n" })?
+                std.sys.Stdio.write_out(if cfg.help { "${usage_text()}\n" } else { "bloodline $VERSION\n" })?
                 0
             } else {
                 leave_console()

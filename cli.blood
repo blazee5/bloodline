@@ -226,7 +226,7 @@ pub fn usage_text() -> str {
       saved commands, your own themes. A saved change applies when you come back to the window. Options
       on the command line go before the file.
       Blocks work in zsh, bash, fish and PowerShell. In a shell opened inside another one, on another
-      machine too, press ${key_label('e', CMD | SHIFT)} at its prompt: Bloodline types one line there and sends
+      machine too, press ${if on_mac() { "Cmd+Shift+E" } else { "Ctrl+Shift+Alt+E" }} at its prompt: Bloodline types one line there and sends
       the hooks. No files are made on that side, only its zsh may keep the line in its
       history. If blocks are on there already, a second press sends the hooks again.
       The mouse, keys for editing and the menu of completions work in the zsh command line only,
