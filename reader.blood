@@ -1,4 +1,4 @@
-namespace term
+namespace bloodline
 
 priv const READ_CAP: u64 = 65_536
 priv const BACKLOG_MAX: u64 = 4_194_304
@@ -215,7 +215,7 @@ priv fn read_loop(host: u64, link: view Mutex<Hub>) needs { HostWake, std.sys.Po
         serve(host, link, mut poller)?
         std.sys.Poll.close(mut poller)?
     } catch {
-        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("term: pty reader stopped: ${std.text.show(kind)}")
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("bloodline: pty reader stopped: ${std.text.show(kind)}")
     }
     link.with { mut h =>
         h.down = true

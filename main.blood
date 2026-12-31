@@ -1,4 +1,4 @@
-namespace term
+namespace bloodline
 
 priv const FIRST_BYTES: u64 = 8_192
 priv const COLS: f32 = 100.0
@@ -17,7 +17,7 @@ priv fn open_target(target: ui.terminal.LinkTarget) needs { ui.desktop.Host, std
             .File { path, .. } => ui.desktop.reveal_file(path)?
         }
     } catch {
-        e => std.sys.Stdio.eprintln("term: cannot open link: $e")
+        e => std.sys.Stdio.eprintln("bloodline: cannot open link: $e")
     }
 }
 
@@ -25,8 +25,8 @@ priv fn open_text(file: str) needs { std.sys.Process, std.sys.Stdio } {
     let command = std.sys.command("/usr/bin/open")
     command.args = ["-t", file.clone()]
     try { let _ = std.sys.Process.run(command)? } catch {
-        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("term: cannot open $file: ${std.text.show(kind)}")
-        std.sys.Nonzero { .. } => std.sys.Stdio.eprintln("term: cannot open $file")
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("bloodline: cannot open $file: ${std.text.show(kind)}")
+        std.sys.Nonzero { .. } => std.sys.Stdio.eprintln("bloodline: cannot open $file")
     }
 }
 
@@ -366,7 +366,7 @@ priv fn capture(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, l
 
 priv fn run(cfg: LaunchConfig) -> u8 needs { AppKit, ui.WindowHost, ui.desktop.Host, ui.terminal.KittyTransferSys, HostWake, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, CliError } {
     let setup = read_setup(settings_file())
-    if !setup.trouble.is_empty() { std.sys.Stdio.eprintln("term: ${setup.trouble}") }
+    if !setup.trouble.is_empty() { std.sys.Stdio.eprintln("bloodline: ${setup.trouble}") }
     let name = if cfg.theme.is_empty() { setup.settings.theme.clone() } else { cfg.theme.clone() }
     let theme = if name.is_empty() { setup.themes[0].clone() } else { find_theme(setup.themes.view_of(), name) ?? fail CliError { message: unknown_theme(name, setup.themes.view_of()) } }
     let pt = cfg.font_pt ?? setup.settings.font_size ?? DEFAULT_FONT_PT
@@ -384,7 +384,7 @@ priv fn run(cfg: LaunchConfig) -> u8 needs { AppKit, ui.WindowHost, ui.desktop.H
     let base = ui.terminal.CellMetrics.default_mono()
     let sh = ui.Window.open(cfg.width_pt ?? COLS * base.cell_w, cfg.height_pt ?? ROWS * base.cell_h, cfg.title, theme.window_theme(), mode)
     if !sh.is_open() {
-        std.sys.Stdio.eprintln("term: cannot open a window")
+        std.sys.Stdio.eprintln("bloodline: cannot open a window")
         return 1
     }
     defer sh.close()
@@ -436,7 +436,7 @@ priv fn run(cfg: LaunchConfig) -> u8 needs { AppKit, ui.WindowHost, ui.desktop.H
         let reader = fork { read_loop(host, link) }
         if cfg.screenshot is .Some(path) {
             if !capture(mut sh, mut scene, mut ws, link, path) {
-                std.sys.Stdio.eprintln("term: cannot write $path")
+                std.sys.Stdio.eprintln("bloodline: cannot write $path")
                 code = 1
             }
         } else {
@@ -469,18 +469,18 @@ pub fn main() -> u8 {
         try {
             let cfg = parse_args(std.os.args().view_of())?
             if cfg.help || cfg.version {
-                std.sys.Stdio.write_out(if cfg.help { usage_text() } else { "term $VERSION\n" })?
+                std.sys.Stdio.write_out(if cfg.help { usage_text() } else { "bloodline $VERSION\n" })?
                 0
             } else {
                 run(cfg)?
             }
         } catch {
             CliError { message } => {
-                std.sys.Stdio.eprintln("term: $message")
+                std.sys.Stdio.eprintln("bloodline: $message")
                 2
             }
             std.sys.IoError { path, kind } => {
-                std.sys.Stdio.eprintln("term: $path: ${std.text.show(kind)}")
+                std.sys.Stdio.eprintln("bloodline: $path: ${std.text.show(kind)}")
                 1
             }
         }

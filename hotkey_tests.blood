@@ -1,4 +1,4 @@
-namespace term
+namespace bloodline
 
 priv fn read_key(text: str) -> str {
     let found = parse_hotkey(text) catch { CliError { message } => return message }

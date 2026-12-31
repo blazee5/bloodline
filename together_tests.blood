@@ -1,4 +1,4 @@
-namespace term
+namespace bloodline
 
 priv fn trio(link: view Mutex<Hub>, mut sh: ui.Window) -> Workspace needs { ui.WindowHost, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
     let ws = open_ws(link, "sleep 60", mut sh)?

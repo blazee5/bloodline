@@ -1,4 +1,4 @@
-namespace term
+namespace bloodline
 
 priv const NOTE_ID: str = "pane-"
 priv const NOTE_CHARS: u64 = 80
@@ -16,7 +16,7 @@ pub fn Workspace.announce(mut ws: Workspace, now: u64) needs { ui.desktop.Host, 
         match sent {
             .Ok(_) => { ws.noted = true }
             .Err(e) => {
-                if !ws.badged { std.sys.Stdio.eprintln("term: no notification, the Dock icon gets a mark: $e") }
+                if !ws.badged { std.sys.Stdio.eprintln("bloodline: no notification, the Dock icon gets a mark: $e") }
                 ws.set_badge(.Some("•"))
             }
         }
@@ -40,13 +40,13 @@ priv fn TermPane.ended_note(p: TermPane, run: Run) -> ui.desktop.Notification {
 
 priv fn Workspace.set_badge(mut ws: Workspace, label: Option<str>) needs { ui.desktop.Host, std.sys.Stdio } {
     ws.badged = label is .Some(_)
-    ui.desktop.set_dock_badge(label) catch { e => std.sys.Stdio.eprintln("term: no mark on the Dock icon: $e") }
+    ui.desktop.set_dock_badge(label) catch { e => std.sys.Stdio.eprintln("bloodline: no mark on the Dock icon: $e") }
 }
 
 priv fn clicked_note() -> Option<u64> needs { ui.desktop.Host, std.sys.Stdio } {
     let clicked = ui.desktop.poll_notification_click() catch {
         e => {
-            std.sys.Stdio.eprintln("term: a notification click was lost: $e")
+            std.sys.Stdio.eprintln("bloodline: a notification click was lost: $e")
             return .None
         }
     }

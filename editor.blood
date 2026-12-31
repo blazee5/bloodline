@@ -1,4 +1,4 @@
-namespace term
+namespace bloodline
 
 priv const TAB_COLS: u64 = 8
 pub const ASK_WAIT_NS: u64 = 1_000_000_000

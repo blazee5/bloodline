@@ -1,6 +1,6 @@
-namespace term
+namespace bloodline
 
-priv const FILE: str = "/home/term/session.json"
+priv const FILE: str = "/home/bloodline/session.json"
 
 priv fn kept() -> bool needs { std.sys.Fs } { std.sys.Fs.exists(FILE) catch { std.sys.IoError { .. } => false } }
 
@@ -93,7 +93,7 @@ test "damaged tabs are not opened" {
         assert ws.next_id == 10 && ws.tabs[0].active_pane == 7 && ws.active_tab == 1
         ws.destroy(mut sh)
         provide { std.sys.MemFs } {
-            std.sys.Fs.make_dir_all("/home/term")?
+            std.sys.Fs.make_dir_all("/home/bloodline")?
             assert read_session(FILE) == Saved {}
             for text in ["", "{", "[]", "{\"tabs\":[{\"root\":7}]}", "{\"tabs\":1}"] {
                 std.sys.write_text(FILE, text)?
@@ -117,7 +117,7 @@ test "tabs are saved a second after a change and only when something changed" {
         defer close_hub(move link)
         let ws = two_tabs(link, mut sh)?
         provide { std.sys.MemFs } {
-            let made = try { std.sys.Fs.make_dir_all("/home/term")? }
+            let made = try { std.sys.Fs.make_dir_all("/home/bloodline")? }
             ws.keep(5)
             assert made is .Ok(_) && ws.keep_at == 0
             ws.session = FILE
@@ -149,7 +149,7 @@ test "tabs are saved a second after a change and only when something changed" {
 
 test "only the first window keeps the tabs, and a window opened for one thing never does" {
     provide { std.sys.Host } {
-        let home = std.r#test.TempDir.with_prefix("term-session")?
+        let home = std.r#test.TempDir.with_prefix("bloodline-session")?
         defer std.r#test.TempDir.close_quiet(move home)
         let file = home.join("a/b/session.json")?
         let first = hold_session(file)
@@ -167,7 +167,7 @@ test "only the first window keeps the tabs, and a window opened for one thing ne
     let env: std.sys.EnvMap = std.sys.EnvMap.from([("HOME", "/Users/me")])?
     let bare: std.sys.EnvMap = std.sys.EnvMap.from([("PWD", "/")])?
     provide { std.sys.Env.Fixed(move env) } {
-        assert session_file(LaunchConfig {}) == "/Users/me/Library/Application Support/term/session.json"
+        assert session_file(LaunchConfig {}) == "/Users/me/Library/Application Support/bloodline/session.json"
         let one_off: Vec<Vec<str>> = [["-d", "/tmp"], ["ls"], ["--demo"], ["--headless-screenshot", "a.png"]]
         for argv in one_off { assert session_file(parse_args(argv.view_of())?).is_empty() }
         assert !session_file(parse_args(["--fresh", "--hold"])?).is_empty() && parse_args(["--fresh"])?.fresh

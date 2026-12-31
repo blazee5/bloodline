@@ -1,4 +1,4 @@
-namespace term
+namespace bloodline
 
 pub const TAB_BAR_H: f32 = 38.0
 priv const BAR_LEFT: f32 = 80.0

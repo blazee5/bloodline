@@ -1,4 +1,4 @@
-namespace term
+namespace bloodline
 
 priv fn long_log() -> str {
     let out = "${PROMPT_A}log$RUN_C"

@@ -1,6 +1,6 @@
-namespace term
+namespace bloodline
 
-priv const HOME: str = "/home/me/.config/term/settings.toml"
+priv const HOME: str = "/home/me/.config/bloodline/settings.toml"
 
 priv fn read(text: str) -> Settings {
     let setup = parse_settings(HOME, text) catch { CliError { message } => return Settings { font: message.clone() } }
@@ -30,7 +30,7 @@ priv fn on_disk() -> str needs { std.sys.Fs } {
 
 priv fn save(text: str) needs { std.sys.Fs } {
     let done = try {
-        std.sys.Fs.make_dir_all("/home/me/.config/term")?
+        std.sys.Fs.make_dir_all("/home/me/.config/bloodline")?
         std.sys.write_text(HOME, text)?
     }
     assert done is .Ok(_)
@@ -250,7 +250,7 @@ test "a theme picked in the window is written to the file and nothing else in it
             starts(mut ws, mut sh)
             ws.setup.file = HOME
             ws.on_event(key('t', CMD | SHIFT), link, mut sh, 1)
-            assert ws.theme.key == "catppuccin-mocha" && read(on_disk()) == Settings { theme: "catppuccin-mocha" } && on_disk().contains("# Settings of term")
+            assert ws.theme.key == "catppuccin-mocha" && read(on_disk()) == Settings { theme: "catppuccin-mocha" } && on_disk().contains("# Settings of Bloodline")
             save("# mine\nfont-size = 14 # big\n\n[[commands]]\nrun = \"ls\" # list\n")
             come_back(mut ws, link, mut sh)
             ws.on_event(key('p', CMD), link, mut sh, 1)
@@ -358,7 +358,7 @@ test "saving keeps a linked file linked and its rights as they were" {
         let sh = ui.Window.headless(.Dark)
         let link = open_hub()?
         defer close_hub(move link)
-        let home = std.r#test.TempDir.with_prefix("term-settings")?
+        let home = std.r#test.TempDir.with_prefix("bloodline-settings")?
         defer std.r#test.TempDir.close_quiet(move home)
         let real = home.join("dotfiles.toml")?
         let file = home.join("settings.toml")?

@@ -1,4 +1,4 @@
-namespace term
+namespace bloodline
 
 priv const GUEST: str = "guest-1"
 priv const PLAIN: str = "\x1b]3008;start=$GUEST;edit=2\x07"
@@ -47,7 +47,7 @@ test "only shells started for typing get the hooks" {
         provide { std.sys.MemFs } {
             let home = std.sys.Env.var("HOME") ?? ""
             let (args, env) = shell_setup("/bin/bash", ["-l"], SIGNAL)
-            let file = "$home/Library/Caches/term/bash/startup.bash"
+            let file = "$home/Library/Caches/bloodline/bash/startup.bash"
             assert args == ["--rcfile", file.clone(), "-i"] && env == [("TERM_SIGNAL_ID", SIGNAL), ("TERM_LOGIN", "1")]
             let startup = std.sys.Fs.read_text(file)?
             assert startup.contains("133;A") && startup.starts_with(BASH_HEAD)
@@ -384,7 +384,7 @@ test "a real bash has blocks, and so do a zsh and a bash opened inside it" {
         let sh = ui.Window.headless(.Dark)
         let link = open_hub()?
         defer close_hub(move link)
-        let home = std.r#test.TempDir.with_prefix("term-bash")?
+        let home = std.r#test.TempDir.with_prefix("bloodline-bash")?
         defer std.r#test.TempDir.close_quiet(move home)
         let own = home.path()
         let file = home.join("startup.bash")?

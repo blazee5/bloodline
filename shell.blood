@@ -1,4 +1,4 @@
-namespace term
+namespace bloodline
 
 priv const ZSH_HEAD: str = r##"if [[ -n "${TERM_ZDOTDIR+x}" ]]; then
     export ZDOTDIR="$TERM_ZDOTDIR"
@@ -421,7 +421,7 @@ priv fn put_startup(file: str, want: str) -> bool needs { std.sys.Fs, std.sys.St
         let have = if std.sys.Fs.exists(file)? { std.sys.Fs.read_text(file)? } else { "" }
         if have == want { return true }
         if !have.is_empty() && !have.starts_with(first) {
-            std.sys.Stdio.eprintln("term: command blocks are off, $file was not written by term")
+            std.sys.Stdio.eprintln("bloodline: command blocks are off, $file was not written by Bloodline")
             return false
         }
         std.sys.Fs.make_dir_all(std.path.parent(file) catch { std.NotFound {} => "/" })?
@@ -433,7 +433,7 @@ priv fn put_startup(file: str, want: str) -> bool needs { std.sys.Fs, std.sys.St
             false
         }
         std.Malformed { .. } => {
-            std.sys.Stdio.eprintln("term: command blocks are off, $file is not text")
+            std.sys.Stdio.eprintln("bloodline: command blocks are off, $file is not text")
             false
         }
     }
@@ -442,11 +442,11 @@ priv fn put_startup(file: str, want: str) -> bool needs { std.sys.Fs, std.sys.St
 pub fn fresh_signal_id() -> str needs { std.sys.Random, std.sys.Stdio } {
     let raw = std.sys.Random.bytes(16) catch {
         e => {
-            std.sys.Stdio.eprintln("term: command blocks are off, no random bytes: $e")
+            std.sys.Stdio.eprintln("bloodline: command blocks are off, no random bytes: $e")
             return ""
         }
     }
-    "term-${std.enc.hex_str(raw)}"
+    "bloodline-${std.enc.hex_str(raw)}"
 }
 
 pub fn shell_setup(program: str, args: [str], signal_id: str) -> (Vec<str>, Vec<(str, str)>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
@@ -454,7 +454,7 @@ pub fn shell_setup(program: str, args: [str], signal_id: str) -> (Vec<str>, Vec<
     let home = std.sys.Env.var("HOME") ?? ""
     if signal_id.is_empty() { return (same, []) }
     let .Some(shell) = known_shell(program, args) else { return (same, []) }
-    let dir = "$home/Library/Caches/term"
+    let dir = "$home/Library/Caches/bloodline"
     if shell is .Fish {
         same.push("-C")
         same.push("set -g __term_id $signal_id\n${fish_hooks()}")

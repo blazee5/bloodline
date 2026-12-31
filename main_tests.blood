@@ -1,4 +1,4 @@
-namespace term
+namespace bloodline
 
 priv fn feed_of(h: Hub, id: u64) -> str {
     for f in h.feeds {
@@ -525,7 +525,7 @@ test "a real zsh with a prompt theme reports each command once and in full" {
         let sh = ui.Window.headless(.Dark)
         let link = open_hub()?
         defer close_hub(move link)
-        let home = std.r#test.TempDir.with_prefix("term-zsh")?
+        let home = std.r#test.TempDir.with_prefix("bloodline-zsh")?
         defer std.r#test.TempDir.close_quiet(move home)
         let (own, hooks) = (home.join("own")?, home.join("hooks")?)
         std.sys.Fs.make_dir_all(own)?
@@ -756,7 +756,7 @@ test "zsh history gives back every command as typed" {
 
 test "only the end of a huge history is read and a missing or odd file is refused" {
     provide { std.sys.Host } {
-        let home = std.r#test.TempDir.with_prefix("term-history")?
+        let home = std.r#test.TempDir.with_prefix("bloodline-history")?
         defer std.r#test.TempDir.close_quiet(move home)
         let file = home.join("h")?
         let text = "first\n"
@@ -822,7 +822,7 @@ test "history search starts from the typed line and puts the chosen command ther
         let sh = ui.Window.headless(.Dark)
         let link = open_hub()?
         defer close_hub(move link)
-        let home = std.r#test.TempDir.with_prefix("term-history")?
+        let home = std.r#test.TempDir.with_prefix("bloodline-history")?
         defer std.r#test.TempDir.close_quiet(move home)
         let file = home.join("h")?
         std.sys.write_text(file, "git push\nmake\ngit pull\necho a\\\nb\n")?

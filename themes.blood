@@ -1,4 +1,4 @@
-namespace term
+namespace bloodline
 
 @derive(Copy, Eq, Hash, Show)
 pub enum ThemePreset {

@@ -1,4 +1,4 @@
-namespace term
+namespace bloodline
 
 @derive(Eq, Show, std.Json)
 @std.Json(rename_all: "kebab-case", deny_unknown_fields)
@@ -51,7 +51,7 @@ pub struct Setup {
 
 pub fn settings_template() -> str {
     """
-    # Settings of term. Changes apply as soon as you come back to its window.
+    # Settings of Bloodline. Changes apply as soon as you come back to its window.
     # Take the "#" away from a line to use it.
 
     # theme = "blood-dark"    # blood-dark, catppuccin-mocha, tokyo-night, gruvbox-dark, light or your own
@@ -59,7 +59,7 @@ pub fn settings_template() -> str {
     # font-size = 13
     # restore-tabs = true
     # tabs = "left"           # "top" or "left", Cmd+Shift+L changes it too
-    # hotkey = "ctrl+`"       # shows and hides term from any app: cmd, ctrl, opt, shift and a key
+    # hotkey = "ctrl+`"       # shows and hides Bloodline from any app: cmd, ctrl, opt, shift and a key
     # notify-after = 10       # seconds a command has to run, 0 is never
     # completion-menu = true  # Tab opens a menu in zsh, false leaves Tab to zsh
 
@@ -83,7 +83,7 @@ pub fn settings_template() -> str {
 
 pub fn settings_file() -> str needs { std.sys.Env } {
     let home = std.sys.Env.var("HOME") ?? ""
-    if home.is_empty() { "" } else { "$home/.config/term/settings.toml" }
+    if home.is_empty() { "" } else { "$home/.config/bloodline/settings.toml" }
 }
 
 pub fn parse_settings(file: str, text: str) -> Setup fails { CliError } {

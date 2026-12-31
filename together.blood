@@ -1,4 +1,4 @@
-namespace term
+namespace bloodline
 
 pub fn Workspace.types_together(ws: Workspace) -> bool {
     ws.active_tab < ws.tabs.len() && ws.tabs[ws.active_tab].together && ws.tabs[ws.active_tab].panes.len() > 1

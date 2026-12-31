@@ -3,17 +3,17 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDisplayName</key>
-    <string>Term</string>
+    <string>Bloodline</string>
     <key>CFBundleExecutable</key>
-    <string>term</string>
+    <string>bloodline</string>
     <key>CFBundleIconFile</key>
     <string>icon</string>
     <key>CFBundleIdentifier</key>
-    <string>local.blood.term</string>
+    <string>io.github.blazee5.bloodline</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Term</string>
+    <string>Bloodline</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -27,10 +27,10 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSAppleEventsUsageDescription</key>
-    <string>A program running in Term wants to control another app.</string>
+    <string>A program running in Bloodline wants to control another app.</string>
     <key>NSCameraUsageDescription</key>
-    <string>A program running in Term wants to use the camera.</string>
+    <string>A program running in Bloodline wants to use the camera.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>A program running in Term wants to use the microphone.</string>
+    <string>A program running in Bloodline wants to use the microphone.</string>
 </dict>
 </plist>

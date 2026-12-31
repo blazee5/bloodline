@@ -1,4 +1,4 @@
-namespace term
+namespace bloodline
 
 priv const MIN_SPLIT: f32 = 40.0
 pub const MIN_WIN_W: f32 = 480.0
@@ -163,7 +163,7 @@ pub fn bind_faces(mut sh: ui.Window, family: str) -> Faces needs { ui.WindowHost
                 bold_italic: bind_face(mut sh, ui.FACE_USER + 2, ["$family-BoldItalic"], 0, regular)
             }
         }
-        std.sys.Stdio.eprintln("term: font '$family' not found, using the default")
+        std.sys.Stdio.eprintln("bloodline: font '$family' not found, using the default")
     }
     Faces {
         bold: bind_face(mut sh, ui.FACE_USER, ["SF Mono", "Menlo"], 3, ui.FACE_MONO)
@@ -303,7 +303,7 @@ pub fn Workspace.tab_bar_items(ws: Workspace) -> Vec<TabBarItem> {
 
 priv fn spawn_session(program: str, args: [str], cwd: str, grid: vt.GridSize, light: bool, extra: [(str, str)]) -> ui.terminal.LocalSession needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
     let env: Vec<(str, str)> = [
-        ("TERM_PROGRAM", "term"),
+        ("TERM_PROGRAM", "bloodline"),
         ("TERM_PROGRAM_VERSION", VERSION),
         ("COLORFGBG", if light { "0;15" } else { "15;0" }),
     ]

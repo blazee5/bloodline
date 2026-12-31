@@ -1,4 +1,4 @@
-namespace term
+namespace bloodline
 
 priv const KEEP_NS: u64 = 1_000_000_000
 priv const MAX_WIN: f32 = 8192.0
@@ -29,7 +29,7 @@ pub struct Saved {
 pub fn session_file(cfg: LaunchConfig) -> str needs { std.sys.Env } {
     let one_off = cfg.program is .Some(_) || cfg.demo || cfg.screenshot is .Some(_) || !cfg.cwd.is_empty()
     let home = std.sys.Env.var("HOME") ?? ""
-    if one_off || home.is_empty() { "" } else { "$home/Library/Application Support/term/session.json" }
+    if one_off || home.is_empty() { "" } else { "$home/Library/Application Support/bloodline/session.json" }
 }
 
 pub fn hold_session(file: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs, std.sys.Stdio } {
@@ -38,7 +38,7 @@ pub fn hold_session(file: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs, st
         std.sys.Fs.try_lock_path(file)?
     } catch {
         std.sys.IoError { path, kind } => {
-            std.sys.Stdio.eprintln("term: tabs are not kept, $path: ${std.text.show(kind)}")
+            std.sys.Stdio.eprintln("bloodline: tabs are not kept, $path: ${std.text.show(kind)}")
             .None
         }
     }
@@ -47,17 +47,17 @@ pub fn hold_session(file: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs, st
 pub fn read_session(file: str) -> Saved needs { std.sys.Fs, std.sys.Stdio } {
     let text = std.sys.Fs.read_text(file) catch {
         std.sys.IoError { kind, .. } => {
-            if !(kind is .NotFound) { std.sys.Stdio.eprintln("term: cannot read $file: ${std.text.show(kind)}") }
+            if !(kind is .NotFound) { std.sys.Stdio.eprintln("bloodline: cannot read $file: ${std.text.show(kind)}") }
             return Saved {}
         }
         std.Malformed { .. } => {
-            std.sys.Stdio.eprintln("term: $file is not text")
+            std.sys.Stdio.eprintln("bloodline: $file is not text")
             return Saved {}
         }
     }
     let saved = std.json.decode<Saved>(text) catch {
         e => {
-            std.sys.Stdio.eprintln("term: $file is damaged: $e")
+            std.sys.Stdio.eprintln("bloodline: $file is damaged: $e")
             return Saved {}
         }
     }
@@ -89,7 +89,7 @@ pub fn Workspace.save_session(mut ws: Workspace) needs { std.sys.Fs, std.sys.Std
     if text == ws.kept { return }
     std.sys.Fs.write_atomic(ws.session, text) catch {
         std.sys.IoError { path, kind } => {
-            std.sys.Stdio.eprintln("term: tabs are not kept, $path: ${std.text.show(kind)}")
+            std.sys.Stdio.eprintln("bloodline: tabs are not kept, $path: ${std.text.show(kind)}")
             return
         }
     }
@@ -128,7 +128,7 @@ priv fn Saved.folder(s: Saved, id: u64, other: str) -> str {
 
 pub fn Workspace.restore(mut ws: Workspace, link: view Mutex<Hub>, saved: Saved, now: u64) needs { pty.PtySys, std.os.Libc, std.sys.Stdio } {
     let .Some(last) = saved.last_id() else {
-        std.sys.Stdio.eprintln("term: the saved tabs are damaged, starting with a new one")
+        std.sys.Stdio.eprintln("bloodline: the saved tabs are damaged, starting with a new one")
         return
     }
     ws.next_id = last + 1

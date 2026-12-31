@@ -1,6 +1,6 @@
-namespace term
+namespace bloodline
 
-pub const VERSION: str = "0.11.1"
+pub const VERSION: str = "0.12.0"
 pub const DEFAULT_FONT: str = "SF Mono"
 pub const DEFAULT_FONT_PT: f32 = 13.0
 pub const MIN_FONT_PT: f32 = 9.0
@@ -19,7 +19,7 @@ pub struct LaunchConfig {
     pub theme: str = ""
     pub font_pt: Option<f32> = .None
     pub font_family: str = ""
-    pub title: str = "term"
+    pub title: str = "Bloodline"
     pub demo: bool = false
     pub hold: bool = false
     pub blocks: bool = true
@@ -117,10 +117,10 @@ pub fn locale_env() -> Vec<(str, str)> needs { std.sys.Env } {
 
 pub fn usage_text() -> str {
     """
-    term $VERSION, a fast native terminal written in Blood
+    Bloodline $VERSION, a fast native terminal written in Blood
 
     USAGE:
-      term [OPTIONS] [[--] COMMAND [ARGS...]]
+      bloodline [OPTIONS] [[--] COMMAND [ARGS...]]
 
     OPTIONS:
       -d, --cwd <DIR>                  Initial working directory
@@ -186,18 +186,18 @@ pub fn usage_text() -> str {
       Cmd+Q                  Quit
 
     NOTES:
-      Settings are in ~/.config/term/settings.toml: theme, font, font size, place of the tabs,
+      Settings are in ~/.config/bloodline/settings.toml: theme, font, font size, place of the tabs,
       saved commands, your own themes. A saved change applies when you come back to the window. Options
-      given to term go before the file.
+      on the command line go before the file.
       Blocks work in zsh, bash and fish. In a shell opened inside another one, on another
-      machine too, press Cmd+Shift+E at its prompt: term types one line there and sends
+      machine too, press Cmd+Shift+E at its prompt: Bloodline types one line there and sends
       the hooks. No files are made on that side, only its zsh may keep the line in its
       history. If blocks are on there already, a second press sends the hooks again.
       The mouse, Mac keys and the menu of completions work in the zsh command line only,
       completion-menu = false leaves Tab to zsh.
-      hotkey = "ctrl+`" in the settings makes a key that shows and hides term from any app.
+      hotkey = "ctrl+`" in the settings makes a key that shows and hides Bloodline from any app.
       A notification comes when a command of 10 seconds or more (notify-after) ends while the
-      window is not in front. That needs Term.app, the plain binary marks its Dock icon.
+      window is not in front. That needs Bloodline.app, the plain binary marks its Dock icon.
       The command stays at the top while its output is scrolled, click it to go there.
       Tabs, splits, their folders and the window size come back at the next start. Closing
       the last tab clears them. A second window, --cwd and COMMAND leave them alone,

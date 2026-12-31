@@ -1,4 +1,4 @@
-namespace term
+namespace bloodline
 
 pub const HOTKEY_ID: u32 = 1
 priv const KEYS: str = "a s d f h g z x c v § b q w e r y t 1 2 3 4 6 5 = 9 7 - 8 0 ] o u [ i p enter l j ' k ; \\ , / n m . tab space `"

@@ -1,4 +1,4 @@
-namespace term
+namespace bloodline
 
 priv fn told(text: str, cursor: u64, keys: str) -> str {
     let raw = ""
@@ -829,7 +829,7 @@ test "a real zsh line is edited with the mouse, the selection and undo, then run
         let sh = ui.Window.headless(.Dark)
         let link = open_hub()?
         defer close_hub(move link)
-        let home = std.r#test.TempDir.with_prefix("term-edit")?
+        let home = std.r#test.TempDir.with_prefix("bloodline-edit")?
         defer std.r#test.TempDir.close_quiet(move home)
         let (own, hooks) = (home.join("own")?, home.join("hooks")?)
         std.sys.Fs.make_dir_all(own)?

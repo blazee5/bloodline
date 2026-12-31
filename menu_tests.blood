@@ -1,4 +1,4 @@
-namespace term
+namespace bloodline
 
 priv const TAB: i32 = ui.engine.HOST_KEY_TAB
 priv const FOUND: str = "rows=-J|files|src%2F|README.md|sample file&-V|others|-a -- all|--long -- show%7Call&-J|files|Assets%2F|src%2F&"
@@ -430,7 +430,7 @@ test "a real zsh completes from the menu" {
         let sh = ui.Window.headless(.Dark)
         let link = open_hub()?
         defer close_hub(move link)
-        let home = std.r#test.TempDir.with_prefix("term-menu")?
+        let home = std.r#test.TempDir.with_prefix("bloodline-menu")?
         defer std.r#test.TempDir.close_quiet(move home)
         let (own, hooks) = (home.join("own")?, home.join("hooks")?)
         for name in ["with space", "within", "wide"] { std.sys.Fs.make_dir_all("$own/files/$name")? }
