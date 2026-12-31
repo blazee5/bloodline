@@ -304,7 +304,7 @@ pub fn draw_tab_pill(ws: Workspace, ch: ChromePalette, item: TabBarItem, tab_w: 
         }
 
         let full_title = if item.zoomed {
-            "⤢ ${item.title}"
+            "${if on_linux() { "▣" } else { "⤢" }} ${item.title}"
         } else if item.together {
             "⇉ ${item.title} (${item.pane_count})"
         } else if item.pane_count > 1 {
