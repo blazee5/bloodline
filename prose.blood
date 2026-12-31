@@ -272,13 +272,11 @@ pub fn lay_plain(text: str, w: f32, mut r: Ruler, sh: ui.Window) -> Prose needs 
     out
 }
 
-pub fn lay_code(text: str, w: f32, most: u64, mut r: Ruler, sh: ui.Window) -> Prose needs { ui.WindowHost } {
+pub fn lay_code(text: str, w: f32, mut r: Ruler, sh: ui.Window) -> Prose needs { ui.WindowHost } {
     let out = Prose {}
     let pen = Pen { left: 0.0, right: w, x: 0.0, y: 0.0, line_h: CODE_LINE_H }
     out.flow(mut pen, [Bit { text: text.replace("\t", "    "), tone: .Block }], mut r, sh)
-    let end = most.to_f32() * CODE_LINE_H
-    out.pieces = out.pieces.filter { piece => piece.y < end }
-    out.h = std.f32.min(pen.y + CODE_LINE_H, end)
+    out.h = pen.y + CODE_LINE_H
     out
 }
 

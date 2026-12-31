@@ -1,6 +1,6 @@
 namespace bloodline
 
-pub const VERSION: str = "0.14.0"
+pub const VERSION: str = "0.15.0"
 pub const DEFAULT_FONT_PT: f32 = 13.0
 pub const MIN_FONT_PT: f32 = 9.0
 pub const MAX_FONT_PT: f32 = 32.0
@@ -17,6 +17,7 @@ priv const MAC_KEYS: str = """
       Cmd+1..8 / Cmd+9       Go to tab 1..8 / last tab
       Cmd+Shift+[ / ]        Previous / next tab
       Cmd+P, Cmd+Shift+P     Command palette, saved commands come first
+      Cmd+I                  Chat with Claude next to the terminal, again to close
       Cmd+R                  Search command history
       Cmd+F                  Find in scrollback
       Cmd+C / Cmd+V          Copy the selection or the selected block / paste
@@ -67,6 +68,7 @@ priv const PC_KEYS: str = """
       Alt+1..8 / Alt+9            Go to tab 1..8 / last tab
       Ctrl+Tab / Ctrl+Shift+Tab   Next / previous tab, also Ctrl+PageDown / PageUp
       Ctrl+Shift+P                Command palette, saved commands come first
+      Ctrl+Shift+I                Chat with Claude next to the terminal, again to close
       Ctrl+Shift+R                Search command history
       Ctrl+Shift+F                Find in scrollback
       Ctrl+Shift+C / V            Copy the selection or the selected block / paste,
@@ -238,6 +240,10 @@ pub fn usage_text() -> str {
       A hotkey from the settings: ${hotkey_help()}.
       ${note_help()}
       when a command of 10 seconds or more ends while the window is not in front.
+      ${if on_mac() { "Cmd+I" } else { "Ctrl+Shift+I" }} opens a chat with Claude next to the terminal. It works through Claude Code, which has to
+      be installed and signed in. It reads files and runs commands in your terminal, and asks before
+      it changes anything, or only before dangerous things if you choose "On its own".
+      Nothing is sent anywhere until you write there.
       The command stays at the top while its output is scrolled, click it to go there.
       Tabs, splits, their folders and the window size come back at the next start. Closing
       the last tab clears them. A second window, --cwd and COMMAND leave them alone,

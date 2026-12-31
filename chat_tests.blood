@@ -145,6 +145,18 @@ test "a change of a file is shown before it is made, and words instead of a yes 
         assert yes.contains("\"behavior\":\"allow\"") && yes.contains("three") && yes.contains("\"q2\"")
         ws.chats[0].hear(.Wants { request: "q3", call: "t3", tool: "Edit", input: edit.clone() }, true, 6)
         assert ws.chats[0].questions.is_empty() && written_to(mut ws.chats[0]).contains("allow")
+        let long = "l\\n"
+        for _ in 0..5 { long.push(long.clone()) }
+        ws.chats[0].hear(.Wants { request: "q5", call: "t5", tool: "Write", input: "{\"file_path\":\"/work/b\",\"content\":\"$long\"}" }, false, 6)
+        ws.lay_chat(sh)
+        let plan = ws.chat_plan(0)
+        assert plan.card_rows < 33 && plan.card_from == 0 && plan.card_y > CHAT_HEAD_H
+        ws.on_event(pointer(ui.engine.EV_MOVE, plan.r.x + 60.0, plan.r.y + plan.card_y + 60.0), link, mut sh, 6)
+        for _ in 0..40 { ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: -640, t_ns: 0 }, link, mut sh, 6) }
+        let last = ws.chat_plan(0)
+        assert last.card_from + last.card_rows == 33 && last.scroll == plan.scroll
+        ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, 6)
+        assert written_to(mut ws.chats[0]).contains("deny")
         for path in ["/etc/hosts", "/work/../home/x", "/work/.git/hooks/pre-commit"] {
             ws.chats[0].hear(.Wants { request: "q4", call: "t4", tool: "Write", input: "{\"file_path\":\"$path\",\"content\":\"x\"}" }, true, 7)
             assert ws.chats[0].questions.len() == 1 && ws.chats[0].questions[0].harm

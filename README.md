@@ -1,6 +1,6 @@
 # Bloodline
 
-A native terminal for macOS, Linux and Windows, written in [Blood](https://blood-lang.org). Command blocks, a completion menu, splits and tabs in one small binary.
+A native terminal for macOS, Linux and Windows, written in [Blood](https://blood-lang.org). Command blocks, a completion menu, splits, tabs and an assistant that works in your terminal, in one small binary.
 
 ![A failed command marked red in its own block](docs/blocks.png)
 
@@ -9,6 +9,7 @@ A native terminal for macOS, Linux and Windows, written in [Blood](https://blood
 - **Command blocks.** Every command and its output is one block with an exit code. The time it took stands right after the command and counts while it runs. Jump between failed ones, copy the output, filter it, bookmark it, run it again.
 - **Completion menu.** Tab in zsh opens a list with descriptions. Type to filter, Enter picks. Your own zsh completions and plugins keep working.
 - **A command line you can edit.** Click to move the cursor, select with Shift or the mouse, undo, add lines. It is still the line editor of zsh.
+- **Claude next to the terminal.** Cmd+I (Ctrl+Shift+I) opens a chat. Say what you need: it reads the files, runs commands in your own terminal where you see each of them, edits the code, checks the result and goes on until it is done. A failed command has a Fix button. By default it asks before each change and shows it first. "On its own" lets it work without questions, except for dangerous things such as `rm -rf`, `sudo` or a forced push.
 - **Splits.** Type into all splits of a tab at once.
 - **Tabs on top or on the left.** Tabs, splits and folders come back at the next start.
 - **Palette and history search.** One key for actions and saved commands, one for history.
@@ -16,7 +17,9 @@ A native terminal for macOS, Linux and Windows, written in [Blood](https://blood
 - **Notifications** when a long command ends in the background (Linux needs `notify-send`, on Windows the taskbar button flashes), and a **global hotkey** on macOS and Windows to show or hide the window.
 - **Settings in a window**: theme, font, tabs and notifications. Every change applies at once and is kept in one TOML file, where your own themes go too.
 
-No account, no AI, no telemetry. The program itself never asks for network access: `run` in [main.blood](main.blood) lists its effects, and `std.sys.Net` is not among them.
+No account and no telemetry. The program itself never asks for network access: `run` in [main.blood](main.blood) lists its effects, and `std.sys.Net` is not among them.
+
+The chat works through [Claude Code](https://claude.com/claude-code), which you install and sign in to yourself. Bloodline starts your `claude` program when you send the first message, never before, and does not read its keys. What you write, the last commands with their output and the files it reads then go to Anthropic under your own account. Files that usually hold keys are read only after a yes. If you never open the chat, nothing is sent.
 
 | | |
 |---|---|
@@ -77,6 +80,7 @@ This makes `bloodline-<version>-windows-x86_64.zip`. The build needs the C++ too
 | Cmd+D, Cmd+Shift+D | Ctrl+Shift+D, Ctrl+Shift+Alt+D | Split right, split down |
 | Cmd+Opt+I | Ctrl+Alt+I | Type into all splits |
 | Cmd+P, Cmd+R, Cmd+F | Ctrl+Shift+P, R, F | Palette, history, find |
+| Cmd+I | Ctrl+Shift+I | Chat with Claude |
 | Cmd+Up, Cmd+Down | Ctrl+Shift+Up, Down | Previous and next block |
 | Cmd+Shift+Up, Down | Ctrl+Shift+Alt+Up, Down | Previous and next failed command |
 | Cmd+Shift+F | Ctrl+Shift+Alt+F | Filter the output of a block |
@@ -100,7 +104,7 @@ Bloodline adds its hooks when it starts a shell. It does not change your `.zshrc
 
 ## Numbers
 
-Measured on an Apple M5 Pro with macOS, version 0.12.0. Size and tests are for 0.14.0:
+Measured on an Apple M5 Pro with macOS, version 0.12.0. Size and tests are for 0.15.0:
 
 - **Output:** 139 MB/s, the median of six runs, 120 MiB of colored text through a real PTY.
 - **Size:** 4.7 MB binary, 8,511 lines of Blood and 5,761 lines of tests.
@@ -108,7 +112,7 @@ Measured on an Apple M5 Pro with macOS, version 0.12.0. Size and tests are for 0
 
 ## Status
 
-Young software on a pre-alpha language. One window per process, no key bindings of your own yet, no builds for Intel Macs.
+Young software on a pre-alpha language. One window per process, no key bindings of your own yet, no builds for Intel Macs. The chat uses the control protocol of Claude Code, which is not documented and can change with its updates. It was tested with Claude Code 2.1.358.
 
 ## License
 

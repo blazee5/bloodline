@@ -36,7 +36,7 @@ test "an answer is laid out in lines that fit, with code, lists and links kept a
             }
         }
         assert lay_prose("", 300.0, mut r, sh).pieces.is_empty()
-        assert lay_code("a\nb\nc\nd", 300.0, 2, mut r, sh).h == CODE_LINE_H * 2.0
+        assert lay_code("a\nb\n\nd", 300.0, mut r, sh).h == CODE_LINE_H * 4.0
     }
 }
 

@@ -18,7 +18,9 @@ priv const HELLO_H: f32 = 64.0
 priv const FIELD_ROWS: u64 = 7
 priv const FIELD_PAD: f32 = 12.0
 priv const BAR_H: f32 = 42.0
-priv const CARD_ROWS: u64 = 8
+priv const CARD_ROWS: u64 = 14
+priv const CUT_LEAD: f32 = 16.0
+priv const CARD_NOTE_H: f32 = 24.0
 priv const CARD_TITLE_H: f32 = 30.0
 priv const CARD_BAR_H: f32 = 44.0
 priv const PRIVACY: str = "Works through Claude Code on this computer. What you ask, the last commands and what it reads go to Anthropic."
@@ -52,6 +54,8 @@ pub struct ChatPlan {
     pub scroll: f32
     pub card_y: f32
     pub card_h: f32
+    pub card_rows: u64
+    pub card_from: u64
     pub field_y: f32
     pub field_h: f32
     pub rows: u64
@@ -62,10 +66,12 @@ pub struct ChatPlan {
 
 priv fn spot(x: f32, y: f32, w: f32, h: f32) -> Spot { Spot { knob: .Close, x, y, w, h } }
 
+priv fn Workspace.chat_fits(ws: Workspace) -> bool { ws.win_w - ws.side_w() >= CHAT_LEAST + PANES_LEAST }
+
 pub fn Workspace.chat_rect(ws: Workspace) -> Option<PaneRect> {
     ws.shown_chat()?
     let room = ws.win_w - ws.side_w()
-    let w = if ws.chat_wide || room < CHAT_LEAST + PANES_LEAST { room } else { std.f32.max(CHAT_LEAST, std.f32.min(CHAT_W, std.f32.floor(room * 0.45))) }
+    let w = if ws.chat_wide || !ws.chat_fits() { room } else { std.f32.max(CHAT_LEAST, std.f32.min(CHAT_W, std.f32.floor(room * 0.45))) }
     .Some(PaneRect { pane_id: 0, x: ws.win_w - w, y: TAB_BAR_H, w, h: std.f32.max(1.0, ws.win_h - TAB_BAR_H) })
 }
 
@@ -108,8 +114,25 @@ pub fn Workspace.lay_chat(mut ws: Workspace, sh: ui.Window) needs { ui.WindowHos
     if ws.chats[i].up > 0.0 && tall > was { ws.chats[i].up += tall - was }
     ws.chats[i].tall = tall
     ws.chats[i].draft.lay(w - FIELD_PAD * 2.0, mut ws.ruler, sh)
-    let what = if ws.chats[i].questions.is_empty() { "" } else { ws.chats[i].questions[0].what.clone() }
-    ws.chats[i].card = if what.is_empty() { Prose {} } else { lay_code(what, w - BUBBLE_PAD * 2.0, CARD_ROWS, mut ws.ruler, sh) }
+    let card_of = if ws.chats[i].questions.is_empty() { "" } else { ws.chats[i].questions[0].request.clone() }
+    if ws.chats[i].card_of == card_of && ws.chats[i].card_w == w { return }
+    ws.chats[i].card = if ws.chats[i].questions.is_empty() { Prose {} } else { lay_code(ws.chats[i].questions[0].what, w - BUBBLE_PAD * 2.0, mut ws.ruler, sh) }
+    ws.chats[i].card_cuts = []
+    if !ws.chats[i].questions.is_empty() {
+        let cols = ((w - BUBBLE_PAD * 2.0 - CUT_LEAD) / ws.ruler.width("0", tone_font(.Block, ws.ruler.mono), sh)).to_u64()
+        for cut in ws.chats[i].questions[0].cuts {
+            let text = printable(cut.1, "    ", " ")
+            let at: u64 = 0
+            while at <= text.len() {
+                let first = at == 0
+                let line = ui.tokens.next_wrapped_line_with(text, std.num.max(cols, 8), mut at, .Unicode)
+                ws.chats[i].card_cuts.push((if !first { "" } else if cut.0 { "+" } else { "−" }, cut.0, text[line.start..line.end].clone()))
+            }
+        }
+    }
+    ws.chats[i].card_from = 0
+    ws.chats[i].card_of = card_of
+    ws.chats[i].card_w = w
 }
 
 pub fn Workspace.chat_plan(ws: Workspace, i: u64) -> ChatPlan {
@@ -118,9 +141,9 @@ pub fn Workspace.chat_plan(ws: Workspace, i: u64) -> ChatPlan {
     let w = r.w - CHAT_PAD * 2.0
     let spots: Vec<(ChatKnob, Spot)> = [
         (ChatKnob.Close, spot(r.w - CHAT_PAD - KNOB_H + 8.0, (CHAT_HEAD_H - KNOB_H) * 0.5, KNOB_H, KNOB_H)),
-        (ChatKnob.Wide, spot(r.w - CHAT_PAD - KNOB_H * 2.0 + 4.0, (CHAT_HEAD_H - KNOB_H) * 0.5, KNOB_H, KNOB_H)),
         (ChatKnob.Fresh, spot(r.w - CHAT_PAD - KNOB_H * 3.0 - 82.0, (CHAT_HEAD_H - KNOB_H) * 0.5, 104.0, KNOB_H)),
     ]
+    if ws.chat_fits() { spots.push((.Wide, spot(r.w - CHAT_PAD - KNOB_H * 2.0 + 4.0, (CHAT_HEAD_H - KNOB_H) * 0.5, KNOB_H, KNOB_H))) }
     let about = ws.about_label(c.pane, c.about)
     let rows = std.num.clamp(c.draft.lines.len(), 1, FIELD_ROWS)
     let field_h = rows.to_f32() * LINE_H + FIELD_PAD + BAR_H + (if about.is_empty() { 0.0 } else { ABOUT_H + 6.0 })
@@ -134,10 +157,14 @@ pub fn Workspace.chat_plan(ws: Workspace, i: u64) -> ChatPlan {
     spots.push((if working { .Stop } else { .Send }, spot(r.w - CHAT_PAD - 7.0 - (if working { 64.0 } else { 40.0 }), bar_y, if working { 64.0 } else { 40.0 }, KNOB_H)))
     if !about.is_empty() { spots.push((.Detach, spot(r.w - CHAT_PAD - FIELD_PAD - 22.0, field_y + 10.0, 22.0, 22.0))) }
     let card_h: f32 = 0.0
+    let card_rows: u64 = 0
+    let card_from: u64 = 0
     if !c.questions.is_empty() {
-        let q = c.questions[0]
-        let cuts = q.cuts.len().to_f32() * CODE_LINE_H + (if q.cuts.is_empty() { 0.0 } else { 10.0 }) + (if q.more > 0 { CODE_LINE_H } else { 0.0 })
-        card_h = CARD_TITLE_H + c.card.h + cuts + CARD_BAR_H + BUBBLE_PAD
+        let all = (c.card.h / CODE_LINE_H + 0.5).to_u64() + c.card_cuts.len()
+        let fits = std.f32.max(1.0, (field_y - CHAT_HEAD_H - CARD_TITLE_H - CARD_BAR_H - BUBBLE_PAD - CARD_NOTE_H - 20.0) / CODE_LINE_H).to_u64()
+        card_rows = std.num.min(all, std.num.min(CARD_ROWS, fits))
+        card_from = std.num.min(c.card_from, all - card_rows)
+        card_h = CARD_TITLE_H + card_rows.to_f32() * CODE_LINE_H + (if card_rows < all { CARD_NOTE_H } else { 0.0 }) + CARD_BAR_H + BUBBLE_PAD
     }
     let card_y = field_y - 10.0 - card_h
     if card_h > 0.0 {
@@ -172,7 +199,7 @@ pub fn Workspace.chat_plan(ws: Workspace, i: u64) -> ChatPlan {
                 for n in 0..c.talks[k].prose.boxes.len() {
                     let code = c.talks[k].prose.boxes[n]
                     let right = CHAT_PAD + code.x + code.w - 4.0
-                    let at = top + code.y + 3.0
+                    let at = top + code.y + 1.0
                     spots.push((.Copy { talk: k, code: n }, spot(right - 56.0, at, 56.0, 26.0)))
                     if is_shell_code(code.lang) { spots.push((.Insert { talk: k, code: n }, spot(right - 56.0 - 62.0, at, 60.0, 26.0))) }
                 }
@@ -185,7 +212,7 @@ pub fn Workspace.chat_plan(ws: Workspace, i: u64) -> ChatPlan {
         }
     }
     spots.push((.Field, spot(CHAT_PAD, field_y, w, field_h - BAR_H)))
-    ChatPlan { r, body_h, tops, all, scroll, card_y, card_h, field_y, field_h, rows, first_row, about, spots }
+    ChatPlan { r, body_h, tops, all, scroll, card_y, card_h, card_rows, card_from, field_y, field_h, rows, first_row, about, spots }
 }
 
 pub fn ChatPlan.knob_at(plan: ChatPlan, x: f32, y: f32) -> Option<ChatKnob> {
@@ -231,6 +258,13 @@ pub fn Workspace.chat_event(mut ws: Workspace, ev: ui.engine.HostEvent, link: vi
         let plan = ws.chat_plan(i)
         ws.dirty = true
         ws.hover_blocks(false)
+        if ev.kind == ui.engine.EV_SCROLL && plan.card_h > 0.0 && ws.y - r.y >= plan.card_y && ws.y - r.y < plan.card_y + plan.card_h {
+            ws.chats[i].card_px += ev.b.to_f32() / 16.0
+            let rows = (ws.chats[i].card_px / CODE_LINE_H).to_i64()
+            ws.chats[i].card_px -= rows.to_f32() * CODE_LINE_H
+            ws.chats[i].card_from = if rows > 0 { plan.card_from.saturating_sub(rows.to_u64()) } else { plan.card_from + (0 - rows).to_u64() }
+            return true
+        }
         if ev.kind == ui.engine.EV_SCROLL {
             let most = std.f32.max(0.0, plan.all - plan.body_h)
             ws.chats[i].up = std.f32.max(0.0, std.f32.min(most, ws.chats[i].up + ev.b.to_f32() / 16.0))
@@ -341,6 +375,9 @@ priv fn Workspace.chat_key(mut ws: Workspace, i: u64, key: i32, mods: vt.KeyMods
     if key == ui.engine.HOST_KEY_SPACE && !mods.super_key && !mods.ctrl {
         ws.type_chat(i, " ")
         return true
+    }
+    if mods.ctrl && !mods.super_key && !on_mac() && (key == 'v' || key == 'x' || key == 'z' || (key == 'c' && !ws.chats[i].draft.chosen().is_empty())) {
+        return ws.chat_key(i, key, vt.KeyMods { super_key: true, shift: mods.shift }, again, mut sh, now)
     }
     if mods.ctrl && !mods.super_key {
         match key {

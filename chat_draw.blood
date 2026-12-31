@@ -232,20 +232,26 @@ priv fn Workspace.draw_question(ws: Workspace, i: u64, plan: ChatPlan, b: Brush,
     let q = c.questions[0]
     let w = plan.r.w - CHAT_PAD * 2.0
     let tint = if q.harm { b.ch.danger } else { b.ch.accent }
-    b.box(spot(CHAT_PAD, plan.card_y, w, plan.card_h), c_ui(mix(b.ch.tab_active_bg, tint, 0.06)), c_ui(mix(b.ch.bar_border, tint, 0.6)), 10.0, 1.0, mut v)
+    b.box(spot(CHAT_PAD, plan.card_y, w, plan.card_h), c_ui(b.ch.tab_active_bg), c_ui(mix(b.ch.bar_border, tint, 0.6)), 10.0, 1.0, mut v)
     b.ink(question_title(q), spot(CHAT_PAD + BUBBLE_PAD, plan.card_y + 5.0, w - BUBBLE_PAD * 2.0, CARD_TITLE_H), c_ui(if q.harm { b.ch.danger } else { b.ch.tab_text }), ui.Font.sized(14.0, ui.FACE_SEMIBOLD), mut v)
-    let y = plan.card_y + CARD_TITLE_H + 5.0
-    b.prose(c.card, CHAT_PAD + BUBBLE_PAD, y, ws.faces.regular, c_ui(b.ch.tab_text), mut v)
-    y += c.card.h + (if q.cuts.is_empty() { 0.0 } else { 6.0 })
-    let cols = ((w - BUBBLE_PAD * 2.0) / 7.7).to_u64()
-    for cut in q.cuts {
-        let color = if cut.0 { ws.theme.terminal.ansi[2] } else { ws.theme.terminal.ansi[1] }
-        let row = spot(CHAT_PAD + BUBBLE_PAD - 4.0, y, w - BUBBLE_PAD * 2.0 + 8.0, CODE_LINE_H)
-        b.box(row, c_ui(color, 0.12), c_ui(color, 0.0), 0.0, 0.0, mut v)
-        b.ink(ui.tokens.fit("${if cut.0 { "+" } else { "−" }} ${printable(cut.1, "    ", " ")}", cols, .Right), Spot { x: row.x + 4.0, ..row }, c_ui(b.ch.tab_text), ui.Font.sized(CODE_PT, ws.faces.regular), mut v)
-        y += CODE_LINE_H
+    let top = plan.card_y + CARD_TITLE_H + 5.0
+    let (from, to) = (plan.card_from, plan.card_from + plan.card_rows)
+    let above = (c.card.h / CODE_LINE_H + 0.5).to_u64()
+    for piece in c.card.pieces {
+        let row = (piece.y / CODE_LINE_H + 0.5).to_u64()
+        if row < from || row >= to { continue }
+        b.ink(piece.text, spot(CHAT_PAD + BUBBLE_PAD + piece.x, top + (row - from).to_f32() * CODE_LINE_H, piece.w + 6.0, CODE_LINE_H), c_ui(b.ch.tab_text), tone_font(.Block, ws.faces.regular), mut v)
     }
-    if q.more > 0 { b.ink("and ${q.more} more lines", spot(CHAT_PAD + BUBBLE_PAD, y, w, CODE_LINE_H), c_ui(b.ch.tab_muted), ui.Font.sized(12.5, ui.FACE_REGULAR), mut v) }
+    for k in std.num.max(from, above)..std.num.max(to, above) {
+        let cut = c.card_cuts[k - above]
+        let color = if cut.1 { ws.theme.terminal.ansi[2] } else { ws.theme.terminal.ansi[1] }
+        let row = spot(CHAT_PAD + BUBBLE_PAD - 4.0, top + (k - from).to_f32() * CODE_LINE_H, w - BUBBLE_PAD * 2.0 + 8.0, CODE_LINE_H)
+        b.box(row, c_ui(mix(b.ch.tab_active_bg, color, 0.14)), c_ui(color, 0.0), 0.0, 0.0, mut v)
+        b.ink(cut.0, Spot { x: row.x + 4.0, w: 14.0, ..row }, c_ui(color), ui.Font.sized(CODE_PT, ws.faces.regular), mut v)
+        b.ink(cut.2, Spot { x: row.x + 4.0 + CUT_LEAD, w: row.w - CUT_LEAD, ..row }, c_ui(b.ch.tab_text), ui.Font.sized(CODE_PT, ws.faces.regular), mut v)
+    }
+    let all = above + c.card_cuts.len()
+    if plan.card_rows < all { b.ink("Lines ${from + 1}–$to of ${all + q.more}, scroll to see the rest", spot(CHAT_PAD + BUBBLE_PAD, top + plan.card_rows.to_f32() * CODE_LINE_H + 2.0, w - BUBBLE_PAD * 2.0, CARD_NOTE_H - 4.0), c_ui(b.ch.tab_muted), ui.Font.sized(12.5, ui.FACE_REGULAR), mut v) }
     ws.draw_knobs(i, plan, b, [.Allow, .Always, .Deny], mut v)
 }
 
