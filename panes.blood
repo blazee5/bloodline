@@ -111,6 +111,7 @@ pub linear struct Workspace {
     pub given: Given = Given {}
     pub base_pt: f32 = DEFAULT_FONT_PT
     pub edit_settings: bool = false
+    pub sheet: Option<Sheet> = .None
     pub hide: bool = false
     pub hidden: bool = false
     pub flash: bool = false

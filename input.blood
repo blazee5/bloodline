@@ -54,7 +54,7 @@ pub fn Workspace.on_event(mut ws: Workspace, raw: ui.engine.HostEvent, link: vie
         ws.summon(mut sh)
         return
     }
-    if ws.panel_event(ev, link, mut sh, now) { return }
+    if ws.sheet_event(ev, mut sh, now) || ws.panel_event(ev, link, mut sh, now) { return }
     if pointer {
         ws.on_pointer(ev, link, mut sh, now)
         return
@@ -333,7 +333,7 @@ pub fn Workspace.shortcut(mut ws: Workspace, ev: ui.engine.HostEvent, link: view
         if (ev.mods & ui.engine.MOD_REPEAT) != 0 { return true }
         return ws.save_command(mut sh, now)
     } else if key == ',' {
-        if (ev.mods & ui.engine.MOD_REPEAT) == 0 { ws.open_settings(mut sh, now) }
+        if (ev.mods & ui.engine.MOD_REPEAT) == 0 { ws.open_sheet(mut sh, now) }
     } else if key == 'k' {
         if ws.active_index() is .Some(i) { ws.panes[i].state.clear_scrollback() }
         ws.dirty = true

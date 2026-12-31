@@ -14,7 +14,7 @@ A native terminal for macOS, Linux and Windows, written in [Blood](https://blood
 - **Palette and history search.** One key for actions and saved commands, one for history.
 - **Blocks on the other side of ssh.** Cmd+Shift+E (Ctrl+Shift+Alt+E) at the prompt turns them on in ssh, docker, su or a nested shell. No files are made there.
 - **Notifications** when a long command ends in the background (Linux needs `notify-send`, on Windows the taskbar button flashes), and a **global hotkey** on macOS and Windows to show or hide the window.
-- **Themes and settings** in one TOML file, applied without a restart.
+- **Settings in a window**: theme, font, tabs and notifications. Every change applies at once and is kept in one TOML file, where your own themes go too.
 
 No account, no AI, no telemetry. The program itself never asks for network access: `run` in [main.blood](main.blood) lists its effects, and `std.sys.Net` is not among them.
 
@@ -22,6 +22,8 @@ No account, no AI, no telemetry. The program itself never asks for network acces
 |---|---|
 | ![Completion menu](docs/menu.png) | ![Typing into all splits](docs/splits.png) |
 | Tab opens a menu with descriptions | One keyboard, all splits |
+
+<img src="docs/settings.png" width="560" alt="The settings window: themes, font, tabs and switches">
 
 ## Download
 
@@ -98,11 +100,11 @@ Bloodline adds its hooks when it starts a shell. It does not change your `.zshrc
 
 ## Numbers
 
-Measured on an Apple M5 Pro with macOS, version 0.12.0. Size and tests are for 0.13.1:
+Measured on an Apple M5 Pro with macOS, version 0.12.0. Size and tests are for 0.14.0:
 
 - **Output:** 139 MB/s, the median of six runs, 120 MiB of colored text through a real PTY.
-- **Size:** 4.7 MB binary, 7,873 lines of Blood and 5,323 lines of tests.
-- **Tests:** 163, among them sessions in a real zsh, bash and PowerShell.
+- **Size:** 4.7 MB binary, 8,436 lines of Blood and 5,605 lines of tests.
+- **Tests:** 172, among them sessions in a real zsh, bash and PowerShell.
 
 ## Status
 

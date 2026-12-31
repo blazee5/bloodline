@@ -182,6 +182,7 @@ pub fn draw_workspace(ws: Workspace, mut v: ui.View<u8>) {
             }
         }
         if ws.panel is .Some(p) { draw_panel(ws, p, ch, mut v) }
+        if ws.sheet is .Some(sheet) { draw_sheet(ws, sheet, ch, mut v) }
     }
 }
 

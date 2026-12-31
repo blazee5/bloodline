@@ -1,6 +1,6 @@
 namespace bloodline
 
-pub const VERSION: str = "0.13.1"
+pub const VERSION: str = "0.14.0"
 pub const DEFAULT_FONT_PT: f32 = 13.0
 pub const MIN_FONT_PT: f32 = 9.0
 pub const MAX_FONT_PT: f32 = 32.0
@@ -24,7 +24,7 @@ priv const MAC_KEYS: str = """
       Cmd+= / Cmd+- / Cmd+0  Font size up / down / reset
       Cmd+Shift+T            Next color theme
       Cmd+Shift+L            Tabs on the left or on top
-      Cmd+,                  Open the settings file
+      Cmd+,                  Settings
       Cmd+Up / Cmd+Down      Select previous / next command block
       Cmd+Shift+Up / Down    Select previous / next failed command
       Cmd+B / Cmd+Shift+B    Bookmark the selected or last command / go to the previous bookmark
@@ -75,7 +75,7 @@ priv const PC_KEYS: str = """
       Ctrl+= / Ctrl+- / Ctrl+0    Font size up / down / reset
       Ctrl+Shift+Alt+T            Next color theme
       Ctrl+Shift+Alt+L            Tabs on the left or on top
-      Ctrl+,                      Open the settings file
+      Ctrl+,                      Settings
       Ctrl+Shift+Up / Down        Select previous / next command block
       Ctrl+Shift+Alt+Up / Down    Select previous / next failed command
       Ctrl+Shift+B                Bookmark the selected or last command
@@ -226,22 +226,22 @@ pub fn usage_text() -> str {
     ${shortcuts_text()}
 
     NOTES:
-      Settings are in ${settings_place()}: theme, font, font size, place of the tabs,
-      saved commands, your own themes. A saved change applies when you come back to the window. Options
-      on the command line go before the file.
+      ${if on_mac() { "Cmd+," } else { "Ctrl+," }} opens the settings, a change applies at once. They are kept in
+      ${settings_place()}, your own themes are written there by hand.
+      Options on the command line go before the file.
       Blocks work in zsh, bash, fish and PowerShell. In a shell opened inside another one, on another
       machine too, press ${if on_mac() { "Cmd+Shift+E" } else { "Ctrl+Shift+Alt+E" }} at its prompt: Bloodline types one line there and sends
       the hooks. No files are made on that side, only its zsh may keep the line in its
       history. If blocks are on there already, a second press sends the hooks again.
       The mouse, keys for editing and the menu of completions work in the zsh command line only,
-      completion-menu = false leaves Tab to zsh.
-      hotkey = "ctrl+`" in the settings: ${hotkey_help()}.
+      the settings can leave Tab to zsh.
+      A hotkey from the settings: ${hotkey_help()}.
       ${note_help()}
-      when a command of 10 seconds or more (notify-after) ends while the window is not in front.
+      when a command of 10 seconds or more ends while the window is not in front.
       The command stays at the top while its output is scrolled, click it to go there.
       Tabs, splits, their folders and the window size come back at the next start. Closing
       the last tab clears them. A second window, --cwd and COMMAND leave them alone,
-      restore-tabs = false turns this off.${password_help()}
+      the settings turn this off.${password_help()}
     """
 }
 

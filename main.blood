@@ -241,6 +241,7 @@ pub fn Workspace.sync_cursor(mut ws: Workspace, mut sh: ui.Window) needs { ui.Wi
 }
 
 pub fn Workspace.wanted_cursor(ws: Workspace) -> ui.PointerCursor {
+    if ws.sheet is .Some(sheet) { return if sheet.over is .None { .Default } else { .Pointer } }
     if ws.active_tab >= ws.tabs.len() || ws.panel is .Some(_) { return .Default }
     if ws.dragging_divider is .Some(d) { return divider_cursor(d.dir) }
     if ws.in_chrome() { return if ws.hovered_tab_hit is .None { .Default } else { .Pointer } }
@@ -371,10 +372,10 @@ priv fn run(cfg: LaunchConfig, from_shell: bool) -> u8 needs { AppKit, WinHost, 
     } else {
         ui.SurfaceMode.Standard { start_hidden: true, tabbed: true, min_w_pt: MIN_WIN_W, min_h_pt: MIN_WIN_H }
     }
-    let file = if setup.settings.restore_tabs { session_file(cfg) } else { "" }
+    let file = session_file(cfg)
     let own = hold_session(file)
     defer { if move own is .Some(lock) { lock.release() } }
-    let saved = if own is .Some(_) { read_session(file) } else { Saved {} }
+    let saved = if own is .Some(_) && setup.settings.restore_tabs { read_session(file) } else { Saved {} }
     let base = ui.terminal.CellMetrics.default_mono()
     let sh = ui.Window.open(cfg.width_pt ?? COLS * base.cell_w, cfg.height_pt ?? ROWS * base.cell_h, cfg.title, theme.window_theme(), mode)
     if !sh.is_open() {

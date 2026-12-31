@@ -276,7 +276,7 @@ test "without a home folder themes still change and saving says why it cannot" {
         ws.on_event(key('t', CMD | SHIFT), link, mut sh, 1)
         assert ws.theme.key == "catppuccin-mocha" && ws.panes[0].notice == "There is no folder to keep settings in"
         ws.panes[0].notice = ""
-        ws.on_event(key(',', CMD), link, mut sh, 1)
+        ws.open_settings(mut sh, 1)
         assert !ws.edit_settings && ws.panes[0].notice == "There is no folder to keep settings in"
         ws.destroy(mut sh)
     }
@@ -331,22 +331,22 @@ test "the settings file is made on demand and a broken one is opened as it is" {
         let ws = typing_ws(link, mut sh, "")?
         provide { std.sys.MemFs } {
             ws.setup.file = HOME
-            ws.on_event(key(',', CMD), link, mut sh, 1)
+            ws.open_settings(mut sh, 1)
             assert ws.edit_settings && on_disk() == settings_template()
             ws.edit_settings = false
             for text in ["theme = \n", ""] {
                 save(text)
                 ws.edit_settings = false
-                ws.on_event(key(',', CMD), link, mut sh, 1)
+                ws.open_settings(mut sh, 1)
                 assert ws.edit_settings && on_disk() == text
             }
             let gone = try { std.sys.Fs.remove(HOME)? }
-            ws.on_event(key(',', CMD), link, mut sh, 1)
+            ws.open_settings(mut sh, 1)
             assert gone is .Ok(_) && on_disk() == settings_template()
             save("theme = \n")
             starts(mut ws, mut sh)
             ws.edit_settings = false
-            ws.on_event(key(',', CMD), link, mut sh, 1)
+            ws.open_settings(mut sh, 1)
             assert ws.edit_settings && on_disk() == "theme = \n"
         }
         ws.destroy(mut sh)

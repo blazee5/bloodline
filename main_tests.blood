@@ -1330,6 +1330,7 @@ test "every palette action works from the palette and shows its own shortcut" {
                 ws.focus_pane(ws.panes[0].id, 1)
                 assert ws.shortcut(key(code, mods), link, mut sh, 1) || ws.panes[0].edit_key(key(code, mods), "", 1)
                 ws.panel = .None
+                ws.sheet = .None
             }
         }
         assert mac_label('d', CMD | SHIFT) == "⇧⌘D" && mac_label('f', CMD | CTRL) == "⌃⌘F" && mac_label(']', CMD) == "⌘]"
