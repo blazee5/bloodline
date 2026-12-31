@@ -34,7 +34,7 @@ pub struct Script {
     pub nested: bool = false
     pub expands: bool = false
     pub recalls: bool = false
-    pub remarks: bool = false
+    pub remarks: Vec<(u64, u64)> = []
     pub targets: Vec<str> = []
     pub inputs: Vec<(u64, str)> = []
 }
@@ -70,7 +70,7 @@ priv const KEY_WORDS: [str; 7] = ["credential", "secret", "password", "passwd", 
 priv const KEY_NAMES: [str; 6] = ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"]
 priv const KEY_TELLS: [str; 8] = ["token", "secret", "password", "passwd", "credential", "api_key", "apikey", "private_key"]
 priv const KEY_STARTS: [str; 7] = ["sk-", "ghp_", "gho_", "github_pat_", "glpat-", "xox", "AKIA"]
-priv const KEY_SAMPLES: [str; 9] = [".env", ".env.local", ".npmrc", ".netrc", "id_rsa", "id_ed25519", "server.pem", "server.key", "credentials"]
+priv const KEY_SAMPLES: [str; 11] = [".ssh", ".aws", ".env", ".env.local", ".npmrc", ".netrc", "id_rsa", "id_ed25519", "server.pem", "server.key", "credentials"]
 priv const SOURCES: str = "rs go ts tsx js jsx mjs py rb java kt swift c h cc cpp hpp cs php vue svelte css scss html sh sql md blood lua dart ex scala zig"
 priv const QUIET_TARGETS: str = "/dev/null /dev/stdout /dev/stderr /dev/tty"
 priv const SPARE_PLACES: [str; 4] = ["/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/"]
@@ -78,6 +78,10 @@ priv const WORDY: str = "echo printf tr basename dirname"
 priv const PATTERNED: str = "grep egrep fgrep rg jq sed awk gawk"
 priv const DIVIDED: str = "cut -d paste -d sort -t column -s awk -F gawk -F awk -v gawk -v"
 priv const SPREAD_MOST: u64 = 1_000
+priv const PLACES_MOST: u64 = 64
+priv const FOLD_OPEN: str = "\x01"
+priv const FOLD_NEXT: str = "\x02"
+priv const FOLD_SHUT: str = "\x03"
 
 priv fn among(list: str, word: str) -> bool { list.split(" ").contains(word) }
 
@@ -85,16 +89,74 @@ priv fn is_break(b: u8) -> bool { b == ';' || b == '|' || b == '&' || b == '\n' 
 
 priv fn ends_word(text: str, i: u64) -> bool { i >= text.len() || text.byte(i) <= 32 || is_break(text.byte(i)) || text.byte(i) == '<' || text.byte(i) == '>' }
 
+priv fn has_fold(text: str, from: u64) -> bool {
+    let depth: u64 = 0
+    let quote: u8 = 0
+    let splits = false
+    for k in from..text.len() {
+        let b = text.byte(k)
+        if quote != 0 {
+            if b == quote { quote = 0 }
+        } else if b == '\'' || b == '"' {
+            quote = b
+        } else if b == '{' {
+            depth += 1
+        } else if b == '}' {
+            depth -= 1
+            if depth == 0 { return splits }
+        } else if b == ',' || (b == '.' && text.byte(k - 1) == '.') {
+            splits = true
+        } else if ends_word(text, k) {
+            return false
+        }
+    }
+    false
+}
+
+priv fn unfold(word: str, mut out: Vec<str>) -> bool {
+    let pieces = word.split(FOLD_OPEN)
+    if pieces.len() == 1 {
+        out.push(word.clone())
+        return out.len() <= SPREAD_MOST && !word.contains(FOLD_SHUT)
+    }
+    let last = pieces[pieces.len() - 1].clone()
+    let end = last.find(FOLD_SHUT) catch { NotFound {} => return false }
+    let start = word[0..word.len() - last.len() - 1]
+    let ways = last[0..end].clone().split(FOLD_NEXT)
+    if ways.len() == 1 { return unfold("$start${if ways[0].contains("..") { "*" } else { "{${ways[0]}}" }}${last[end + 1..]}", mut out) }
+    ways.all { way => unfold("$start$way${last[end + 1..]}", mut out) }
+}
+
 priv fn Script.take(mut s: Script, aim: Aim, move word: str) {
+    let words: Vec<str> = []
+    if word.contains(FOLD_OPEN) {
+        if !unfold(word, mut words) { s.recalls = true }
+        words = words.filter { one => !one.is_empty() }
+    } else {
+        words.push(move word)
+    }
     let last = s.parts.len() - 1
-    match aim {
-        .Word => s.parts[last].push(move word)
-        .Into => s.targets.push(move word)
-        .From => s.inputs.push((last, move word))
+    for one in words {
+        match aim {
+            .Word => s.parts[last].push(one.clone())
+            .Into => s.targets.push(one.clone())
+            .From => s.inputs.push((last, one.clone()))
+        }
     }
 }
 
 pub fn read_script(text: str, power: bool) -> Script { read_with(text, power, false) }
+
+priv fn without_remarks(text: str, power: bool) -> str {
+    let out = ""
+    let from: u64 = 0
+    for (start, end) in read_with(text, power, true).remarks {
+        out.push(text[from..start])
+        from = end
+    }
+    out.push(text[from..])
+    out
+}
 
 priv fn read_with(text: str, power: bool, notes: bool) -> Script {
     let out = Script { recalls: text.starts_with("^") }
@@ -102,6 +164,7 @@ priv fn read_with(text: str, power: bool, notes: bool) -> Script {
     let any = false
     let aim: Aim = .Word
     let bent = false
+    let folds: u64 = 0
     let quote: u8 = 0
     let i: u64 = 0
     let n = text.len()
@@ -112,8 +175,14 @@ priv fn read_with(text: str, power: bool, notes: bool) -> Script {
         if quote == '\'' {
             if b == '\\' && !power && (bent || next == '\'') { out.nested = true }
             if b == '\\' && bent && i + 1 < n {
-                word.push(text[i..i + 2])
-                i += 2
+                let after = std.text.next_grapheme(text, i + 1)
+                if next == 'n' || next == 't' {
+                    word.push(if next == 'n' { "\n" } else { "\t" })
+                } else {
+                    if !(next == '\\' || next == '\'' || next == '"') { out.recalls = true }
+                    word.push(text[i + 1..after])
+                }
+                i = after
                 continue
             }
             if b == '\'' { quote = 0 } else { word.push(text[i..i + step]) }
@@ -121,11 +190,12 @@ priv fn read_with(text: str, power: bool, notes: bool) -> Script {
             continue
         }
         if b == '`' || (b == '$' && next == '(') { out.nested = true }
-        if b == '$' { out.expands = true }
+        let bends = b == '$' && quote == 0 && !power && (next == '\'' || next == '"')
+        if b == '$' && !bends { out.expands = true }
         if b == '!' && !power && !(next == 0 || next == ' ' || next == '\t' || next == '\n' || next == '=' || next == quote) { out.recalls = true }
         if quote == '"' {
-            if b == '\\' && !power && (next == '"' || next == '\\' || next == '$' || next == '`') {
-                word.push(text[i + 1..i + 2])
+            if b == '\\' && !power && (next == '"' || next == '\\' || next == '$' || next == '`' || next == '\n') {
+                if next != '\n' { word.push(text[i + 1..i + 2]) }
                 i += 2
                 continue
             }
@@ -141,23 +211,35 @@ priv fn read_with(text: str, power: bool, notes: bool) -> Script {
             continue
         }
         if b == '#' && word.is_empty() && !any {
-            out.remarks = true
-            out.nested = true
+            let end = text.find_from("\n", i) catch { NotFound {} => n }
+            out.remarks.push((i, end))
             if notes {
-                while i < n && text.byte(i) != '\n' { i += 1 }
+                i = end
                 continue
             }
         }
-        if b == '\'' || b == '"' {
-            quote = b
-            bent = b == '\'' && i > 0 && text.byte(i - 1) == '$' && !power
+        if b == '\'' || b == '"' || bends {
+            quote = if bends { next } else { b }
+            bent = bends && next == '\''
             any = true
+            i += if bends { 2 } else { 1 }
+            continue
+        }
+        if b == '{' && !power && !(i > 0 && text.byte(i - 1) == '$') && has_fold(text, i) {
+            word.push(FOLD_OPEN)
+            folds += 1
+            i += 1
+            continue
+        }
+        if folds > 0 && (b == ',' || b == '}') {
+            word.push(if b == ',' { FOLD_NEXT } else { FOLD_SHUT })
+            if b == '}' { folds -= 1 }
             i += 1
             continue
         }
         let joins = b == '&' && next == '>'
         if b == '>' || b == '<' || joins {
-            if b == '<' && (next == '<' || next == '(') { out.nested = true }
+            if b == '<' && (next == '<' || next == '(' || (next == '#' && power)) { out.nested = true }
             if b == '>' && next == '(' { out.nested = true }
             if (any || !word.is_empty()) && (any || !(word == "0" || word == "1" || word == "2") || !(aim is .Word)) { out.take(aim, move word) }
             word = ""
@@ -189,6 +271,7 @@ priv fn read_with(text: str, power: bool, notes: bool) -> Script {
             continue
         }
         if b == '(' && (any || !word.is_empty() || !(aim is .Word) || !out.parts[out.parts.len() - 1].is_empty()) { out.nested = true }
+        if b == '(' && !power && !word.is_empty() && next != ')' && !word.ends_with("=") && !word.ends_with("$$") { out.recalls = true }
         if b == '{' && next != '}' && next > 32 { out.nested = true }
         if b == ' ' || b == '\t' || b == '\r' || is_break(b) {
             if any || !word.is_empty() {
@@ -294,23 +377,17 @@ priv fn has_flag(part: [str], letters: str, long: [str]) -> bool {
     false
 }
 
-priv fn calms(words: [str], letter: u8, takes: str, long: str) -> bool {
-    let given = false
-    for word in words {
-        let own = !given
-        given = word.starts_with("--") && word != long && !word.contains("=")
-        if word == "--" { return false }
-        if own && word == long { return true }
-        if !own || word.len() < 2 || word.byte(0) != '-' || word.byte(1) == '-' { continue }
-        for k in 1..word.len() {
-            if takes.contains(std.text.from_scalar(word.byte(k).to_u32())) {
-                given = k + 1 == word.len()
-                break
-            }
-            if word.byte(k) == letter { return true }
-        }
+priv fn calms(exact: [str], name: str, letters: str, long: str) -> bool {
+    let from: u64 = 0
+    while from < exact.len() && exact[from] != name { from += 1 }
+    let calm = false
+    for word in exact[std.num.min(from + 1, exact.len())..] {
+        if !word.starts_with("-") { continue }
+        let short = word.len() > 1 && !word.starts_with("--") && word[1..].clone().trim_matches(letters).is_empty()
+        if !short && !among(long, word) { return false }
+        if word == long.split(" ")[0] || (short && word.contains(letters[0..1])) { calm = true }
     }
-    false
+    calm
 }
 
 priv fn has(part: [str], names: str) -> bool {
@@ -439,11 +516,11 @@ priv fn loose_words(text: str) -> Vec<str> {
     out
 }
 
-priv fn harms_git(words: [str]) -> bool {
+priv fn harms_git(words: [str], exact: [str]) -> bool {
     if has(words, "push") && (has_flag(words, "fd", ["--force", "--force-with-lease", "--delete", "--mirror", "--prune"]) || words.any({ word => word.starts_with("+") || word.starts_with(":") })) { return true }
     if has(words, "reset") && has_flag(words, "", ["--hard", "--merge", "--keep"]) { return true }
-    if has(words, "clean") && !calms(words, 'n', "e", "--dry-run") { return true }
-    if has(words, "restore") && !(calms(words, 'S', "s", "--staged") && !has_flag(words, "W", ["--worktree"])) { return true }
+    if has(words, "clean") && !calms(exact, "clean", "nfdxXq", "--dry-run --force --quiet") { return true }
+    if has(words, "restore") && !calms(exact, "restore", "Sq", "--staged --quiet") { return true }
     if has(words, "filter-branch filter-repo update-ref prune checkout-index read-tree") { return true }
     if has(words, "checkout") && (has(words, "-- .") || has_flag(words, "Bfpm", ["--force", "--patch", "--merge", "--ours", "--theirs", "--pathspec-from-file"]) || (!has_flag(words, "b", ["--orphan"]) && after(words, "checkout").len() > 1)) { return true }
     if has(words, "switch") && has_flag(words, "Cfm", ["--force", "--force-create", "--discard-changes", "--merge"]) { return true }
@@ -452,7 +529,7 @@ priv fn harms_git(words: [str]) -> bool {
     if has(words, "stash") && has(words, "drop clear") { return true }
     if has(words, "worktree submodule") && has_flag(words, "f", ["--force"]) { return true }
     if has(words, "config") && has_flag(words, "", ["--global", "--system"]) { return true }
-    has(words, "reflog") && has(words, "expire delete")
+    words.any({ word => word.starts_with("alias.") }) || (has(words, "reflog") && has(words, "expire delete"))
 }
 
 priv fn after(words: [str], name: str) -> Vec<str> {
@@ -473,15 +550,17 @@ priv fn harms(text: str, script: Script) -> bool {
     if script.recalls || has(names.view_of(), HARMFUL) || names.any({ name => name.starts_with("mkfs") }) || low.contains(":|:") { return true }
     if shells && has(names.view_of(), "curl wget iwr invoke-webrequest base64 xxd fetch") { return true }
     for phrase in ["drop table", "drop database", "drop schema", "truncate table", "delete from", "dropdatabase", "flushall", "flushdb"] { if low.contains(phrase) { return true } }
-    groups.any({ group => group_harms(group.view_of(), script.expands) })
+    let exact = !script.is_open() && !script.expands
+    for k in 0..groups.len() { if group_harms(groups[k], if exact { script.parts[k].clone() } else { Vec.new<str>() }, script.expands) { return true } }
+    false
 }
 
-priv fn group_harms(words: [str], expands: bool) -> bool {
+priv fn group_harms(words: [str], exact: [str], expands: bool) -> bool {
     let known = words.to_vec().map { word => std.text.ascii_lower_str(program_name(word)) }
     let names = known.view_of()
     if has(names, "rm del remove-item rd") && (expands || has_flag(words, "rRf", ["--recursive", "--force", "-Recurse", "-Force", "-recurse", "-force"]) || words.any({ word => word.contains("*") }) || has(names, "xargs find")) { return true }
     if has(names, "find fd") && has(words, "-delete") { return true }
-    if has(names, "git") && harms_git(words) { return true }
+    if has(names, "git") && harms_git(words, exact) { return true }
     if has(names, "chmod chown chgrp") && has_flag(words, "R", ["--recursive"]) { return true }
     if has(names, "docker podman docker-compose") && (has(words, "prune rm rmi kill") || (has(words, "down") && has_flag(words, "v", ["--volumes"]))) { return true }
     if has(names, "kubectl helm oc") && has(words, "delete drain uninstall replace scale") { return true }
@@ -495,7 +574,7 @@ priv fn group_harms(words: [str], expands: bool) -> bool {
 
 priv fn dumps_keys(text: str, script: Script) -> bool {
     let low = std.text.lower(text)
-    if script.is_open() && loose_words(text).any({ word => word.split(",").any({ name => is_secret(name) || hints_at_keys(name) }) }) { return true }
+    if script.is_open() && loose_words(text).any({ word => word.replace("=", ",").split(",").any({ name => is_secret(name) || hints_at_keys(name) }) }) { return true }
     if script.expands && opens_key(text) { return true }
     if low.contains("getenvironmentvariable") || (script.is_open() && (mentions(low, "environ") || low.contains("os.environ") || low.contains("process.env"))) { return true }
     for part in script.parts {
@@ -533,7 +612,10 @@ pub fn is_private(command: str) -> bool {
 
 pub fn shows_keys(command: str) -> bool {
     let script = read_script(command, false)
-    script_shows_keys(command, script) || (script.remarks && script_shows_keys(command, read_with(command, false, true)))
+    if script_shows_keys(command, script) { return true }
+    if script.remarks.is_empty() { return false }
+    let bare = without_remarks(command, false)
+    script_shows_keys(bare, read_script(bare, false))
 }
 
 priv fn script_shows_keys(command: str, script: Script) -> bool {
@@ -708,9 +790,10 @@ priv fn Judged.weight(j: Judged) -> u64 {
 pub fn judge(text: str, place: Place) -> Judged needs { std.sys.Fs } {
     let script = read_script(text, place.power)
     let first = judge_script(text, script, place)
-    if !script.remarks { return first }
-    let second = judge_script(text, read_with(text, place.power, true), place)
-    if second.weight() > first.weight() { second } else { first }
+    if script.remarks.is_empty() { return first }
+    let bare = without_remarks(text, place.power)
+    let second = judge_script(bare, read_script(bare, place.power), place)
+    Judged { heads: [], ..if second.weight() > first.weight() { second } else { first } }
 }
 
 priv fn Place.is_folder(place: Place, path: str) -> bool needs { std.sys.Fs } {
@@ -725,15 +808,17 @@ priv fn judge_script(text: str, script: Script, place: Place) -> Judged needs { 
     let strays = false
     let places: Vec<Place> = [place.clone()]
     let away = place.within(place.at) is .None && !place.is_spare(place.at)
+    let adrift = false
     let heads: Vec<str> = []
     let sure = !script.nested && script.inputs.is_empty()
     for part in script.parts {
         let name = std.text.ascii_lower_str(program_name(part[0]))
         let looks = part_reads(part)
         let lists = looks && among(LISTERS, name)
-        let moves = among(MOVERS, name) || (part.len() == 1 && !looks && places.any({ here => here.is_folder(part[0]) }))
+        let steps = part.len() == 1 && !looks && (part[0].contains("$$") || places.any({ here => here.spread(part[0]).0.any({ one => here.is_folder(one) }) }))
+        let moves = among(MOVERS, name) || steps
         let goal = part[part.len() - 1].clone()
-        let lost = (among(MOVERS, name) && (part.len() != 2 || goal.starts_with("-") || goal.starts_with("+") || goal.contains("$$") || is_pattern(goal))) || writes_from_text(name, part)
+        let lost = (moves && ((part.len() != 2 && !steps) || goal.starts_with("-") || goal.starts_with("+") || goal.contains("$$"))) || writes_from_text(name, part)
         let outside = lost
         let paths = if moves && part.len() == 1 { part.clone() } else { paths_of(part) }
         for path in if place.power { path_list(paths) } else { paths } {
@@ -742,8 +827,9 @@ priv fn judge_script(text: str, script: Script, place: Place) -> Judged needs { 
                 if !among(WRITERS, name) && !path.starts_with("$$HOME") { continue }
             }
             for here in places {
-                let (found, known) = if lists { (Vec.filled(1, path.clone()), true) } else { here.spread(path) }
+                let (found, known) = if lists && !moves { (Vec.filled(1, path.clone()), true) } else { here.spread(path) }
                 if !known { reads = false }
+                if !known && moves { lost = true }
                 for one in found {
                     if !lists && here.keeps_keys(one) { return harm(.Keys) }
                     if here.within(one) is .Some(_) { continue }
@@ -753,8 +839,19 @@ priv fn judge_script(text: str, script: Script, place: Place) -> Judged needs { 
             }
         }
         if moves {
-            if lost { away = true }
-            if is_pattern(goal) || goal.contains("$$") { reads = false } else if part.len() > 1 || !among(MOVERS, name) { places.push(Place { at: std.path.anchor_in(place.flavor(), places[places.len() - 1].at, goal), ..place.clone() }) }
+            if lost {
+                away = true
+                adrift = true
+            }
+            let next = places.clone()
+            for here in places {
+                for one in here.spread(goal).0 {
+                    let at = std.path.anchor_in(place.flavor(), here.at, one)
+                    if !next.any({ known => known.at == at }) { next.push(Place { at, ..place.clone() }) }
+                }
+            }
+            if next.len() > PLACES_MOST { return harm(.Outside) }
+            places = next
         }
         if !looks && (away || lost) { return harm(.Outside) }
         if name == "git" && takes_back_file(part, places.view_of()) { return harm(.Danger) }
@@ -781,6 +878,7 @@ priv fn judge_script(text: str, script: Script, place: Place) -> Judged needs { 
     }
     for target in script.targets {
         if among(QUIET_TARGETS, target) { continue }
+        if adrift && !std.path.is_abs_in(place.flavor(), target) { return harm(.Outside) }
         for here in places {
             for one in here.spread(target).0 {
                 if here.keeps_keys(one) { return harm(.Keys) }
@@ -796,11 +894,15 @@ priv fn judge_script(text: str, script: Script, place: Place) -> Judged needs { 
 }
 
 priv fn is_key_pattern(glob: str) -> bool {
-    let low = std.text.lower(glob).replace("\\", "/")
-    for mark in ["{", "}", "/", " "] { low = low.replace(mark, ",") }
-    for piece in low.split(",") {
-        if piece.is_empty() || piece.starts_with("!") || piece.replace("*", "").is_empty() { continue }
-        if is_secret(piece) || hints_at_keys(piece) || (is_pattern(piece) && KEY_SAMPLES.any({ name => fits_pattern(piece, name) })) { return true }
+    let low = std.text.lower(glob).replace("{", FOLD_OPEN).replace("}", FOLD_SHUT).replace(",", FOLD_NEXT)
+    for word in "${low.replace("\\", "/")} ${low.replace("\\", "")}".split(" ") {
+        let ways: Vec<str> = []
+        if !unfold(word, mut ways) { return true }
+        for piece in std.text.join(ways, FOLD_NEXT).split(FOLD_NEXT) {
+            if piece.starts_with("!") || piece.trim_matches("*/").is_empty() { continue }
+            if is_secret(piece) || hints_at_keys(piece) || (piece.contains(".git/") && fits_pattern("*$piece", "/.git/config")) { return true }
+            for name in piece.split("/") { if is_pattern(name) && !name.trim_matches("*").is_empty() && KEY_SAMPLES.any({ sample => fits_pattern(name, sample) }) { return true } }
+        }
     }
     false
 }

@@ -420,7 +420,10 @@ priv fn TermPane.shown_command(p: TermPane, b: Block) -> str {
     let from = b.input ?? vt.AbsPoint { abs_row: b.start, col: 0 }
     if output <= from.abs_row { return "" }
     let last_col = p.state.term.cols().saturating_sub(1)
-    p.text_between(from, vt.AbsPoint { abs_row: output - 1, col: last_col }).trim().clone()
+    let text = p.text_between(from, vt.AbsPoint { abs_row: output - 1, col: last_col })
+    let row = p.text_between(from, vt.AbsPoint { abs_row: from.abs_row, col: last_col }).trim_end().clone()
+    if !text.starts_with(row) { return text.trim().clone() }
+    "${p.without_side(from, row)}${text[row.len()..]}".trim().clone()
 }
 
 pub fn TermPane.output_span(p: TermPane, b: Block) -> Option<(u64, vt.AbsPoint)> {

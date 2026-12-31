@@ -34,9 +34,9 @@ test "looking around is told from changing things" {
             "npm test", "mkdir a", "echo hi > a.txt", "git commit -m 'x'", "git push", "cat $(ls)", "ls && touch x", "find . -exec touch {} +", "echo $$HOME", "git branch new", "git diff --output=x", "./ls",
             "sort -o a b", "fd -x touch", "rm a.txt", "docker compose up -d", "python3 a.py", "uniq a b", "git tag v1", "brew install jq", "FOO=1 ls",
             "git stash", "git branch list", "git tag list", "git branch -l topic", "review-tool --help", "arch -arm64 echo x", "uniq -- a.txt -report", "sort --out=report a.txt", "git grep -Oecho x", "git grep --open=echo x", "printf -v x ok",
-            "echo (date)", "echo =(date)", "ls *(e:x:)", "git diff --no-index a.txt b", "git checkout topic", "git checkout -b topic", "git switch topic", "git restore --staged a.txt", "git commit -m 'Drop rm -rf, sudo and tokens'", "docker inspect a",
+            "echo (date)", "echo =(date)", "git diff --no-index a.txt b", "git checkout topic", "git checkout -b topic", "git switch topic", "git restore --staged a.txt", "git commit -m 'Drop rm -rf, sudo and tokens'", "docker inspect a",
             "go list ./...", "git remote -v", "python3 token.py", "git checkout token-refresh",
-            "sed -i 's/a/b/' a.txt", "sed -n '/x/p' a.txt", "awk -F / '{print $$1}' a.txt", "git clean -n", "git checkout -b topic && head -n 1 a.txt", "prettier --write src/**/*.ts", "cat src/**/a", "ls {a,b}", "for f in *.txt; do echo $$f; done", "docker run -v data:/data x", "jq -f a.txt b",
+            "sed -i 's/a/b/' a.txt", "sed -n '/x/p' a.txt", "awk -F / '{print $$1}' a.txt", "git clean -n", "git checkout -b topic && head -n 1 a.txt", "prettier --write src/**/*.ts", "cat src/**/a", "for f in *.txt; do echo $$f; done", "docker run -v data:/data x", "jq -f a.txt b",
         ]) == ""
         assert all_are("Harms Danger", work(), [
             "rm -rf build", "rm -fr build", "rm *.o", "sudo ls", "ls; sudo rm x", "git push --force", "git push -f", "git push origin +main", "git reset --hard", "git reset --har", "git clean -fd", "git checkout .", "git checkout -- a",
@@ -104,7 +104,7 @@ test "a second reading of a line by the shell finds nothing that was not judged"
         assert all_are("Changes Outside", work(), ["cd li* && cat report.txt", "tr a b < ../else/report.txt", "cat <../else/report.txt", "tr a b </else/report.txt>/dev/null"]) == ""
         assert all_are("Harms Keys", work(), ["tr a a < .env", "tr a a <.env", "cat < src/key.pem", "< .env", "tr a a < .e*", "cat <.env >a.txt", "tr a a < $$HOME/.ssh/config"]) == ""
         assert all_are("Changes Plain", work(), [
-            "echo ok # Tom's note\ntouch proof # that's all", "echo ok # note", "echo 'a\\'b' ; touch proof ; echo '", "echo \"\\\"\" ; touch proof ; echo \\\"", "echo hi >&1file", "echo hi >a.txt>/dev/null", "cat <<< text", "python3 < a.py", "cat <", "echo hi 2>&1 >x", "sort < $$F",
+            "echo ok # Tom's note\ntouch proof # that's all", "echo 'a\\'b' ; touch proof ; echo '", "echo \"\\\"\" ; touch proof ; echo \\\"", "echo hi >&1file", "echo hi >a.txt>/dev/null", "cat <<< text", "python3 < a.py", "cat <", "echo hi 2>&1 >x", "sort < $$F",
         ]) == ""
         assert all_are("Reads Plain", work(), ["sort < a.txt", "tr a b <a.txt", "wc -l < src/token.rs", "ls 2>&1", "ls 2>&1 | head -3", "ls >/dev/null 2>&1", "ls 2>&-", "echo \"a\\\"b\"", "echo a#b", "grep '#' a.txt", "echo \"\\$$x\""]) == ""
         assert all_are("Harms Danger", work(), [
@@ -114,6 +114,55 @@ test "a second reading of a line by the shell finds nothing that was not judged"
         assert shows_keys("tr a a < .env") && !shows_keys("tr a a < a.txt")
         for glob in [".env", "*.pem", "**/.env*", ".e*", "{a.txt,.env}", "*.env", "id_*", "src/*.key"] { assert "$glob ${judged(judge_search(glob, "", work()))}" == "$glob Harms Keys" }
         for glob in ["", "*", "**/*", "*.rs", "src/**/*.{ts,tsx}", "!.env", "*.json"] { assert "$glob ${judged(judge_search(glob, "", work()))}" == "$glob Reads Plain" }
+    }
+}
+
+test "names spelled in another way, remarks and flags do not hide what a line does" {
+    if on_windows() { return }
+    provide { std.sys.MemFs } {
+        fill_work()?
+        assert all_are("Harms Danger", work(), [
+            "git clean --force -e -n", "git clean -fdn --no-dry-run", "git clean -fd -e 'foo -n'", "git clean -fd # Tom's --dry-run", "git clean -fd # --dry-run", "git clean -n $$X", "git clean -fd 'a -n'", "git restore --staged --worktree a.txt", "git -c alias.z='clean -fd' z",
+            "{rm,-rf,src}", "ls *(e:x:)", "cat .e(n)v", "cat $$'\\x2eenv'", "# it's\nrm -rf src",
+        ]) == ""
+        assert all_are("Harms Keys", work(), [
+            "wc -l < $$'.env'", "wc -l < \".en\\\nv\"", "cat $$'.env'", "cat $$\".env\"", "cat .en\\\nv", "cat .e{nv,x}", "cat .e{n..n}v", "cat {\".env\",a.txt}", "F=.env; cat $$F", "cat src/{key,x}.pem",
+        ]) == ""
+        assert all_are("Harms Outside", work(), [
+            "cd li* && echo hi > x", "cd $$X; echo hi > x", "li* && touch x", "$$X && touch x", "touch {/else/x,y}", "touch {\"/else/x\",y}", "echo hi > {/else/x,y}", "cp a.txt /{else,tmp}/x", "cd nowhere; cd link; touch x",
+        ]) == ""
+        assert all_are("Reads Plain", work(), [
+            "ls -la # files", "git status --short # current status", "echo ok # note", "cd s* && pwd", "cd s* && cat token.rs", "ls {a,b}", "cat {a,notes}.txt", "echo $$'a b'", "echo {1..3}",
+        ]) == ""
+        assert all_are("Changes Plain", work(), [
+            "git clean --force --dry-run", "git clean --quiet -nd", "git restore -qS a.txt", "mkdir -p src/{a,b}/c", "cd s* && touch x", "cd src && echo hi > x", "f() { ls; }", "a=(b c)", "git stash show stash@{0}",
+        ]) == ""
+        assert judged(judge("cd li*; ls > /work/x", work())) == "Changes Outside"
+        assert heads_of("mkdir -p src/{a,b}/c") == ["mkdir"] && heads_of("npm test # note").is_empty()
+        assert shows_keys("wc -l < $$'.env'") && shows_keys("cat .e{nv,x}")
+        for glob in ["*.{pem,key}", "id_{rsa,ed25519}", "**/.git/config", "**/.git/*", "*.{ts,p{em,fx}}", "a.txt .env", "\\.env", ".e\\nv", ".s?h/*", "{a"] { assert "$glob ${judged(judge_search(glob, "", work()))}" == "$glob Harms Keys" }
+        for glob in ["*.{ts,js}", "src/*", "src/{a,b}/**", "*.sh", "!**/.env", "{a,b}/*.{c,h}"] { assert "$glob ${judged(judge_search(glob, "", work()))}" == "$glob Reads Plain" }
+    }
+}
+
+test "no text makes the rules fall" {
+    if on_windows() { return }
+    provide { std.sys.MemFs } {
+        fill_work()?
+        let bits = ["'", "\"", "\\", "$$", "é", "\u{301}", "{", "}", ",", "..", "#", " ", "\n", "\r\n", "<", ">", "&", "|", ";", "(", ")", "`", "!", "*", "[", "]", "?", "~", "/", "-", "=", ":", "a", ".env", "cd", "git", "clean", "rm", "👩‍👩‍👧", "\x01", "\x03", "env:"]
+        let seed: u64 = 7
+        for _ in 0..4_000 {
+            let text = ""
+            for _ in 0..12 {
+                seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+                text.push(bits[(seed / 65_536) % bits.len()])
+            }
+            let ruling = judge(text, work())
+            let _ = judge_search(text, "", Place { power: true, ..work() })
+            let _ = judge(text, Place { power: true, ..work() })
+            let _ = is_private(text) || shows_keys(text)
+            assert !(ruling.risk is .Harms) || ruling.heads.is_empty()
+        }
     }
 }
 

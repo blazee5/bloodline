@@ -508,7 +508,7 @@ test "a whole talk goes through the program, which is started once and continued
 
 test "it is told whether the shell has run the very command that was sent" {
     assert ran_same("cat a b", .Some("cat ab"), "") == .Some(false) && ran_same("for i in 1\ndo x\ndone", .Some("for i in 1; do x; done"), "") == .Some(true) && ran_same("ls  -la", .Some("ls -la"), "") == .Some(true)
-    assert ran_same("make test", .Some("make  test"), "") == .Some(true)
+    assert ran_same("make test", .Some("make  test"), "") == .Some(true) && ran_same("make test", .Some("make; test"), "") == .Some(false)
     assert ran_same("for i in 1 2\ndo echo $$i\ndone", .Some("for i in 1 2; do echo $$i; done"), "") == .Some(true)
     assert ran_same("make test", .Some("make test-all"), "make test-all") == .Some(false)
     assert ran_same("make test", .None, "make test") == .Some(true)
@@ -701,7 +701,10 @@ test "a command that starts after the stop is stopped, one of the user is left a
         let sh = ui.Window.headless(.Dark)
         let link = open_hub()?
         defer close_hub(move link)
-        for own in [true, false] {
+        let late: u64 = 5 + START_NS * 2
+        let tries: Vec<(str, u64, bool)> = [("make test", 5, true), ("make all", 5, true), ("make; test", 5, true), ("make test", 5, false), ("maket est", 5, false), ("make test", late, true)]
+        for (text, at, told) in tries {
+            let own = text == "make test" && at == 5
             let ws = chatting(link, mut sh)?
             ws.chats[0].busy = true
             ws.chats[0].folder = ws.panes[0].cwd.clone()
@@ -710,10 +713,10 @@ test "a command that starts after the stop is stopped, one of the user is left a
             assert accepted(mut ws, 3) == "amake test"
             ws.on_event(key('c', CTRL), link, mut sh, 4)
             assert ws.panes[0].unwanted is .Some(_) && !sent(ws.panes[0].outbox).contains("\x03")
-            let text = if own { "make test" } else { "make all" }
-            learned(mut ws, "$text$ENTERED\x1b]3008;start=$SIGNAL;save=0;cmdline=${text.replace(" ", "%20")}\x07${RUN_C}two\r\n", 5)
+            let report = if told { "\x1b]3008;start=$SIGNAL;save=0;cmdline=${text.replace(" ", "%20").replace(";", "%3B")}\x07" } else { "" }
+            learned(mut ws, "$text$ENTERED$report${RUN_C}two\r\n", at)
             ws.panes[0].outbox.clear()
-            ws.think(5)
+            ws.think(at)
             assert ws.panes[0].unwanted is .None && (sent(ws.panes[0].outbox) == "\x03") == own
             ws.destroy(mut sh)
         }
@@ -738,13 +741,13 @@ test "a question is not seen while the window is hidden, and what is typed is no
         assert !ws.chats[0].is_seen(4 + START_NS) && ws.chats[0].is_seen(4 + START_NS * 2)
         ws.renew_chat(0, 5)
         ws.chats[0].busy = true
-        for (typed, told) in [("export API_KEY=abc", false), ("make te", true)] {
-            learned(mut ws, "\r\n$PROMPT_A$EDITS$typed", 5)
+        for (typed, told) in [("export API_KEY=abc", false), ("export API_KEY=abc\x1b[18D", false), ("exp\x1b[90mort API_KEY=abc\x1b[39m\x1b[15D", false), ("export API_KEY=abc\r\n$PROMPT_A${EDITS}make te", false), ("make te", true)] {
+            learned(mut ws, "${if told { "\x1b[2J\x1b[H" } else { "\r\n" }}$PROMPT_A$EDITS$typed", 5)
             let _ = written_to(mut ws.chats[0])
             ws.chats[0].hear(.Calls { request: "r1", rpc: "7", call: "t1", tool: "look", input: "{}" }, true, 5)
             ws.chats[0].work(mut ws.panes[0], true, 5)
             let back = written_to(mut ws.chats[0])
-            assert back.contains(typed) == told && back.contains("can hold a key") != told
+            assert back.contains(typed) == told && !back.contains("abc") && back.contains("can hold a key") != told
         }
         ws.destroy(mut sh)
     }
@@ -758,7 +761,8 @@ test "a plain prompt gives the whole line, without what the shell suggests or sh
         let ws = chatting(link, mut sh)?
         for (text, want) in [
             ("explain this", "explain this"), ("explain this\x1b[4D", "explain this"), ("explain this\x1b[12D", "explain this"), ("git st\x1b[90match\x1b[39m\x1b[4D", "git st"), ("git st\x1b[38;2;85;85;85match\x1b[39m\x1b[4D", "git st"), ("git st\x1b[2match\x1b[22m\x1b[4D", "git st"),
-            ("ls\x1b[30C12:30\x1b[35D", "ls"), ("ls -la\x1b[30C12:30\x1b[38D", "ls -la"), ("one\r\n  two\x1b[A\x1b[3D", "one\n  two"), ("", ""), ("\x1b[90mls\x1b[39m\x1b[2D", ""),
+            ("ls\x1b[999C\x1b[4D12:30\x1b[5G", "ls"), ("ls -la\x1b[999C\x1b[4D12:30\x1b[4G", "ls -la"), ("ls -la\x1b[999C\x1b[5D12:30\x1b[4G", "ls -la"), ("a   b\x1b[999C\x1b[4D12:30\x1b[3G", "a   b"),
+            ("explain   these words\x1b[3G", "explain   these words"), ("explain   these words\x1b[10G", "explain   these words"), ("git sta\x1b[90mtus\x1b[39m\x1b[6D", "git sta"), ("git\x1b[2m status\x1b[22m\x1b[3G", "git"), ("one\r\n  two\x1b[A\x1b[3D", "one\n  two"), ("", ""), ("\x1b[90mls\x1b[39m\x1b[2D", ""),
         ] {
             learned(mut ws, "\x1b[2J\x1b[H\x1b]133;A\x07${NEAR}> \x1b]133;B\x07$text", 5)
             assert ws.panes[0].typed_line() == want

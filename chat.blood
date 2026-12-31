@@ -297,9 +297,10 @@ priv fn TermPane.told_output(p: TermPane, b: Block, head: u64, tail: u64) -> str
 
 priv fn TermPane.told_screen(p: TermPane) -> str {
     if p.running is .Some(run) && p.block(run.id) is .Some(b) && (is_private(p.command_text(b)) || shows_keys(p.command_text(b))) { return "(the screen is not shown, it can hold keys)" }
-    let typed = if p.running is .None { p.typed_line() } else { "" }
-    if !typed.is_empty() && (is_private(typed) || shows_keys(typed)) { return "(the screen is not shown, the user has typed something there that can hold a key)" }
-    p.screen_text()
+    let typed = if p.running is .None && p.prompt_end() is .Some(mark) { p.text_between(mark, p.last_cell()).trim().clone() } else { "" }
+    let text = p.screen_text()
+    if (!typed.is_empty() && (is_private(typed) || shows_keys(typed))) || (!p.state.term.is_alt_screen() && text.lines().any({ row => is_private(row.trim()) })) { return "(the screen is not shown, the user has typed something there that can hold a key)" }
+    text
 }
 
 priv fn Block.end_words(b: Block) -> str { if !b.done { "still running" } else if b.exit_code is .Some(code) { "exit code $code" } else { "ended" } }
@@ -546,7 +547,7 @@ priv fn Chat.ask_first(mut c: Chat, p: TermPane, what: str, auto: bool, now: u64
 }
 
 pub fn ran_same(sent: str, said: Option<str>, shown: str) -> Option<bool> {
-    if said is .Some(text) { return .Some(spaced_out(text) == spaced_out(sent)) }
+    if said is .Some(text) { return .Some(spaced_out(text) == spaced_out(sent) || (sent.trim().contains("\n") && spaced_out(text.replace(";", " ")) == spaced_out(sent.replace(";", " ")))) }
     let want = squeezed(sent)
     let seen = squeezed(shown)
     if seen == want || shows_all(shown, sent, true) { .Some(true) } else if seen.is_empty() || seen.contains(want) { .None } else { .Some(false) }
@@ -554,7 +555,7 @@ pub fn ran_same(sent: str, said: Option<str>, shown: str) -> Option<bool> {
 
 priv fn spaced_out(text: str) -> str {
     let out = text.clone()
-    for mark in ["\n", "\t", "\r", ";"] { out = out.replace(mark, " ") }
+    for mark in ["\n", "\t", "\r"] { out = out.replace(mark, " ") }
     std.text.join(out.split(" ").filter({ word => !word.is_empty() }), " ")
 }
 
@@ -741,7 +742,8 @@ pub fn TermPane.stop_unwanted(mut p: TermPane, now: u64) {
         if b.id < job.from { continue }
         let same = ran_same(job.text, p.said_text(b.id), p.command_text(b))
         if same is .None && now < job.until { return }
-        if same == .Some(true) && p.program_id() == .Some(b.id) { p.send_text("\x03") }
+        let sure = p.said_text(b.id) is .Some(_) || job.text.contains("\n") || spaced_out(p.command_text(b)) == spaced_out(job.text)
+        if same == .Some(true) && sure && p.running is .Some(run) && run.id == b.id && run.ns < job.until { p.send_text("\x03") }
         p.unwanted = .None
         return
     }

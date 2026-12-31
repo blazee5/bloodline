@@ -290,6 +290,20 @@ test "every shell opened inside gets its own key and loses it when it is left" {
     }
 }
 
+test "what the shell shows at the right is not a part of the command" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        for (typed, want) in [("ls\x1b[999C\x1b[4D12:30", "ls"), ("a   b", "a   b"), ("a   b\x1b[999C\x1b[4D12:30", "a   b"), ("one\x1b[999C\x1b[4D12:30\r\n  two", "one\n  two")] {
+            let ws = guest_ws(link, mut sh)?
+            learned(mut ws, "\r\n$PROMPT_A${PLAIN}$typed\r\n${RUN_C}out\r\n", 1)
+            assert ws.panes[0].command_text(ws.panes[0].blocks[ws.panes[0].blocks.len() - 1]) == want
+            ws.destroy(mut sh)
+        }
+    }
+}
+
 test "a command of the other side counts only while the screen shows it" {
     provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
         let sh = ui.Window.headless(.Dark)
