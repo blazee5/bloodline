@@ -101,10 +101,10 @@ priv fn bits_of(text: [u8], mut inl: md.Inlines) -> Vec<Bit> {
     let link = ""
     inl.parse(text) { item =>
         match item {
-            .Text { text } => out.push(Bit { text: std.text.from_utf8_lossy(text), tone: if !link.is_empty() { .Link } else if strong > 0 { .Strong } else { .Plain }, to: link.clone() })
-            .Code { text } => out.push(Bit { text: std.text.from_utf8_lossy(text), tone: .Code })
-            .Html { text } => out.push(Bit { text: std.text.from_utf8_lossy(text), tone: .Plain })
-            .Autolink { text, .. } => out.push(Bit { text: std.text.from_utf8_lossy(text), tone: .Link, to: std.text.from_utf8_lossy(text) })
+            .Text { text: said } => out.push(Bit { text: std.text.from_utf8_lossy(said), tone: if !link.is_empty() { .Link } else if strong > 0 { .Strong } else { .Plain }, to: link.clone() })
+            .Code { text: said } => out.push(Bit { text: std.text.from_utf8_lossy(said), tone: .Code })
+            .Html { text: said } => out.push(Bit { text: std.text.from_utf8_lossy(said), tone: .Plain })
+            .Autolink { text: said, .. } => out.push(Bit { text: std.text.from_utf8_lossy(said), tone: .Link, to: std.text.from_utf8_lossy(said) })
             .Open { tag } => { if tag is .Strong { strong += 1 } }
             .Close { tag } => { if tag is .Strong { strong = strong.saturating_sub(1) } }
             .Link { dest, .. } => { link = std.text.from_utf8_lossy(dest) }
@@ -125,12 +125,12 @@ priv fn table_text(raw: [u8]) -> str {
     std.text.join(out, "\n")
 }
 
-priv fn read_parts(text: str) -> Vec<Part> {
+priv fn read_parts(source: str) -> Vec<Part> {
     let out: Vec<Part> = []
     let depth: u64 = 0
     let quotes: u64 = 0
     let mark = ""
-    md.parse_events(text, .Gfm) { batch, inl =>
+    md.parse_events(source, .Gfm) { batch, inl =>
         for k in 0..batch.events.len() {
             match batch.events[k] {
                 .Quote { count } => { quotes += count }
@@ -188,6 +188,7 @@ priv fn words_of(text: str) -> Vec<str> {
 
 priv fn clings(word: str) -> bool { ",.;:!?)…»”".contains(word.trim_end()) && !word.trim().is_empty() }
 
+@derive(Copy)
 priv struct Pen {
     left: f32
     right: f32

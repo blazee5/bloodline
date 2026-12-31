@@ -315,16 +315,16 @@ priv fn Workspace.chat_key(mut ws: Workspace, i: u64, key: i32, mods: vt.KeyMods
     let stride: Stride = if mods.super_key { .Line } else if mods.alt { .Word } else { .Letter }
     if key == ui.engine.HOST_KEY_LEFT || key == ui.engine.HOST_KEY_RIGHT {
         if mods.super_key && mods.alt { return false }
-        ws.chats[i].draft.go(stride, key == ui.engine.HOST_KEY_RIGHT, mods.shift)
+        ws.chats[i].draft.press(stride, key == ui.engine.HOST_KEY_RIGHT, mods)
         return true
     }
     if key == ui.engine.HOST_KEY_HOME || key == ui.engine.HOST_KEY_END {
-        ws.chats[i].draft.go(.Line, key == ui.engine.HOST_KEY_END, mods.shift)
+        ws.chats[i].draft.press(.Line, key == ui.engine.HOST_KEY_END, mods)
         return true
     }
     if key == ui.engine.HOST_KEY_UP || key == ui.engine.HOST_KEY_DOWN {
         if mods.super_key && (mods.alt || mods.shift) { return false }
-        if key == ui.engine.HOST_KEY_UP && ws.chats[i].draft.text.is_empty() { ws.chats[i].draft.put(ws.chats[i].asked()) } else { ws.chats[i].draft.go(if mods.super_key { .All } else { .Row }, key == ui.engine.HOST_KEY_DOWN, mods.shift) }
+        if key == ui.engine.HOST_KEY_UP && ws.chats[i].draft.text.is_empty() { ws.chats[i].draft.put(ws.chats[i].asked()) } else { ws.chats[i].draft.press(if mods.super_key { .All } else { .Row }, key == ui.engine.HOST_KEY_DOWN, mods) }
         return true
     }
     if key == ui.engine.HOST_KEY_PAGE_UP || key == ui.engine.HOST_KEY_PAGE_DOWN {
@@ -345,12 +345,12 @@ priv fn Workspace.chat_key(mut ws: Workspace, i: u64, key: i32, mods: vt.KeyMods
     if mods.ctrl && !mods.super_key {
         match key {
             'c' => { if ws.chats[i].busy { ws.stop_chat(i, now) } else { ws.chats[i].draft.set("") } }
-            'a' => ws.chats[i].draft.go(.Line, false, false)
-            'e' => ws.chats[i].draft.go(.Line, true, false)
-            'b' => ws.chats[i].draft.go(.Letter, false, false)
-            'f' => ws.chats[i].draft.go(.Letter, true, false)
-            'p' => ws.chats[i].draft.go(.Row, false, false)
-            'n' => ws.chats[i].draft.go(.Row, true, false)
+            'a' => ws.chats[i].draft.go(.Line, false)
+            'e' => ws.chats[i].draft.go(.Line, true)
+            'b' => ws.chats[i].draft.go(.Letter, false)
+            'f' => ws.chats[i].draft.go(.Letter, true)
+            'p' => ws.chats[i].draft.go(.Row, false)
+            'n' => ws.chats[i].draft.go(.Row, true)
             'h' => ws.chats[i].draft.wipe(.Letter, false)
             'd' => ws.chats[i].draft.wipe(.Letter, true)
             'w' => ws.chats[i].draft.wipe(.Word, false)
@@ -380,6 +380,8 @@ priv fn Workspace.chat_key(mut ws: Workspace, i: u64, key: i32, mods: vt.KeyMods
     true
 }
 
+priv fn Draft.press(mut d: Draft, step: Stride, ahead: bool, mods: vt.KeyMods) { if mods.shift { d.stretch(step, ahead) } else { d.go(step, ahead) } }
+
 priv fn Workspace.last_answer(ws: Workspace, i: u64) -> str {
     let k = ws.chats[i].talks.len()
     while k > 0 {
@@ -400,13 +402,13 @@ pub fn Workspace.push_chat(mut ws: Workspace, i: u64, knob: ChatKnob, mut sh: ui
         }
         .Mode(auto) => {
             if auto != ws.setup.settings.on_its_own() { ws.pick_ai_mode(auto, mut sh, now) }
-            while auto && !ws.chats[i].questions.is_empty() && !ws.chats[i].questions[0].harm { ws.chats[i].decide(true, false, "", now) }
+            while auto && !ws.chats[i].questions.is_empty() && !ws.chats[i].questions[0].harm { ws.chats[i].decide(.Yes, now) }
         }
         .Send => ws.send_draft(i, now)
         .Stop => ws.stop_chat(i, now)
-        .Allow => ws.chats[i].decide(true, false, "", now)
-        .Always => ws.chats[i].decide(true, true, "", now)
-        .Deny => ws.chats[i].decide(false, false, "", now)
+        .Allow => ws.chats[i].decide(.Yes, now)
+        .Always => ws.chats[i].decide(.Always, now)
+        .Deny => ws.chats[i].decide(.No(""), now)
         .Detach => { ws.chats[i].about = .None }
         .Copy { talk, code } => {
             let _ = sh.clipboard_write(ws.chats[i].talks[talk].prose.boxes[code].text)

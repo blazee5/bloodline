@@ -94,7 +94,7 @@ priv fn Workspace.draw_knob(ws: Workspace, i: u64, b: Brush, knob: ChatKnob, s: 
             b.box(frame, c_ui(b.ch.bar_bg, 0.0), ink, 2.5, 1.5, mut v)
             b.box(spot(frame.x + lead, frame.y + 3.0, 13.0 - lead, 6.0), ink, ink, 1.0, 0.0, mut v)
         }
-        .Fresh => { if !c.talks.is_empty() { b.button("New chat", s, false, over, mut v) } }
+        .Fresh => { if !c.talks.is_empty() { b.button("New chat", s, look_of(false, over), mut v) } }
         .Mode(own) => {
             if own == auto { b.box(s, c_ui(if own { mix(b.ch.tab_active_bg, b.ch.bell, 0.16) } else { b.ch.pill_hover_bg }), c_ui(if own { b.ch.bell } else { b.ch.bar_border }), 7.0, 1.0, mut v) }
             b.ink(if own { "On its own" } else { "Asks first" }, s, c_ui(if own == auto || over { b.ch.tab_text } else { b.ch.tab_muted }), ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), mut v)
@@ -116,11 +116,11 @@ priv fn Workspace.draw_knob(ws: Workspace, i: u64, b: Brush, knob: ChatKnob, s: 
             b.box(s, fill, if over { c_ui(b.ch.tab_text) } else { fill }, 7.0, 1.0, mut v)
             b.ink("Allow  ${key_label(ui.engine.HOST_KEY_ENTER, 0)}", s, c_ui(on_accent(b.ch)), ui.Font.aligned(13.5, ui.FACE_MEDIUM, .Center), mut v)
         }
-        .Deny => b.button("No  esc", s, false, over, mut v)
-        .Always => { if !c.questions.is_empty() { b.button(always_label(c.questions[0]), s, false, over, mut v) } }
+        .Deny => b.button("No  esc", s, look_of(false, over), mut v)
+        .Always => { if !c.questions.is_empty() { b.button(always_label(c.questions[0]), s, look_of(false, over), mut v) } }
         .Copy { talk, code } => b.small(if c.copied == .Some((talk, code)) { "Copied" } else { "Copy" }, s, over, mut v)
         .Insert { .. } => b.small("Insert", s, over, mut v)
-        .Help(k) => { if c.talks[k].entry is .Note { help, .. } { b.button(if help is .Install { "Insert the command" } else { "Sign in" }, s, false, over, mut v) } }
+        .Help(k) => { if c.talks[k].entry is .Note { help, .. } { b.button(if help is .Install { "Insert the command" } else { "Sign in" }, s, look_of(false, over), mut v) } }
         .Idea(_) | .Step(_) | .Visit { .. } | .Field => {}
     }
 }

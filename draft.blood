@@ -99,11 +99,12 @@ priv fn Draft.beside(d: Draft, step: Stride, ahead: bool) -> u64 {
     }
 }
 
-pub fn Draft.go(mut d: Draft, step: Stride, ahead: bool, stretch: bool) {
+pub fn Draft.stretch(mut d: Draft, step: Stride, ahead: bool) { d.at = d.beside(step, ahead) }
+
+pub fn Draft.go(mut d: Draft, step: Stride, ahead: bool) {
     let (from, to) = d.span()
-    let leaves = !stretch && from != to && step is .Letter
-    d.at = if leaves { if ahead { to } else { from } } else { d.beside(step, ahead) }
-    if !stretch { d.from = d.at }
+    d.at = if from != to && step is .Letter { if ahead { to } else { from } } else { d.beside(step, ahead) }
+    d.from = d.at
 }
 
 pub fn Draft.wipe(mut d: Draft, step: Stride, ahead: bool) {

@@ -1,0 +1,83 @@
+namespace bloodline
+
+priv fn rows_in(p: Prose) -> Vec<str> {
+    let out: Vec<str> = []
+    let y: f32 = -1.0
+    for piece in p.pieces {
+        if piece.y != y { out.push("") }
+        y = piece.y
+        let last = out.len() - 1
+        out[last].push(if piece.tone is .Code { "[${piece.text}]" } else { piece.text.clone() })
+    }
+    out
+}
+
+test "an answer is laid out in lines that fit, with code, lists and links kept apart" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let r = Ruler {}
+        let text = "The bug was in `prices.py`, **not** the test.\n\n- first\n- second [site](https://a.b/c)\n\n```sh\nls -la\ncd ..\n```\n\n> quoted\n"
+        let p = lay_prose(text, 380.0, mut r, sh)
+        let rows = rows_in(p)
+        assert rows[0].starts_with("The bug was in [prices.py], not") && rows.contains("•first") && rows.contains("ls -la") && rows.contains("cd ..")
+        for piece in p.pieces { assert piece.x >= 0.0 && piece.x + piece.w <= 388.0 && piece.y + LINE_H <= p.h + LINE_H }
+        assert p.boxes.len() == 1 && p.boxes[0].text == "ls -la\ncd .." && p.boxes[0].lang == "sh" && is_shell_code(p.boxes[0].lang)
+        assert p.pieces.any({ piece => piece.tone is .Link && piece.to == "https://a.b/c" && piece.text == "site" })
+        assert p.pieces.any({ piece => piece.tone is .Strong && piece.text.contains("not") })
+        assert p.bars.any({ bar => bar.2 < 0.0 })
+        for w in [90.0f32, 140.0, 233.0] {
+            let narrow = lay_prose("Changed `total(items) * (100 - percent) / 100`, so averyveryverylongwordwithoutspaces fits. $text", w, mut r, sh)
+            for piece in narrow.pieces { assert piece.x + piece.w <= w + 12.5 }
+            for k in 1..narrow.pieces.len() {
+                let a = narrow.pieces[k - 1].clone()
+                let b = narrow.pieces[k].clone()
+                assert b.y > a.y || a.tone is .Quiet || (b.y == a.y && b.x + 0.01 >= a.x + a.w)
+                if b.y == a.y && a.tone is .Code { assert b.tone != .Code }
+            }
+        }
+        assert lay_prose("", 300.0, mut r, sh).pieces.is_empty()
+        assert lay_code("a\nb\nc\nd", 300.0, 2, mut r, sh).h == CODE_LINE_H * 2.0
+    }
+}
+
+test "the message field edits, wraps, moves by words and rows and undoes" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let r = Ruler {}
+        let d = Draft {}
+        d.put("hello wide world")
+        d.go(.Word, false)
+        d.stretch(.Word, false)
+        assert d.chosen() == "wide "
+        d.put("small ")
+        assert d.text == "hello small world" && d.at == 12
+        d.undo(true)
+        assert d.text == "hello wide world"
+        d.undo(false)
+        assert d.text == "hello small world"
+        d.wipe(.Word, false)
+        assert d.text == "hello world"
+        d.go(.Line, true)
+        d.put("\nпривет 👋🏽")
+        d.wipe(.Letter, false)
+        assert d.text == "hello world\nпривет "
+        d.go(.All, false)
+        d.wipe(.Letter, false)
+        assert d.text.starts_with("hello") && d.at == 0
+        d.set("one two three four five six seven\nend")
+        d.lay(100.0, mut r, sh)
+        assert d.lines.len() > 3
+        for k in 0..d.lines.len() {
+            assert d.lines[k].stops[d.lines[k].stops.len() - 1].1 <= 108.0
+            if k > 0 { assert d.lines[k].start >= d.lines[k - 1].end }
+        }
+        d.go(.All, false)
+        let seen: Vec<u64> = [d.at]
+        for _ in 0..d.lines.len() {
+            d.go(.Row, true)
+            seen.push(d.at)
+        }
+        for k in 1..seen.len() { assert seen[k] > seen[k - 1] }
+        assert d.at == d.text.len() && d.stop_at(0, -5.0) == 0
+    }
+}

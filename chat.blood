@@ -17,7 +17,6 @@ priv const ATTACHED_TAIL: u64 = 12_000
 priv const STORY_MOST: u64 = 8
 priv const CUT_LINES: u64 = 14
 priv const RUN_TOOL: str = "mcp__terminal__run"
-priv const LOOK_TOOL: str = "mcp__terminal__look"
 priv const TYPE_TOOL: str = "mcp__terminal__type"
 pub const INSTALL_LINE: str = "curl -fsSL https://claude.ai/install.sh | bash"
 pub const INSTALL_WINDOWS: str = "irm https://claude.ai/install.ps1 | iex"
@@ -141,11 +140,9 @@ pub fn clip(text: str, head: u64, tail: u64) -> str {
     "${text[0..to]}\n… ${from - to} bytes left out …\n${text[from..]}"
 }
 
-priv fn str_of(input: str, name: str) -> str {
-    std.json.Cursor.new(input).str_or(name, "") catch { std.json.Bad { .. } => "" }
-}
+priv fn str_of(input: str, name: str) -> str { std.json.Cursor.new(input).str_or(name, "") ?? "" }
 
-priv fn number_of(input: str, name: str, fallback: u64) -> u64 { std.json.Cursor.new(input).u64_or(name, fallback) catch { std.json.Bad { .. } => fallback } }
+priv fn number_of(input: str, name: str, fallback: u64) -> u64 { std.json.Cursor.new(input).u64_or(name, fallback) ?? fallback }
 
 pub fn tool_target(tool: str, input: str) -> str {
     match tool {
@@ -224,8 +221,9 @@ pub fn TermPane.at_prompt(p: TermPane) -> bool { p.exit_status is .None && p.run
 pub fn TermPane.screen_text(p: TermPane) -> str {
     let rows: Vec<str> = []
     for k in 0..p.state.term.rows() { rows.push(p.state.term.row_text(k).trim_end().clone()) }
-    while !rows.is_empty() && rows[rows.len() - 1].is_empty() { let _ = rows.pop() catch { std.NotFound {} => "" } }
-    std.text.join(rows, "\n")
+    let n = rows.len()
+    while n > 0 && rows[n - 1].is_empty() { n -= 1 }
+    std.text.join(rows[0..n].to_vec(), "\n")
 }
 
 pub fn TermPane.standing(p: TermPane, now: u64) -> str {
@@ -299,7 +297,9 @@ pub fn Chat.note(mut c: Chat, text: str, help: Help) {
 }
 
 priv fn Chat.mark_step(mut c: Chat, call: str, state: StepState, note: str, spot: Option<(u64, u64)>) {
-    for k in 0..c.talks.len() {
+    let k = c.talks.len()
+    while k > 0 {
+        k -= 1
         let .Did(step) = c.talks[k].entry else { continue }
         if step.call != call || (call.is_empty() && !(step.state is .Runs)) { continue }
         c.talks[k] = Talk { entry: .Did(Step { state, note: if note.is_empty() { step.note.clone() } else { note.clone() }, spot: if spot is .None { step.spot } else { spot }, ..step.clone() }) }
@@ -375,7 +375,16 @@ priv fn Chat.weigh(mut c: Chat, question: Question, auto: bool) {
     c.news = "needs an answer"
 }
 
-pub fn Chat.decide(mut c: Chat, yes: bool, always: bool, why: str, now: u64) {
+pub enum Verdict {
+    Yes
+    Always
+    No(str)
+}
+
+pub fn Chat.decide(mut c: Chat, verdict: Verdict, now: u64) {
+    let why = if verdict is .No(reason) { reason.clone() } else { "" }
+    let yes = !(verdict is .No(_))
+    let always = verdict is .Always
     if c.questions.is_empty() { return }
     let question = c.questions[0].clone()
     c.questions = c.questions[1..].to_vec()

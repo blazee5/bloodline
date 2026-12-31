@@ -507,13 +507,26 @@ pub fn Brush.ink(b: Brush, text: str, s: Spot, color: ui.Color, font: ui.Font, m
     let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(b.x + s.x, b.y + s.y + (s.h - h) * 0.5, s.w, h), color, font })
 }
 
-pub fn Brush.button(b: Brush, text: str, s: Spot, on: bool, over: bool, mut v: ui.View<u8>) {
-    let fill = if on { c_ui(mix(b.ch.tab_active_bg, b.ch.accent, 0.14)) } else if over { c_ui(b.ch.pill_hover_bg) } else { c_ui(b.ch.tab_active_bg) }
-    b.box(s, fill, if on { c_ui(b.ch.accent) } else { c_ui(b.ch.bar_border) }, 7.0, 1.0, mut v)
+@derive(Copy, Eq)
+pub enum Look {
+    Plain
+    Over
+    On
+}
+
+priv fn look_of(on: bool, over: bool) -> Look { if on { .On } else if over { .Over } else { .Plain } }
+
+pub fn Brush.button(b: Brush, text: str, s: Spot, look: Look, mut v: ui.View<u8>) {
+    let fill = match look {
+        .On => c_ui(mix(b.ch.tab_active_bg, b.ch.accent, 0.14))
+        .Over => c_ui(b.ch.pill_hover_bg)
+        .Plain => c_ui(b.ch.tab_active_bg)
+    }
+    b.box(s, fill, if look is .On { c_ui(b.ch.accent) } else { c_ui(b.ch.bar_border) }, 7.0, 1.0, mut v)
     b.ink(text, s, c_ui(b.ch.tab_text), ui.Font.aligned(SHEET_PT, ui.FACE_REGULAR, .Center), mut v)
 }
 
-pub fn Brush.switch(b: Brush, s: Spot, on: bool, over: bool, mut v: ui.View<u8>) {
+priv fn Brush.switch(b: Brush, s: Spot, on: bool, over: bool, mut v: ui.View<u8>) {
     let track = Spot { y: s.y + (s.h - 26.0) * 0.5, h: 26.0, ..s }
     let fill = c_ui(if on { b.ch.accent } else { mix(b.ch.tab_active_bg, b.ch.tab_muted, 0.6) })
     b.box(track, fill, if over { c_ui(b.ch.tab_text) } else { fill }, 13.0, 1.0, mut v)
@@ -536,20 +549,20 @@ priv fn Workspace.draw_spot(ws: Workspace, sheet: Sheet, b: Brush, s: Spot, mut 
     let over = sheet.over == .Some(s.knob)
     match s.knob {
         .Theme(i) => b.card(ws.setup.themes[i], s, i == ws.theme_index(), over, ws.faces.regular, mut v)
-        .Font(i) => b.button(ui.tokens.fit(sheet.fonts[i], ((s.w - 12.0) / 7.4).to_u64(), .Right), s, i == font_index(sheet.fonts.view_of(), ws.family), over, mut v)
-        .Size { up } | .Notify { up } => b.button(if up { "+" } else { "−" }, s, false, over, mut v)
-        .Side { left } => b.button(if left { "On the left" } else { "On top" }, s, left == (ws.side_w() > 0.0), over, mut v)
+        .Font(i) => b.button(ui.tokens.fit(sheet.fonts[i], ((s.w - 12.0) / 7.4).to_u64(), .Right), s, look_of(i == font_index(sheet.fonts.view_of(), ws.family), over), mut v)
+        .Size { up } | .Notify { up } => b.button(if up { "+" } else { "−" }, s, look_of(false, over), mut v)
+        .Side { left } => b.button(if left { "On the left" } else { "On top" }, s, look_of(left == (ws.side_w() > 0.0), over), mut v)
         .Restore => b.switch(s, set.restore_tabs, over, mut v)
         .Menu => b.switch(s, set.completion_menu, over, mut v)
-        .Hotkey => b.button(if sheet.listens { "Press the keys…" } else if set.hotkey.is_empty() { "Not set" } else { hotkey_label(set.hotkey) }, s, sheet.listens, over, mut v)
+        .Hotkey => b.button(if sheet.listens { "Press the keys…" } else if set.hotkey.is_empty() { "Not set" } else { hotkey_label(set.hotkey) }, s, look_of(sheet.listens, over), mut v)
         .NoHotkey | .Close => {
             if over { b.box(s, c_ui(b.ch.pill_hover_bg), c_ui(b.ch.bar_border), 7.0, 1.0, mut v) }
             b.ink("×", s, c_ui(if over { b.ch.tab_text } else { b.ch.tab_muted }), ui.Font.aligned(18.0, ui.FACE_REGULAR, .Center), mut v)
         }
-        .Mind { own } => b.button(if own { "On its own" } else { "Asks first" }, s, own == set.on_its_own(), over, mut v)
-        .Model(i) => b.button(model_label(ai_models()[i]), s, i == set.model_index(), over, mut v)
-        .Remove(_) => b.button("Remove", s, false, over, mut v)
-        .File => b.button("Open the file", s, false, over, mut v)
+        .Mind { own } => b.button(if own { "On its own" } else { "Asks first" }, s, look_of(own == set.on_its_own(), over), mut v)
+        .Model(i) => b.button(model_label(ai_models()[i]), s, look_of(i == set.model_index(), over), mut v)
+        .Remove(_) => b.button("Remove", s, look_of(false, over), mut v)
+        .File => b.button("Open the file", s, look_of(false, over), mut v)
     }
 }
 

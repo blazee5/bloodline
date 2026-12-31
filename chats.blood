@@ -27,14 +27,6 @@ pub fn Settings.model_index(s: Settings) -> u64 {
 
 pub fn Settings.on_its_own(s: Settings) -> bool { s.ai_mode == ON_ITS_OWN }
 
-priv fn each_chat(mut chats: Vec<Chat>, f: |mut Chat| -> () from { f }) {
-    let i: u64 = 0
-    while i < chats.len() {
-        f(mut chats[i])
-        i += 1
-    }
-}
-
 pub fn Workspace.chat_of(ws: Workspace, tab: u64) -> Option<u64> {
     if tab >= ws.tabs.len() || ws.tabs[tab].chat == 0 { return .None }
     for i in 0..ws.chats.len() { if ws.chats[i].id == ws.tabs[tab].chat { return .Some(i) } }
@@ -121,7 +113,7 @@ pub fn Workspace.send(mut ws: Workspace, i: u64, letter: Letter, now: u64) {
     ws.chats[i].up = 0.0
     if !ws.chats[i].questions.is_empty() {
         ws.chats[i].push(.You { text: letter.text.trim().clone(), about: "" })
-        ws.chats[i].decide(false, false, letter.text, now)
+        ws.chats[i].decide(.No(letter.text.clone()), now)
         return
     }
     if ws.chats[i].busy {
@@ -177,7 +169,7 @@ priv fn Chat.start(mut c: Chat, path: str, model: str, now: u64) needs { std.sys
     c.wanted = false
     let waiting = c.link.tx.view_of().to_vec()
     c.link.tx.clear()
-    let there = c.link.start(path, c.folder, model, c.session) catch {
+    let there = c.link.start(Errand { path: path.clone(), folder: c.folder.clone(), model: model.clone(), session: c.session.clone() }) catch {
         std.sys.IoError { kind, .. } => {
             c.busy = false
             c.note("Claude Code could not be started: ${std.text.show(kind)}", .None)
