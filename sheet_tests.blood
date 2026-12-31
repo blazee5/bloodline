@@ -152,6 +152,9 @@ test "a low settings window scrolls, and only what is seen can be pressed" {
         }
         for _ in 0..60 { ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: 16, t_ns: 0 }, link, mut sh, 1) }
         assert spot_of(ws, .Theme(0)).0 > 0.0
+        for _ in 0..60 { ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: -16, t_ns: 0 }, link, mut sh, 1) }
+        ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0, a: 900 * 16, b: 1200 * 16, t_ns: 0 }, link, mut sh, 1)
+        assert ws.sheet is .Some(big) && big.scroll == 0.0
         ws.destroy(mut sh)
     }
 }
@@ -172,6 +175,9 @@ test "a hotkey is recorded by pressing it, a bad one is explained, Esc keeps the
             ws.on_event(ui.engine.HostEvent { mods: 0, ..key('k', 0) }, link, mut sh, 1)
             assert noted(ws).contains("to 'k'") && ws.sheet is .Some(s) && s.listens
             ws.on_event(ui.engine.HostEvent { mods: if on_mac() { CTRL } else { CMD }, ..key('k', 0) }, link, mut sh, 1)
+            assert noted(ws) == "The hotkey ctrl+k could not be taken, try another one" && ws.sheet is .Some(s) && s.listens
+            assert ws.setup.settings.hotkey.is_empty() && on_disk() == std.text.show(std.sys.IoKind.NotFound)
+            ws.keep_hotkey("ctrl+k", mut sh, 1)
             assert ws.sheet is .Some(s) && !s.listens
             assert ws.setup.settings.hotkey == "ctrl+k" && read(on_disk()).hotkey == "ctrl+k"
             hit(mut ws, .Hotkey, link, mut sh)
@@ -249,6 +255,115 @@ test "a command changed in the file meanwhile is not removed by its old place" {
             hit(mut ws, .Remove(0), link, mut sh)
             assert read(on_disk()).commands == [SavedCommand { run: "one" }]
         }
+        ws.destroy(mut sh)
+    }
+}
+
+test "a key held in the settings window acts once and does nothing after it closes" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        let (down, erase) = (ui.engine.HOST_KEY_DOWN, ui.engine.HOST_KEY_BACKSPACE)
+        provide { std.sys.MemFs } {
+            save("hotkey = \"ctrl+`\"\n\n[[commands]]\nrun = \"one\"\n\n[[commands]]\nrun = \"two\"\n")
+            ws.setup = read_setup(HOME)
+            ws.on_event(key(',', CMD), link, mut sh, 1)
+            walk(mut ws, Vec.filled(20, down).view_of(), link, mut sh)
+            walk(mut ws, [ui.engine.HOST_KEY_UP], link, mut sh)
+            ws.on_event(key(erase, 0), link, mut sh, 1)
+            for _ in 0..5 { ws.on_event(key(erase, ui.engine.MOD_REPEAT), link, mut sh, 1) }
+            assert read(on_disk()).commands == [SavedCommand { run: "two" }]
+            walk(mut ws, [erase, erase], link, mut sh)
+            assert read(on_disk()).commands.is_empty() && read(on_disk()).hotkey == "ctrl+`"
+            ws.panes[0].outbox.clear()
+            let closing: [(i32, u32); 2] = [(ui.engine.HOST_KEY_ESCAPE, 0), ('w', CMD)]
+            for (code, mods) in closing {
+                if ws.sheet is .None { ws.on_event(key(',', CMD), link, mut sh, 1) }
+                ws.on_event(key(code, mods), link, mut sh, 1)
+                assert ws.sheet is .None
+                for _ in 0..3 { ws.on_event(key(code, mods | ui.engine.MOD_REPEAT), link, mut sh, 1) }
+                ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_KEY_UP, ..key(code, mods) }, link, mut sh, 1)
+                assert ws.tabs.len() == 1 && ws.panes[0].outbox.is_empty()
+            }
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "a key pressed before the settings window opened is released in the terminal" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = open_ws(link, "sleep 60", mut sh)?
+        say(mut ws, "\x1b[>11u", 1)
+        ws.on_event(key('k', 0), link, mut sh, 1)
+        ws.on_event(key(',', CMD), link, mut sh, 1)
+        ws.panes[0].outbox.clear()
+        ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_KEY_UP, ..key('k', 0) }, link, mut sh, 1)
+        assert ws.sheet is .Some(_) && !ws.panes[0].outbox.is_empty()
+        ws.panes[0].outbox.clear()
+        walk(mut ws, ['k'], link, mut sh)
+        assert ws.panes[0].outbox.is_empty()
+        ws.destroy(mut sh)
+    }
+}
+
+test "a file changed meanwhile is shown first, and only then changed" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        tall(mut ws)
+        provide { std.sys.MemFs } {
+            save("notify-after = 10\n")
+            ws.setup = read_setup(HOME)
+            ws.on_event(key(',', CMD), link, mut sh, 1)
+            save("notify-after = 60\n")
+            hit(mut ws, .Notify { up: true }, link, mut sh)
+            assert on_disk() == "notify-after = 60\n" && ws.setup.settings.notify_after == 60 && noted(ws).contains("try again")
+            hit(mut ws, .Notify { up: true }, link, mut sh)
+            assert on_disk() == "notify-after = 120\n" && noted(ws).is_empty()
+            let many = ""
+            for i in 0..40 { many.push("[[commands]]\nrun = \"run $i\"\n") }
+            save(many)
+            come_back(mut ws, link, mut sh)
+            for _ in 0..60 { ws.on_event(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: -16, t_ns: 0 }, link, mut sh, 1) }
+            assert ws.sheet is .Some(long) && long.scroll > 0.0
+            save("")
+            come_back(mut ws, link, mut sh)
+            assert ws.sheet is .Some(short) && short.scroll == 0.0
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "the settings window shows the font and the size in use, not only those of the file" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        tall(mut ws)
+        ws.family = "Given Mono"
+        ws.given.font = true
+        ws.set_font_size(13.5, sh, 1)
+        provide { std.sys.MemFs } {
+            ws.setup.file = HOME
+            ws.on_event(key(',', CMD), link, mut sh, 1)
+            assert ws.sheet is .Some(s) && s.fonts[font_index(s.fonts.view_of(), ws.family)] == "Given Mono"
+            hit(mut ws, .Font(0), link, mut sh)
+            assert ws.family == default_font() && read(on_disk()).font == default_font()
+            hit(mut ws, .Size { up: false }, link, mut sh)
+            assert ws.font_size_pt == 13.0 && read(on_disk()).font_size == .Some(13.0)
+            ws.set_font_size(16.0, sh, 1)
+            hit(mut ws, .Size { up: true }, link, mut sh)
+            assert ws.font_size_pt == 17.0 && ws.base_pt == 17.0 && read(on_disk()).font_size == .Some(17.0)
+        }
+        assert size_text(13.0) == "13" && size_text(13.5) == "13.5"
         ws.destroy(mut sh)
     }
 }

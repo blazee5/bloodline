@@ -400,6 +400,7 @@ priv fn run(cfg: LaunchConfig, from_shell: bool) -> u8 needs { AppKit, WinHost, 
     defer ws.destroy(mut sh)
     let trouble = setup.trouble.clone()
     ws.start_with(move setup, theme, pt)
+    ws.family = family.clone()
     ws.color_emoji = sh.has_cap(ui.CAP_ICONS)
     if ws.cwd.is_empty() { ws.cwd = start_folder(from_shell) }
     ws.shell_env = locale_env()

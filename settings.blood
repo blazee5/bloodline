@@ -205,6 +205,7 @@ pub fn Workspace.adopt(mut ws: Workspace, next: Setup, mut sh: ui.Window, now: u
     }
     if new.tabs != old.tabs { ws.relayout(now) } else { ws.sync_focus(now) }
     if new.hotkey != old.hotkey { ws.bind_hotkey(mut sh) }
+    ws.fit_sheet()
     ws.dirty = true
 }
 
@@ -213,6 +214,7 @@ pub fn Workspace.check_font(mut ws: Workspace, family: str) {
 }
 
 pub fn Workspace.set_font(mut ws: Workspace, family: str, mut sh: ui.Window, now: u64) needs { ui.WindowHost, std.sys.Stdio } {
+    ws.family = family.clone()
     ws.faces = bind_faces(mut sh, family)
     ws.check_font(family)
     let faces = ws.faces

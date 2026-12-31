@@ -110,6 +110,7 @@ pub linear struct Workspace {
     pub setup: Setup = Setup {}
     pub given: Given = Given {}
     pub base_pt: f32 = DEFAULT_FONT_PT
+    pub family: str = ""
     pub edit_settings: bool = false
     pub sheet: Option<Sheet> = .None
     pub hide: bool = false
