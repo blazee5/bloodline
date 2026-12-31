@@ -269,12 +269,6 @@ pub fn Workspace.show_zoom_pill(ws: Workspace) -> bool {
     ws.is_active_tab_zoomed() || (ws.font_size_pt - ws.base_pt).abs() > 0.25
 }
 
-pub fn Workspace.active_pane_grid(ws: Workspace) -> (u64, u64) {
-    let .Some(i) = ws.active_index() else { return (0, 0) }
-    let size = ws.panes[i].state.snap.size
-    (size.cols, size.rows)
-}
-
 pub fn Workspace.pane_label(ws: Workspace, id: u64) -> str {
     let .Some(i) = ws.pane_index(id) else { return ws.title.clone() }
     format_tab_title(ws.panes[i].title, ws.panes[i].cwd, ws.panes[i].program)

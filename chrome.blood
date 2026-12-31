@@ -4,7 +4,6 @@ pub const TAB_BAR_H: f32 = 38.0
 priv const BAR_LEFT: f32 = 80.0
 priv const BAR_PAD_X: f32 = 10.0
 priv const BAR_GAP: f32 = 6.0
-priv const TAB_MIN_W: f32 = 116.0
 priv const TAB_MAX_W: f32 = 200.0
 priv const TAB_FLOOR_W: f32 = 36.0
 priv const TAB_LABEL_W: f32 = 60.0
@@ -17,7 +16,6 @@ priv const ACTION_BTN_W: f32 = 34.0
 priv const THEME_BTN_W: f32 = 84.0
 priv const THEME_CHARS: u64 = 7
 priv const ZOOM_BTN_W: f32 = 58.0
-priv const GRID_BADGE_W: f32 = 68.0
 priv const BAR_ITEM_H: f32 = 30.0
 priv const ICON_W: f32 = 18.0
 priv const ICON_H: f32 = 14.0
@@ -56,16 +54,12 @@ pub struct TabBarMetrics {
     pub theme_x: f32,
     pub has_zoom_pill: bool,
     pub zoom_x: f32,
-    pub has_grid: bool,
 }
 
 pub fn compute_tab_bar_metrics(win_w: f32, tab_count: u64, active: u64, show_zoom: bool) -> TabBarMetrics {
     let w = std.f32.max(320.0, win_w)
     let cnt = if tab_count == 0 { 1 } else { tab_count }
-    let zoom_w = if show_zoom { ZOOM_BTN_W + BAR_GAP } else { 0.0 }
-    let fixed_w = BAR_LEFT + NEW_TAB_BTN_W + ACTION_BTN_W * 2.0 + THEME_BTN_W + GRID_BADGE_W + BAR_GAP * 6.0 + BAR_PAD_X + zoom_w
-    let has_grid = w >= fixed_w + cnt.to_f32() * (TAB_MIN_W + TAB_GAP)
-    let cursor_x = w - BAR_PAD_X - (if has_grid { GRID_BADGE_W + BAR_GAP } else { 0.0 })
+    let cursor_x = w - BAR_PAD_X
     let zoom_x = if show_zoom {
         let zx = cursor_x - ZOOM_BTN_W
         cursor_x = zx - BAR_GAP
@@ -95,7 +89,6 @@ pub fn compute_tab_bar_metrics(win_w: f32, tab_count: u64, active: u64, show_zoo
         theme_x,
         has_zoom_pill: show_zoom,
         zoom_x,
-        has_grid,
     }
 }
 
@@ -251,7 +244,6 @@ priv fn draw_tab_bar(ws: Workspace, ch: ChromePalette, mut v: ui.View<u8>) {
                 if show_zoom {
                     draw_zoom_pill(ws, ch, mut v)
                 }
-                if metrics.has_grid { draw_grid_badge(ws, ch, mut v) }
             }
         }
         v.rect("topbar_border", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: border_st })
@@ -470,31 +462,6 @@ priv fn draw_zoom_pill(ws: Workspace, ch: ChromePalette, mut v: ui.View<u8>) {
         style: box_st,
     }) { mut v =>
         v.text("z", label, txt_st)
-    }
-}
-
-priv fn draw_grid_badge(ws: Workspace, ch: ChromePalette, mut v: ui.View<u8>) {
-    let (cols, rows) = ws.active_pane_grid()
-    let box_st = v.style(ui.Style {
-        bg: .Some(c_ui(ch.pill_bg, 0.72)),
-        border: .Some(c_ui(ch.bar_border, 0.7)),
-        border_w: 1.0,
-        radius: 7.0,
-        corners: .Squircle,
-    })
-    let txt_st = v.style(ui.Style {
-        color: .Some(c_ui(ch.tab_muted)),
-        font: ui.Font.aligned(12.0, ui.FACE_TABULAR_MONO, .Center),
-        text_trim: .Cap,
-    })
-    v.row("grid", ui.Box {
-        w: .Fixed { pt: GRID_BADGE_W },
-        h: .Fixed { pt: BAR_ITEM_H },
-        align: .Center,
-        justify: .Center,
-        style: box_st,
-    }) { mut v =>
-        v.text("sz", "${cols}×${rows}", txt_st)
     }
 }
 

@@ -66,7 +66,7 @@ test "the place of the tabs is kept in the settings file" {
             assert ws.shortcut(key('l', CMD | SHIFT), link, mut sh, 1) && ws.panes[0].rect.x == SIDE_W
             assert ws.hovered_tab_hit is .None && ws.wanted_cursor() == .Default
             for id in 100..120u64 { ws.push_tab(id, 1) }
-            assert ws.bar_metrics().has_grid
+            assert ws.bar_metrics().shown == 1
             ws.select_tab(0, 1)
             assert read_setup(ws.setup.file).settings.tabs == "left"
             assert ws.shortcut(key('l', CMD | SHIFT | ui.engine.MOD_REPEAT), link, mut sh, 1) && ws.panes[0].rect.x == SIDE_W

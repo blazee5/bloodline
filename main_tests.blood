@@ -299,9 +299,9 @@ test "tab bar hits match what is drawn" {
     assert hit_test_tab_bar(m, m.new_tab_x + 10.0, 16.0) == .NewTab
     assert hit_test_tab_bar(m, m.theme_x + 20.0, 16.0) == .CycleTheme
     assert hit_test_tab_bar(m, m.zoom_x + 20.0, 16.0) == .ResetZoom
-    assert m.has_grid
+    assert m.zoom_x == 972.0
     let narrow = compute_tab_bar_metrics(480.0, 2, 0, false)
-    assert !narrow.has_grid && narrow.tab_w > 76.0 && narrow.new_tab_x + 34.0 < narrow.split_r_x
+    assert narrow.tab_w > 76.0 && narrow.new_tab_x + 34.0 < narrow.split_r_x
     assert hit_test_tab_bar(narrow, narrow.theme_x + 20.0, 16.0) == .CycleTheme
     for active in 0..30 {
         let m = compute_tab_bar_metrics(480.0, 30, active, true)
