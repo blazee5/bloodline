@@ -13,8 +13,6 @@ priv const TAB_CHROME_W: f32 = 56.0
 priv const TITLE_CHAR_W: f32 = 7.5
 priv const NEW_TAB_BTN_W: f32 = 34.0
 priv const ACTION_BTN_W: f32 = 34.0
-priv const THEME_BTN_W: f32 = 84.0
-priv const THEME_CHARS: u64 = 7
 priv const ZOOM_BTN_W: f32 = 58.0
 priv const BAR_ITEM_H: f32 = 30.0
 priv const ICON_W: f32 = 18.0
@@ -30,7 +28,6 @@ pub enum TabBarHit {
     NewTab,
     SplitRight,
     SplitDown,
-    CycleTheme,
     ResetZoom,
 }
 
@@ -53,7 +50,6 @@ pub struct TabBarMetrics {
     pub new_tab_x: f32,
     pub split_r_x: f32,
     pub split_d_x: f32,
-    pub theme_x: f32,
     pub has_zoom_pill: bool,
     pub zoom_x: f32,
 }
@@ -69,8 +65,7 @@ pub fn compute_tab_bar_metrics(win_w: f32, tab_count: u64, active: u64, show_zoo
     } else {
         0.0
     }
-    let theme_x = cursor_x - THEME_BTN_W
-    let split_d_x = theme_x - BAR_GAP - ACTION_BTN_W
+    let split_d_x = cursor_x - ACTION_BTN_W
     let split_r_x = split_d_x - BAR_GAP - ACTION_BTN_W
 
     let left_avail = std.f32.max(80.0, (split_r_x - BAR_GAP) - bar_left() - NEW_TAB_BTN_W - BAR_GAP)
@@ -88,7 +83,6 @@ pub fn compute_tab_bar_metrics(win_w: f32, tab_count: u64, active: u64, show_zoo
         new_tab_x,
         split_r_x,
         split_d_x,
-        theme_x,
         has_zoom_pill: show_zoom,
         zoom_x,
     }
@@ -122,9 +116,6 @@ pub fn hit_test_tab_bar(m: TabBarMetrics, x: f32, y: f32) -> TabBarHit {
     }
     if x >= m.split_d_x && x < m.split_d_x + ACTION_BTN_W {
         return .SplitDown
-    }
-    if x >= m.theme_x && x < m.theme_x + THEME_BTN_W {
-        return .CycleTheme
     }
     if m.has_zoom_pill && x >= m.zoom_x && x < m.zoom_x + ZOOM_BTN_W {
         return .ResetZoom
@@ -230,7 +221,6 @@ priv fn draw_tab_bar(ws: Workspace, ch: ChromePalette, mut v: ui.View<u8>) {
             v.row("tools", ui.Box { w: .Hug, h: .Fixed { pt: BAR_ITEM_H }, align: .Center, gap: BAR_GAP }) { mut v =>
                 draw_split_pill(mut v, "btn_split_r", .Horizontal, ch, ws.hovered_tab_hit is TabBarHit.SplitRight)
                 draw_split_pill(mut v, "btn_split_d", .Vertical, ch, ws.hovered_tab_hit is TabBarHit.SplitDown)
-                draw_theme_pill(ws, ch, mut v)
                 if show_zoom {
                     draw_zoom_pill(ws, ch, mut v)
                 }
@@ -392,38 +382,6 @@ priv fn draw_split_pill(mut v: ui.View<u8>, key: str, dir: SplitDir, ch: ChromeP
             .Horizontal => v.row("icon", ui.Box { w: .Fixed { pt: ICON_W }, h: .Fixed { pt: ICON_H }, justify: .End, style: frame }) { mut v => v.rect("half", ui.Box { w: .Fixed { pt: ICON_W * 0.5 }, h: .Fill, style: half }) }
             .Vertical => v.col("icon", ui.Box { w: .Fixed { pt: ICON_W }, h: .Fixed { pt: ICON_H }, justify: .End, style: frame }) { mut v => v.rect("half", ui.Box { w: .Fill, h: .Fixed { pt: ICON_H * 0.5 }, style: half }) }
         }
-    }
-}
-
-priv fn draw_theme_pill(ws: Workspace, ch: ChromePalette, mut v: ui.View<u8>) {
-    let hovered = ws.hovered_tab_hit is TabBarHit.CycleTheme
-    let st = v.style(ui.Style {
-        bg: .Some(if hovered { c_ui(ch.pill_hover_bg) } else { c_ui(ch.pill_bg) }),
-        border: .Some(c_ui(ch.bar_border)),
-        border_w: 1.0,
-        radius: 7.0,
-        corners: .Squircle,
-        pad: ui.Insets.xy(8.0, 0.0),
-    })
-    v.row("btn_theme", ui.Box {
-        w: .Fixed { pt: THEME_BTN_W },
-        h: .Fixed { pt: BAR_ITEM_H },
-        align: .Center,
-        justify: .Center,
-        gap: 5.0,
-        style: st,
-    }) { mut v =>
-        let dot_st = v.style(ui.Style {
-            bg: .Some(c_ui(ch.accent)),
-            radius: 4.0,
-        })
-        v.rect("sw", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: dot_st })
-        let txt_st = v.style(ui.Style {
-            color: .Some(if hovered { c_ui(ch.tab_text) } else { c_ui(ch.tab_muted) }),
-            font: ui.Font.sized(13.0, ui.FACE_MEDIUM),
-            text_trim: .Cap,
-        })
-        v.text("name", ui.tokens.fit(ws.theme.label, THEME_CHARS, .Right), txt_st)
     }
 }
 

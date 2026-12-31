@@ -100,7 +100,7 @@ pub fn Workspace.pane_under_pointer(ws: Workspace) -> Option<u64> {
     ws.pane_index(r.pane_id)
 }
 
-priv fn Workspace.on_pointer(mut ws: Workspace, ev: ui.engine.HostEvent, link: view Mutex<Hub>, mut sh: ui.Window, now: u64) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+priv fn Workspace.on_pointer(mut ws: Workspace, ev: ui.engine.HostEvent, link: view Mutex<Hub>, mut sh: ui.Window, now: u64) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
     if ws.active_tab >= ws.tabs.len() { return }
     if ws.dragging_divider is .Some(d) {
         if ev.kind == ui.engine.EV_UP {
@@ -210,14 +210,13 @@ priv fn Workspace.drag_divider(mut ws: Workspace, d: DividerRect, now: u64) {
     ws.place_panes(now)
 }
 
-priv fn Workspace.on_tab_bar(mut ws: Workspace, hit: TabBarHit, link: view Mutex<Hub>, mut sh: ui.Window, now: u64) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+priv fn Workspace.on_tab_bar(mut ws: Workspace, hit: TabBarHit, link: view Mutex<Hub>, mut sh: ui.Window, now: u64) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
     match hit {
         .Tab(index) => ws.select_tab(index, now)
         .CloseTab(index) => ws.close_tab(link, index, mut sh, now)
         .NewTab => ws.try_open_tab(link, now)
         .SplitRight => ws.try_split(link, .Horizontal, now)
         .SplitDown => ws.try_split(link, .Vertical, now)
-        .CycleTheme => ws.pick_theme(ws.next_theme(), mut sh, now)
         .ResetZoom => if ws.is_active_tab_zoomed() { ws.toggle_zoom(now) } else { ws.set_font_size(ws.base_pt, sh, now) }
         .None => {}
     }

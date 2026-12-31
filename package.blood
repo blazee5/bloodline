@@ -1,6 +1,6 @@
 Package {
     name: "bloodline"
-    version: "0.12.1"
+    version: "0.12.2"
     toolchain: "0.0.28"
     entry: "bloodline.main"
     deps: [

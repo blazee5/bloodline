@@ -1,6 +1,6 @@
 namespace bloodline
 
-pub const VERSION: str = "0.12.1"
+pub const VERSION: str = "0.12.2"
 pub const DEFAULT_FONT_PT: f32 = 13.0
 pub const MIN_FONT_PT: f32 = 9.0
 pub const MAX_FONT_PT: f32 = 32.0
