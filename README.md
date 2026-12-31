@@ -9,9 +9,9 @@ A native terminal for macOS, Linux and Windows, written in [Blood](https://blood
 - **Command blocks.** Every command and its output is one block with an exit code. The time it took stands right after the command and counts while it runs. Jump between failed ones, copy the output, filter it, bookmark it, run it again.
 - **Completion menu.** Tab in zsh opens a list with descriptions. Type to filter, Enter picks. Your own zsh completions and plugins keep working.
 - **A command line you can edit.** Click to move the cursor, select with Shift or the mouse, undo, add lines. It is still the line editor of zsh.
-- **Claude next to the terminal.** Cmd+I (Ctrl+Shift+I) opens a chat. Say what you need: it reads the files, runs commands in your own terminal where you see each of them, edits the code, checks the result and goes on until it is done. A failed command has a Fix button. By default it only looks around in the folder by itself and asks before everything else, with the command or the change in front of you. "On its own" lets it work without questions, except for dangerous things such as `rm -rf`, `sudo` or a forced push, changes outside of the folder and places of keys.
+- **Claude that works in your terminal.** Cmd+I (Ctrl+Shift+I) opens a talk in place of the terminal, Esc goes back, and it works on. Or type what you need right at the prompt and press Cmd+Enter (Ctrl+Enter). It reads the files, runs commands in your own shell, edits the code, checks the result and goes on until it is done. Each command is there with its output, each change with the lines before and after. A failed command has a Fix button, and `!` in the talk runs a command of your own. The settings can put the talk beside the terminal. By default it only looks around in the folder by itself and asks before everything else, with the command or the change in front of you. "On its own" lets it work without questions, except for dangerous things such as `rm -rf`, `sudo` or a forced push, changes outside of the folder and places of keys.
 
-![Claude has read a failed test, fixed the code and run the test again in the terminal](docs/claude.png)
+![Claude has run a failed test, fixed the code and run the test again](docs/claude.png)
 
 - **Splits.** Type into all splits of a tab at once.
 - **Tabs on top or on the left.** Tabs, splits and folders come back at the next start.
@@ -22,7 +22,7 @@ A native terminal for macOS, Linux and Windows, written in [Blood](https://blood
 
 No account and no telemetry. The program itself never asks for network access: `run` in [main.blood](main.blood) lists its effects, and `std.sys.Net` is not among them.
 
-The chat works through [Claude Code](https://claude.com/claude-code), which you install and sign in to yourself. Bloodline starts your `claude` program when you send the first message, never before, and does not read its keys. What you write, the last commands, the output of the last one and the files it reads then go to Anthropic under your own account. Files that usually hold keys, such as `.env` or `~/.ssh`, are opened only after a yes, and commands that look like they hold a key are left out. If you never write in the chat, nothing is sent.
+Claude works through [Claude Code](https://claude.com/claude-code), which you install and sign in to yourself. Bloodline starts your `claude` program when you send the first message, never before, and does not read its keys. What you write, the last commands, the output of the last one and the files it reads then go to Anthropic under your own account. Files that usually hold keys, such as `.env` or `~/.ssh`, are opened only after a yes, and commands that look like they hold a key are left out. Nothing is sent until you write there, press Fix or give it the typed line.
 
 These rules read the text of a command, they are not a sandbox. A script that Claude runs can do whatever you can, and a search through the folder can show a line of any file in it. Use "On its own" where you would let a script run.
 
@@ -85,7 +85,8 @@ This makes `bloodline-<version>-windows-x86_64.zip`. The build needs the C++ too
 | Cmd+D, Cmd+Shift+D | Ctrl+Shift+D, Ctrl+Shift+Alt+D | Split right, split down |
 | Cmd+Opt+I | Ctrl+Alt+I | Type into all splits |
 | Cmd+P, Cmd+R, Cmd+F | Ctrl+Shift+P, R, F | Palette, history, find |
-| Cmd+I | Ctrl+Shift+I | Chat with Claude |
+| Cmd+I | Ctrl+Shift+I | Claude in place of the terminal |
+| Cmd+Enter | Ctrl+Enter | Give the typed line to Claude |
 | Cmd+Up, Cmd+Down | Ctrl+Shift+Up, Down | Previous and next block |
 | Cmd+Shift+Up, Down | Ctrl+Shift+Alt+Up, Down | Previous and next failed command |
 | Cmd+Shift+F | Ctrl+Shift+Alt+F | Filter the output of a block |
@@ -112,12 +113,12 @@ Bloodline adds its hooks when it starts a shell. It does not change your `.zshrc
 Measured on an Apple M5 Pro with macOS, version 0.12.0. Size and tests are for 0.15.0:
 
 - **Output:** 139 MB/s, the median of six runs, 120 MiB of colored text through a real PTY.
-- **Size:** 5.5 MB binary, 11,798 lines of Blood and 6,435 lines of tests.
-- **Tests:** 196, among them sessions in a real zsh, bash and PowerShell.
+- **Size:** 5.6 MB binary, 12,637 lines of Blood and 6,755 lines of tests.
+- **Tests:** 209, among them sessions in a real zsh, bash and PowerShell.
 
 ## Status
 
-Young software on a pre-alpha language. One window per process, no key bindings of your own yet, no builds for Intel Macs. The chat uses the control protocol of Claude Code, which is not documented and can change with its updates. It was tested with Claude Code 2.1.358.
+Young software on a pre-alpha language. One window per process, no key bindings of your own yet, no builds for Intel Macs. Bloodline talks to Claude through the control protocol of Claude Code, which is not documented and can change with its updates. It was tested with Claude Code 2.1.358.
 
 ## License
 
