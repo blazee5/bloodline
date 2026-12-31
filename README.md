@@ -1,6 +1,6 @@
 # Bloodline
 
-A native macOS terminal written in [Blood](https://blood-lang.org). Command blocks, a completion menu, splits and tabs in one 4.7 MB binary.
+A native terminal for macOS, Linux and Windows, written in [Blood](https://blood-lang.org). Command blocks, a completion menu, splits and tabs in one small binary.
 
 ![A failed command marked red in its own block](docs/blocks.png)
 
@@ -11,9 +11,9 @@ A native macOS terminal written in [Blood](https://blood-lang.org). Command bloc
 - **A command line you can edit.** Click to move the cursor, select with Shift or the mouse, undo, add lines. It is still the line editor of zsh.
 - **Splits.** Type into all splits of a tab at once.
 - **Tabs on top or on the left.** Tabs, splits and folders come back at the next start.
-- **Palette and history search.** Cmd+P for actions and saved commands, Cmd+R for history.
-- **Blocks on the other side of ssh.** Cmd+Shift+E at the prompt turns them on in ssh, docker, su or a nested shell. No files are made there.
-- **Notifications** when a long command ends in the background, and a **global hotkey** to show or hide the window.
+- **Palette and history search.** One key for actions and saved commands, one for history.
+- **Blocks on the other side of ssh.** Cmd+Shift+E (Ctrl+Shift+Alt+E) at the prompt turns them on in ssh, docker, su or a nested shell. No files are made there.
+- **Notifications** when a long command ends in the background, and a **global hotkey** on macOS and Windows to show or hide the window.
 - **Themes and settings** in one TOML file, applied without a restart.
 
 No account, no AI, no telemetry. The program itself never asks for network access: `run` in [main.blood](main.blood) lists its effects, and `std.sys.Net` is not among them.
@@ -25,46 +25,68 @@ No account, no AI, no telemetry. The program itself never asks for network acces
 
 ## Build
 
-You need macOS 15 or later on Apple silicon, [Blood](https://github.com/anomalyco/blood) 0.0.28 and Clang 16 or later.
+You need [Blood](https://github.com/anomalyco/blood) 0.0.28 and Clang 16 or later.
 
 ```sh
 git clone https://github.com/blazee5/bloodline
 cd bloodline
+```
+
+**macOS 15 or later on Apple silicon**
+
+```sh
 sh app/build.sh
 open Bloodline.app
 ```
 
 The script also leaves a plain `./bloodline` binary, which takes a command to run: `./bloodline -- htop`. Notifications need `Bloodline.app`. The app is signed ad hoc, so it is meant for the machine that built it.
 
+**Linux, Wayland or X11, x86-64 or arm64**
+
+```sh
+sh app/linux.sh
+```
+
+This makes `bloodline-<version>-linux-<arch>.tar.gz` with an `install.sh` that puts the program, its icon and a menu entry into `~/.local`. The build needs the development files of Wayland, xcb, xkbcommon, FreeType, HarfBuzz and Fontconfig, and [wgpu-native](https://github.com/gfx-rs/wgpu-native/releases) 29 in `/usr/local`. [build.yml](.github/workflows/build.yml) has the exact list. To run it you need a Vulkan driver.
+
+**Windows 10 or 11, x86-64**
+
+```powershell
+./app/windows.ps1
+```
+
+This makes `bloodline-<version>-windows-x86_64.zip`. The build needs the C++ tools of Visual Studio and a Windows SDK.
+
 ## Keys
 
-| Keys | Action |
-|---|---|
-| Cmd+T, Cmd+D, Cmd+Shift+D | New tab, split right, split down |
-| Cmd+Opt+I | Type into all splits |
-| Cmd+P, Cmd+R, Cmd+F | Palette, history, find |
-| Cmd+Up, Cmd+Down | Previous and next block |
-| Cmd+Shift+Up, Cmd+Shift+Down | Previous and next failed command |
-| Cmd+Shift+F | Filter the output of a block |
-| Cmd+Shift+R | Run the command again |
-| Cmd+Shift+L | Tabs on the left or on top |
-| Cmd+, | Settings |
+| macOS | Linux and Windows | Action |
+|---|---|---|
+| Cmd+T | Ctrl+Shift+T | New tab |
+| Cmd+D, Cmd+Shift+D | Ctrl+Shift+D, Ctrl+Shift+Alt+D | Split right, split down |
+| Cmd+Opt+I | Ctrl+Alt+I | Type into all splits |
+| Cmd+P, Cmd+R, Cmd+F | Ctrl+Shift+P, R, F | Palette, history, find |
+| Cmd+Up, Cmd+Down | Ctrl+Shift+Up, Down | Previous and next block |
+| Cmd+Shift+Up, Down | Ctrl+Shift+Alt+Up, Down | Previous and next failed command |
+| Cmd+Shift+F | Ctrl+Shift+Alt+F | Filter the output of a block |
+| Cmd+Shift+R | Ctrl+Shift+Alt+R | Run the command again |
+| Cmd+Shift+L | Ctrl+Shift+Alt+L | Tabs on the left or on top |
+| Cmd+, | Ctrl+, | Settings |
 
-`bloodline --help` has the full list.
+The rule: Cmd is Ctrl+Shift, Cmd+Shift is Ctrl+Shift+Alt. Plain Ctrl keys stay with your programs. `bloodline --help` has the full list for your system.
 
 ## Shells
 
-| | zsh | bash | fish |
-|---|---|---|---|
-| Blocks, exit codes, durations | yes | yes | yes |
-| Mouse and Mac keys in the command line | yes | no | no |
-| Completion menu | yes | no | no |
+| | zsh | bash | fish | PowerShell |
+|---|---|---|---|---|
+| Blocks, exit codes, durations | yes | yes | yes | yes |
+| Mouse and system keys in the command line | yes | no | no | no |
+| Completion menu | yes | no | no | no |
 
-Bloodline adds its hooks when it starts a shell. It does not change your `.zshrc`.
+Bloodline adds its hooks when it starts a shell. It does not change your `.zshrc` or your PowerShell profile.
 
 ## Numbers
 
-Measured on an Apple M5 Pro, version 0.12.0:
+Measured on an Apple M5 Pro with macOS, version 0.12.0:
 
 - **Output:** 139 MB/s, the median of six runs, 120 MiB of colored text through a real PTY.
 - **Size:** 4.7 MB binary, 7,314 lines of Blood and 5,005 lines of tests.
@@ -72,7 +94,7 @@ Measured on an Apple M5 Pro, version 0.12.0:
 
 ## Status
 
-Young software on a pre-alpha language. One window per process, no key bindings of your own yet, no Intel, Linux or Windows builds.
+Young software on a pre-alpha language. One window per process, no key bindings of your own yet, no builds for Intel Macs.
 
 ## License
 

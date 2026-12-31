@@ -313,6 +313,8 @@ test "tab bar hits match what is drawn" {
     }
     assert format_tab_title("", "/Users/me/project", "/bin/zsh") == "project"
     assert format_tab_title("", "", "/bin/zsh") == "zsh"
+    assert path_basename("C:\\Users\\me\\project\\", .Windows) == "project" && path_basename("C:\\", .Windows) == "C:\\" && path_basename("/", .Posix) == "/"
+    assert is_program_path("C:\\Windows\\System32\\cmd.exe") && !is_program_path("notes on cmd.exe") && !is_program_path("vim")
     assert truncate_label("Терминал на языке Blood", 8) == "Терминал…"
 }
 

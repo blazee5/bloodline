@@ -133,29 +133,17 @@ pub fn hit_test_tab_bar(m: TabBarMetrics, x: f32, y: f32) -> TabBarHit {
 }
 
 pub fn format_tab_title(title: str, cwd: str, program: str) -> str {
-    if !title.trim().is_empty() { return truncate_label(title.trim(), 22) }
-    truncate_label(path_basename(if cwd.is_empty() { program } else { cwd }), 22)
+    let own = if on_windows() && is_program_path(title) { "" } else { title.trim() }
+    if !own.is_empty() { return truncate_label(own, 22) }
+    truncate_label(if cwd.is_empty() { program_name(program) } else { path_basename(cwd, std.path.host_flavor()) }, 22)
 }
 
-priv fn path_basename(p: str) -> str {
-    let trimmed = p.trim()
-    if trimmed == "/" {
-        return "/"
-    }
-    let end = trimmed.len()
-    while end > 1 && trimmed.byte(end - 1) == '/' {
-        end -= 1
-    }
-    let start = end
-    while start > 0 && trimmed.byte(start - 1) != '/' {
-        start -= 1
-    }
-    if start < end {
-        trimmed[start..end].clone()
-    } else {
-        trimmed.clone()
-    }
+pub fn is_program_path(title: str) -> bool {
+    let low = std.text.ascii_lower_str(title.trim())
+    low.ends_with(".exe") && low.contains("\\")
 }
+
+pub fn path_basename(p: str, flavor: std.path.PathFlavor) -> str { std.path.file_name_in(flavor, p.trim()) catch { std.NotFound {} => p.trim().clone() } }
 
 pub fn truncate_label(s: str, max_chars: u64) -> str {
     if max_chars == 0 {

@@ -63,6 +63,8 @@ jobs:
           sudo cp wgpu/include/webgpu/*.h /usr/local/include/webgpu/
           sudo cp wgpu/lib/libwgpu_native.a /usr/local/lib/
       - run: blood check
+      - name: Folders zsh trusts
+        run: zsh -fc 'autoload -Uz compaudit; compaudit' | grep '^/' | xargs -r sudo chmod go-w || true
       - run: blood test
       - run: sh app/linux.sh
       - name: Window
@@ -103,6 +105,7 @@ jobs:
           $exe = Get-ChildItem "$env:RUNNER_TEMP\blood" -Recurse -Filter blood.exe | Select-Object -First 1
           $exe.DirectoryName | Out-File -Append $env:GITHUB_PATH
           'C:\Program Files\LLVM\bin' | Out-File -Append $env:GITHUB_PATH
+          'CCC_OVERRIDE_OPTIONS=#+-D__INTRIN_H' | Out-File -Append $env:GITHUB_ENV
       - run: blood check
       - name: Build
         shell: pwsh
