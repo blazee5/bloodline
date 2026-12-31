@@ -626,7 +626,7 @@ priv fn Chat.work_run(mut c: Chat, mut p: TermPane, auto: bool, now: u64) needs 
                 c.close_job("The shell did not take the command, it was not run. It is taken away from the prompt.\nThe screen:\n${p.told_screen()}", .Failed, REFUSED)
                 return
             }
-            if now.saturating_sub(job.since) > START_NS { c.close_job("The command was typed, but its output cannot be told apart. ${p.standing(now)}\nThe screen:\n${p.told_screen()}", .Done, UNSEEN) }
+            if now.saturating_sub(job.since) > START_NS { c.close_job("The command was typed, but its output cannot be told apart. ${p.standing(now)}\nThe screen:\n${p.told_screen()}", .Refused, UNSEEN) }
         }
         .Runs { block } => {
             let .Some(b) = p.block(block) else {
@@ -772,7 +772,7 @@ pub fn Chat.follow_own(mut c: Chat, mut p: TermPane, now: u64) {
                 continue
             }
             if block is .None && p.at_prompt() && now.saturating_sub(own.since) >= START_NS {
-                if p.drop_refused(own.text, own.from) { c.mark_step(own.call, .Failed, REFUSED, .None) } else { c.mark_step(own.call, .Done, UNSEEN, .None) }
+                if p.drop_refused(own.text, own.from) { c.mark_step(own.call, .Failed, REFUSED, .None) } else { c.mark_step(own.call, .Refused, UNSEEN, .None) }
                 continue
             }
         }

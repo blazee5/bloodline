@@ -60,6 +60,7 @@ pub struct Ruler {
     pub mono: u8 = ui.FACE_MONO
     pub cell: f32 = 7.5
     pub title: f32 = 52.0
+    pub back: f32 = 80.0
 }
 
 @derive(Copy, Eq)
@@ -257,7 +258,6 @@ priv fn read_parts(source: str) -> Vec<Part> {
                 .Table { text, layout } => {
                     let heads = batch.columns[layout.start..layout.end]
                     part.kind = .Code
-                    part.lang = "table"
                     part.table = read_table(text.slice(batch.text), heads, layout.body, mut inl)
                     part.sides = heads.to_vec().map { head => head.align }
                 }
@@ -423,7 +423,7 @@ pub fn lay_prose(text: str, w: f32, mut r: Ruler, sh: ui.Window) -> Prose needs 
                 y = end
             }
             _ => {
-                let pen = Pen { left, right: w, x: left, y, line_h: LINE_H }
+                let pen = Pen { left, right: std.f32.min(w, left + TEXT_MOST), x: left, y, line_h: LINE_H }
                 out.flow(mut pen, part.bits.view_of(), mut r, sh)
                 y = pen.y + LINE_H
             }

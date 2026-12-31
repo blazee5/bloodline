@@ -67,7 +67,7 @@ pub fn settings_template() -> str {
     # completion-menu = true  # Tab opens a menu in zsh, false leaves Tab to zsh
     # ai-mode = "ask"         # "ask" before each change or "auto", dangerous things are asked about anyway
     # ai-model = "sonnet"     # a model of Claude Code, its own choice when not set
-    # ai-beside = true        # Claude opens beside the terminal, false opens it in place of the terminal
+    # ai-beside = true        # Claude opens beside the terminal, false opens it over the terminal
 
     # Commands listed in the palette (${key_label('p', CMD)}). ${key_label('s', CMD)} adds the last command here.
     # [[commands]]

@@ -1,6 +1,7 @@
 namespace bloodline
 
 priv const DOTS: [str; 4] = ["", ".", "..", "..."]
+pub const BACK_LABEL: str = "←  Terminal"
 
 priv fn question_title(q: Question) -> str {
     let runs = q.tool == RUN_TOOL || q.tool == TYPE_TOOL
@@ -35,6 +36,7 @@ pub fn draw_chat(ws: Workspace, i: u64, ch: ChromePalette, mut v: ui.View<u8>) {
                     ws.draw_title(i, plan, b, mut v)
                     ws.draw_knobs(i, plan, b, [.Close, .Beside, .Fresh], mut v)
                     if !plan.covers { b.edge(r.h, mut v) }
+                    if plan.scroll > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, CHAT_HEAD_H - 1.0, r.w, 1.0), fill: c_ui(ch.bar_border) }) }
                 }
                 v.col("chat_body", ui.Box { w: .Fill, h: .Fixed { pt: plan.body_h }, style: clip }) { mut v =>
                     let b = Brush { ch, x: 0.0, y: 0.0 - CHAT_HEAD_H }
@@ -53,7 +55,7 @@ pub fn draw_chat(ws: Workspace, i: u64, ch: ChromePalette, mut v: ui.View<u8>) {
 }
 
 priv fn Workspace.draw_title(ws: Workspace, i: u64, plan: ChatPlan, b: Brush, mut v: ui.View<u8>) {
-    let x = if plan.covers { CHAT_PAD - 6.0 + BACK_W + 16.0 } else { CHAT_PAD }
+    let x = if plan.covers { CHAT_PAD + ws.ruler.back + BACK_PAD + 14.0 } else { CHAT_PAD }
     let end = plan.r.w - CHAT_PAD
     for pair in plan.spots { if pair.0 is .Beside | .Fresh || (pair.0 is .Close && !plan.covers) { end = std.f32.min(end, pair.1.x - 8.0) } }
     let own = ws.ruler.title + 6.0
@@ -101,7 +103,7 @@ priv fn Workspace.draw_knob(ws: Workspace, i: u64, b: Brush, knob: ChatKnob, s: 
     match knob {
         .Close if ws.chat_covers() => {
             if over { b.box(s, c_ui(b.ch.pill_hover_bg), c_ui(b.ch.bar_border), 7.0, 1.0, mut v) }
-            b.ink("←  Terminal", s, c_ui(if over { b.ch.tab_text } else { b.ch.tab_muted }), ui.Font.aligned(SHEET_PT, ui.FACE_REGULAR, .Center), mut v)
+            b.ink(BACK_LABEL, s, c_ui(if over { b.ch.tab_text } else { b.ch.tab_muted }), ui.Font.aligned(SHEET_PT, ui.FACE_REGULAR, .Center), mut v)
         }
         .Close | .Detach => {
             if over { b.box(s, c_ui(b.ch.pill_hover_bg), c_ui(b.ch.bar_border), 7.0, 1.0, mut v) }
@@ -111,15 +113,20 @@ priv fn Workspace.draw_knob(ws: Workspace, i: u64, b: Brush, knob: ChatKnob, s: 
             if over { b.box(s, c_ui(b.ch.pill_hover_bg), c_ui(b.ch.bar_border), 7.0, 1.0, mut v) }
             let ink = c_ui(if over { b.ch.tab_text } else { b.ch.tab_muted })
             let frame = spot(s.x + s.w * 0.5 - 8.0, s.y + s.h * 0.5 - 6.0, 16.0, 12.0)
-            let lead = if ws.chat_covers() { 8.0 } else { 3.0 }
-            b.box(frame, c_ui(b.ch.bar_bg, 0.0), ink, 2.5, 1.5, mut v)
-            b.box(spot(frame.x + lead, frame.y + 3.0, 13.0 - lead, 6.0), ink, ink, 1.0, 0.0, mut v)
+            if ws.chat_covers() {
+                b.box(spot(frame.x - 1.0, frame.y, 8.0, frame.h), c_ui(b.ch.bar_bg, 0.0), ink, 2.0, 1.5, mut v)
+                b.box(spot(frame.x + 9.0, frame.y, 8.0, frame.h), ink, ink, 2.0, 1.5, mut v)
+            } else {
+                b.box(frame, c_ui(b.ch.bar_bg, 0.0), ink, 2.5, 1.5, mut v)
+                b.box(spot(frame.x + 3.0, frame.y + 3.0, 10.0, 6.0), ink, ink, 1.0, 0.0, mut v)
+            }
         }
         .Fresh => b.button(if s.w < 80.0 { "New" } else { "New chat" }, s, look_of(false, over), mut v)
-        .Turn => b.button(if auto { "On its own" } else { "Asks first" }, s, look_of(auto, over), mut v)
-        .Mode(own) => {
+        .Turn | .Mode(_) => {
+            let turns = knob is .Turn
+            let own = if knob is .Mode(mode) { mode } else { auto }
             if own == auto { b.box(s, c_ui(if own { mix(b.ch.tab_active_bg, b.ch.bell, 0.16) } else { b.ch.pill_hover_bg }), c_ui(if own { b.ch.bell } else { b.ch.bar_border }), 7.0, 1.0, mut v) }
-            b.ink(if own { "On its own" } else { "Asks first" }, s, c_ui(if own == auto || over { b.ch.tab_text } else { b.ch.tab_muted }), ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), mut v)
+            b.ink("${if own { "On its own" } else { "Asks first" }}${if turns { "  ⇄" } else { "" }}", s, c_ui(if own == auto || over { b.ch.tab_text } else { b.ch.tab_muted }), ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), mut v)
         }
         .Send => {
             let ready = !c.draft.text.trim().is_empty()
@@ -138,7 +145,7 @@ priv fn Workspace.draw_knob(ws: Workspace, i: u64, b: Brush, knob: ChatKnob, s: 
             b.box(s, fill, if over { c_ui(b.ch.tab_text) } else { fill }, 7.0, 1.0, mut v)
             b.ink("Allow  ${key_label(ui.engine.HOST_KEY_ENTER, 0)}", s, c_ui(on_accent(b.ch)), ui.Font.aligned(13.5, ui.FACE_MEDIUM, .Center), mut v)
         }
-        .Deny => b.button("No  esc", s, look_of(false, over), mut v)
+        .Deny => b.button("No  Esc", s, look_of(false, over), mut v)
         .Always => { if !c.questions.is_empty() { b.button(always_label(c.questions[0]), s, look_of(false, over), mut v) } }
         .Copy { talk, code } => b.small(if c.copied == .Some((talk, code)) { "Copied" } else { "Copy" }, s, over, mut v)
         .Insert { .. } => b.small("Insert", s, over, mut v)
@@ -158,7 +165,7 @@ priv fn Brush.small(b: Brush, text: str, s: Spot, over: bool, mut v: ui.View<u8>
 }
 
 priv fn Workspace.draw_hello(ws: Workspace, i: u64, plan: ChatPlan, b: Brush, mut v: ui.View<u8>) {
-    let w = std.f32.min(plan.r.w - CHAT_PAD * 2.0, HELLO_MOST)
+    let w = plan.r.w - CHAT_PAD * 2.0
     let top = CHAT_HEAD_H - plan.scroll
     b.ink("What should be done?", spot(CHAT_PAD, top + 6.0, w, HELLO_H - 14.0), c_ui(b.ch.tab_text), ui.Font.sized(19.0, ui.FACE_SEMIBOLD), mut v)
     let ideas = ws.ideas()
@@ -216,8 +223,7 @@ priv fn Workspace.draw_step(ws: Workspace, b: Brush, talk: Talk, s: Spot, over: 
 
 priv fn Workspace.draw_talks(ws: Workspace, i: u64, plan: ChatPlan, b: Brush, mut v: ui.View<u8>) {
     let c = ws.chats[i]
-    let whole = plan.r.w - CHAT_PAD * 2.0
-    let w = std.f32.min(whole, TALK_MOST)
+    let w = plan.r.w - CHAT_PAD * 2.0
     let ink = c_ui(b.ch.tab_text)
     let end = CHAT_HEAD_H + 8.0 - plan.scroll
     for k in 0..c.talks.len() {
@@ -234,7 +240,7 @@ priv fn Workspace.draw_talks(ws: Workspace, i: u64, plan: ChatPlan, b: Brush, mu
                 b.prose(prose, CHAT_PAD + BUBBLE_PAD, top + BUBBLE_PAD + lead, ws.faces.regular, ink, mut v)
             }
             .Said { .. } => b.prose(prose, CHAT_PAD, top, ws.faces.regular, ink, mut v)
-            .Did(_) => ws.draw_step(b, c.talks[k], spot(CHAT_PAD, top, whole, h), c.over == .Some(.Step(k)), mut v)
+            .Did(_) => ws.draw_step(b, c.talks[k], spot(CHAT_PAD, top, w, h), c.over == .Some(.Step(k)), mut v)
             .Note { .. } => {
                 b.box(spot(CHAT_PAD, top, w, h), c_ui(mix(b.ch.bar_bg, b.ch.danger, 0.08)), c_ui(mix(b.ch.bar_bg, b.ch.danger, 0.45)), 10.0, 1.0, mut v)
                 b.prose(prose, CHAT_PAD + BUBBLE_PAD, top + BUBBLE_PAD, ws.faces.regular, ink, mut v)
@@ -247,7 +253,7 @@ priv fn Workspace.draw_talks(ws: Workspace, i: u64, plan: ChatPlan, b: Brush, mu
         let secs = (ws.pulse * PULSE_NS) / SECOND_NS
         let doing = if c.stopping > 0 { "Stopping" } else if !c.jobs.is_empty() { "Waiting for the terminal" } else { "Working" }
         b.ink("$doing${DOTS[ws.pulse % 4]}", spot(CHAT_PAD, y, w * 0.7, WORKS_H), c_ui(b.ch.tab_muted), ui.Font.sized(13.5, ui.FACE_REGULAR), mut v)
-        if secs > 2 { b.ink(format_duration(secs * SECOND_NS), spot(CHAT_PAD, y, w, WORKS_H), c_ui(b.ch.tab_muted), ui.Font.aligned(13.0, ui.FACE_TABULAR_MONO, .Right), mut v) }
+        if secs > 2 { b.ink(if secs < 60 { "${secs}s" } else { format_duration(secs * SECOND_NS) }, spot(CHAT_PAD, y, w, WORKS_H), c_ui(b.ch.tab_muted), ui.Font.aligned(13.0, ui.FACE_TABULAR_MONO, .Right), mut v) }
         y += WORKS_H
     }
     for letter in c.later {

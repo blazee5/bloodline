@@ -23,10 +23,9 @@ priv const CUT_LEAD: f32 = 16.0
 priv const CARD_NOTE_H: f32 = 24.0
 priv const CARD_TITLE_H: f32 = 30.0
 priv const CARD_BAR_H: f32 = 44.0
-priv const TALK_MOST: f32 = 920.0
-priv const HELLO_MOST: f32 = 620.0
+pub const TEXT_MOST: f32 = 900.0
 priv const PRIVACY_H: f32 = 18.0
-priv const BACK_W: f32 = 112.0
+priv const BACK_PAD: f32 = 10.0
 priv const NARROW: f32 = 340.0
 priv const TIGHT: f32 = 290.0
 priv const INSERT_LEAST: f32 = 130.0
@@ -105,10 +104,10 @@ priv fn Talk.lay(mut t: Talk, w: f32, mut r: Ruler, sh: ui.Window) needs { ui.Wi
     if t.laid == w { return }
     t.laid = w
     t.prose = match t.entry {
-        .You { text, .. } => lay_plain(text, w - BUBBLE_PAD * 2.0, mut r, sh)
+        .You { text, .. } => lay_plain(text, std.f32.min(w - BUBBLE_PAD * 2.0, TEXT_MOST), mut r, sh)
         .Said { text, .. } => lay_prose(text, w, mut r, sh)
         .Did(_) => Prose {}
-        .Note { text, .. } => lay_plain(text, w - BUBBLE_PAD * 2.0, mut r, sh)
+        .Note { text, .. } => lay_plain(text, std.f32.min(w - BUBBLE_PAD * 2.0, TEXT_MOST), mut r, sh)
     }
 }
 
@@ -116,15 +115,15 @@ pub fn Workspace.lay_chat(mut ws: Workspace, sh: ui.Window) needs { ui.WindowHos
     let .Some(r) = ws.chat_rect() else { return }
     let .Some(i) = ws.shown_chat() else { return }
     let w = r.w - CHAT_PAD * 2.0
-    let talk_w = std.f32.min(w, TALK_MOST)
     ws.ruler.mono = ws.faces.regular
     ws.ruler.cell = ws.ruler.width("0", tone_font(.Block, ws.ruler.mono), sh)
     ws.ruler.title = ws.ruler.width("Claude", title_font(), sh)
+    ws.ruler.back = ws.ruler.width(BACK_LABEL, ui.Font.sized(SHEET_PT, ui.FACE_REGULAR), sh)
     ws.catch_tails(i)
     let was = ws.chats[i].tall
     let tall: f32 = 0.0
     for k in 0..ws.chats[i].talks.len() {
-        ws.chats[i].talks[k].lay(talk_w, mut ws.ruler, sh)
+        ws.chats[i].talks[k].lay(w, mut ws.ruler, sh)
         tall += ws.chats[i].talks[k].h()
     }
     if ws.chats[i].up > 0.0 && tall > was { ws.chats[i].up += tall - was }
@@ -168,14 +167,14 @@ priv fn fit_rows(room: f32, all: u64) -> u64 {
 
 pub fn title_font() -> ui.Font { ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }
 
-pub fn privacy_lines(w: f32) -> Vec<str> { fold(PRIVACY, (w / 6.6).to_u64()) }
+pub fn privacy_lines(w: f32) -> Vec<str> { fold(PRIVACY, (std.f32.min(w, TEXT_MOST) / 6.6).to_u64()) }
 
-priv fn ChatPlan.lay_head(mut plan: ChatPlan, c: Chat, fits: bool) {
+priv fn ChatPlan.lay_head(mut plan: ChatPlan, c: Chat, fits: bool, back: f32) {
     if plan.solo { return }
     let y = (CHAT_HEAD_H - KNOB_H) * 0.5
-    let x = plan.r.w - CHAT_PAD + 8.0
+    let x = plan.r.w - CHAT_PAD + (if fits || !plan.covers { 6.0 } else { 0.0 })
     if plan.covers {
-        plan.spots.push((.Close, spot(CHAT_PAD - 6.0, y, BACK_W, KNOB_H)))
+        plan.spots.push((.Close, spot(CHAT_PAD - BACK_PAD, y, back + BACK_PAD * 2.0, KNOB_H)))
     } else {
         x -= KNOB_H
         plan.spots.push((.Close, spot(x, y, KNOB_H, KNOB_H)))
@@ -194,7 +193,7 @@ priv fn ChatPlan.lay_field(mut plan: ChatPlan, c: Chat) {
     if plan.solo { return }
     let (w, y) = (plan.r.w, plan.field_y + plan.field_h - BAR_H + (BAR_H - KNOB_H) * 0.5)
     if w < TIGHT {
-        plan.spots.push((.Turn, spot(CHAT_PAD + 7.0, y, 96.0, KNOB_H)))
+        plan.spots.push((.Turn, spot(CHAT_PAD + 7.0, y, 112.0, KNOB_H)))
     } else {
         plan.spots.push((.Mode(false), spot(CHAT_PAD + 7.0, y, 88.0, KNOB_H)))
         plan.spots.push((.Mode(true), spot(CHAT_PAD + 7.0 + 92.0, y, 96.0, KNOB_H)))
@@ -286,7 +285,7 @@ pub fn Workspace.chat_plan(ws: Workspace, i: u64) -> ChatPlan {
         spots: []
     }
     plan.lay_card(c)
-    plan.lay_head(c, ws.chat_fits())
+    plan.lay_head(c, ws.chat_fits(), ws.ruler.back)
     plan.lay_field(c)
     if !plan.solo { plan.body_h = std.f32.max(0.0, (if plan.card_h > 0.0 { plan.card_y } else { plan.field_y }) - 10.0 - CHAT_HEAD_H) }
     let y: f32 = 8.0
@@ -297,12 +296,11 @@ pub fn Workspace.chat_plan(ws: Workspace, i: u64) -> ChatPlan {
     }
     for letter in c.later { if !letter.text.is_empty() { y += WORKS_H } }
     if c.busy { y += WORKS_H + 6.0 }
-    let hello_w = std.f32.min(w, HELLO_MOST)
     let ideas = if c.talks.is_empty() { ws.ideas().len() } else { 0 }
-    if c.talks.is_empty() { y = HELLO_H + ideas.to_f32() * (IDEA_H + IDEA_GAP) + 6.0 + privacy_lines(hello_w).len().to_f32() * PRIVACY_H }
+    if c.talks.is_empty() { y = HELLO_H + ideas.to_f32() * (IDEA_H + IDEA_GAP) + 6.0 + privacy_lines(w).len().to_f32() * PRIVACY_H }
     plan.all = y + 12.0
     plan.scroll = std.f32.max(0.0, plan.all - plan.body_h - c.up)
-    for k in 0..ideas { plan.spots.push((.Idea(k), spot(CHAT_PAD, CHAT_HEAD_H + HELLO_H + k.to_f32() * (IDEA_H + IDEA_GAP) - plan.scroll, hello_w, IDEA_H))) }
+    for k in 0..ideas { plan.spots.push((.Idea(k), spot(CHAT_PAD, CHAT_HEAD_H + HELLO_H + k.to_f32() * (IDEA_H + IDEA_GAP) - plan.scroll, w, IDEA_H))) }
     for k in 0..c.talks.len() {
         let top = CHAT_HEAD_H + plan.tops[k] - plan.scroll
         if top <= CHAT_HEAD_H + plan.body_h && top + c.talks[k].h() >= CHAT_HEAD_H { plan.lay_talk(c.talks[k], k, top) }
@@ -465,6 +463,7 @@ priv fn Workspace.chat_key(mut ws: Workspace, i: u64, key: i32, mods: vt.KeyMods
         ws.chats[i].draft.press(if mods.alt || mods.ctrl { .All } else { .Line }, key == ui.engine.HOST_KEY_END, mods)
         return true
     }
+    if asked && !mods.super_key && ws.turn_card(i, key) { return true }
     if key == ui.engine.HOST_KEY_UP || key == ui.engine.HOST_KEY_DOWN {
         if mods.super_key && (mods.alt || (mods.shift && empty)) { return false }
         if key == ui.engine.HOST_KEY_UP && empty { ws.chats[i].draft.put(ws.chats[i].asked()) } else { ws.chats[i].draft.press(if mods.super_key { .All } else { .Row }, key == ui.engine.HOST_KEY_DOWN, mods) }
@@ -518,6 +517,21 @@ priv fn Workspace.chat_key(mut ws: Workspace, i: u64, key: i32, mods: vt.KeyMods
         'z' => ws.chats[i].draft.undo(!mods.shift)
         'w' if !mods.shift => ws.close_chat(now)
         'n' if !mods.shift => ws.push_chat(i, .Fresh, mut sh, now)
+        _ => return false
+    }
+    true
+}
+
+priv fn Workspace.turn_card(mut ws: Workspace, i: u64, key: i32) -> bool {
+    let plan = ws.chat_plan(i)
+    let all = (ws.chats[i].card.h / CODE_LINE_H + 0.5).to_u64() + ws.chats[i].card_cuts.len()
+    if plan.card_rows >= all { return false }
+    let page = std.num.max(plan.card_rows, 2) - 1
+    ws.chats[i].card_from = match key {
+        ui.engine.HOST_KEY_UP => plan.card_from.saturating_sub(1)
+        ui.engine.HOST_KEY_DOWN => plan.card_from + 1
+        ui.engine.HOST_KEY_PAGE_UP => plan.card_from.saturating_sub(page)
+        ui.engine.HOST_KEY_PAGE_DOWN => plan.card_from + page
         _ => return false
     }
     true

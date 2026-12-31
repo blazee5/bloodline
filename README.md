@@ -9,7 +9,7 @@ A native terminal for macOS, Linux and Windows, written in [Blood](https://blood
 - **Command blocks.** Every command and its output is one block with an exit code. The time it took stands right after the command and counts while it runs. Jump between failed ones, copy the output, filter it, bookmark it, run it again.
 - **Completion menu.** Tab in zsh opens a list with descriptions. Type to filter, Enter picks. Your own zsh completions and plugins keep working.
 - **A command line you can edit.** Click to move the cursor, select with Shift or the mouse, undo, add lines. It is still the line editor of zsh.
-- **Claude that works in your terminal.** Cmd+I (Ctrl+Shift+I) opens a talk in place of the terminal, Esc goes back, and it works on. Or type what you need right at the prompt and press Cmd+Enter (Ctrl+Enter). It reads the files, runs commands in your own shell, edits the code, checks the result and goes on until it is done. Each command is there with its output, each change with the lines before and after. A failed command has a Fix button, and `!` in the talk runs a command of your own. The settings can put the talk beside the terminal. By default it only looks around in the folder by itself and asks before everything else, with the command or the change in front of you. "On its own" lets it work without questions, except for dangerous things such as `rm -rf`, `sudo` or a forced push, changes outside of the folder and places of keys.
+- **Claude that works in your terminal.** Cmd+I (Ctrl+Shift+I) opens a talk over the terminal, Esc goes back, and it works on. While it asks something, Esc means no. Or type what you need right at the prompt and press Cmd+Enter (Ctrl+Enter). It reads the files, runs commands in your own shell, edits the code, checks the result and goes on until it is done. Each command is there with its output, each change with the lines before and after. A failed command has a Fix button, and `!` in the talk runs a command of your own. The settings can put the talk beside the terminal. By default it only looks around in the folder by itself and asks before everything else, with the command or the change in front of you. "On its own" lets it work without questions, except for dangerous things such as `rm -rf`, `sudo` or a forced push, changes outside of the folder and places of keys.
 
 ![Claude has run a failed test, fixed the code and run the test again](docs/claude.png)
 
@@ -18,7 +18,7 @@ A native terminal for macOS, Linux and Windows, written in [Blood](https://blood
 - **Palette and history search.** One key for actions and saved commands, one for history.
 - **Blocks on the other side of ssh.** Cmd+Shift+E (Ctrl+Shift+Alt+E) at the prompt turns them on in ssh, docker, su or a nested shell. No files are made there.
 - **Notifications** when a long command ends in the background (Linux needs `notify-send`, on Windows the taskbar button flashes), and a **global hotkey** on macOS and Windows to show or hide the window.
-- **Settings in a window**: theme, font, tabs and notifications. Every change applies at once and is kept in one TOML file, where your own themes go too.
+- **Settings in a window**: theme, font, tabs, notifications, Claude and saved commands. Every change applies at once and is kept in one TOML file, where your own themes go too.
 
 No account and no telemetry. The program itself never asks for network access: `run` in [main.blood](main.blood) lists its effects, and `std.sys.Net` is not among them.
 
@@ -85,7 +85,7 @@ This makes `bloodline-<version>-windows-x86_64.zip`. The build needs the C++ too
 | Cmd+D, Cmd+Shift+D | Ctrl+Shift+D, Ctrl+Shift+Alt+D | Split right, split down |
 | Cmd+Opt+I | Ctrl+Alt+I | Type into all splits |
 | Cmd+P, Cmd+R, Cmd+F | Ctrl+Shift+P, R, F | Palette, history, find |
-| Cmd+I | Ctrl+Shift+I | Claude in place of the terminal |
+| Cmd+I | Ctrl+Shift+I | Claude over the terminal |
 | Cmd+Enter | Ctrl+Enter | Give the typed line to Claude |
 | Cmd+Up, Cmd+Down | Ctrl+Shift+Up, Down | Previous and next block |
 | Cmd+Shift+Up, Down | Ctrl+Shift+Alt+Up, Down | Previous and next failed command |
@@ -113,8 +113,8 @@ Bloodline adds its hooks when it starts a shell. It does not change your `.zshrc
 Measured on an Apple M5 Pro with macOS, version 0.12.0. Size and tests are for 0.15.0:
 
 - **Output:** 139 MB/s, the median of six runs, 120 MiB of colored text through a real PTY.
-- **Size:** 5.6 MB binary, 12,637 lines of Blood and 6,755 lines of tests.
-- **Tests:** 209, among them sessions in a real zsh, bash and PowerShell.
+- **Size:** 5.6 MB binary, 12,850 lines of Blood and 6,887 lines of tests.
+- **Tests:** 214, among them sessions in a real zsh, bash and PowerShell.
 
 ## Status
 

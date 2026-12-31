@@ -226,12 +226,12 @@ priv fn Workspace.drag_divider(mut ws: Workspace, d: DividerRect, now: u64) {
     ws.place_panes(now)
 }
 
-priv fn Workspace.on_tab_bar(mut ws: Workspace, hit: TabBarHit, link: view Mutex<Hub>, mut sh: ui.Window, now: u64) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
+pub fn Workspace.on_tab_bar(mut ws: Workspace, hit: TabBarHit, link: view Mutex<Hub>, mut sh: ui.Window, now: u64) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
     match hit {
         .Tab(index) => ws.select_tab(index, now)
         .CloseTab(index) => ws.close_tab(link, index, mut sh, now)
         .NewTab => ws.try_open_tab(link, now)
-        .Chat => ws.toggle_chat(now)
+        .Chat => if ws.shown_chat() is .Some(_) { ws.close_chat(now) } else { ws.toggle_chat(now) }
         .SplitRight | .SplitDown => {
             ws.try_split(link, if hit is .SplitRight { .Horizontal } else { .Vertical }, now)
             ws.leave_chat(now)
