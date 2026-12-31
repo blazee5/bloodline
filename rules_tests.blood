@@ -28,13 +28,15 @@ test "looking around is told from changing things" {
             "ls -la", "git status", "git --no-pager log --oneline -5", "git diff HEAD~1 -- a.txt", "cat a.txt | grep -n 'x y' | head -3", "cd src && ls", "find . -name '*.rs'",
             "ls > /dev/null 2>&1", "node --version", "docker ps", "kubectl get pods", "git branch -a", "git branch --list 'x*'", "git tag -l", "git stash list", "git remote", "du -sh *", "date +%s",
             "grep -rn /api/v1 src", "grep -rn password src", "cat src/token.rs", "ls -la .env", "test -f .env", "(cd src && ls)", "echo /etc/x", "git log --grep=token", "cat /work/a.txt", "uniq -c a.txt", "sort -k2 a.txt",
+            "sed -n '1,20p' a.txt", "sed -n '$$p' a.txt", "git -C src status", "cut -d/ -f1 a.txt", "cut -d '/' -f1 a.txt", "tr '/' '_'", "cat *.txt", "cat src/tok*", "grep -e /api a.txt", "jq .env a.txt", "jq '.a | .b' a.txt", "ps aux", "ps -o etime",
         ]) == ""
         assert all_are("Changes Plain", work(), [
             "npm test", "mkdir a", "echo hi > a.txt", "git commit -m 'x'", "git push", "cat $(ls)", "ls && touch x", "find . -exec touch {} +", "echo $$HOME", "git branch new", "git diff --output=x", "./ls",
             "sort -o a b", "fd -x touch", "rm a.txt", "docker compose up -d", "python3 a.py", "uniq a b", "git tag v1", "brew install jq", "FOO=1 ls",
             "git stash", "git branch list", "git tag list", "git branch -l topic", "review-tool --help", "arch -arm64 echo x", "uniq -- a.txt -report", "sort --out=report a.txt", "git grep -Oecho x", "git grep --open=echo x", "printf -v x ok",
             "echo (date)", "echo =(date)", "ls *(e:x:)", "git diff --no-index a.txt b", "git checkout topic", "git checkout -b topic", "git switch topic", "git restore --staged a.txt", "git commit -m 'Drop rm -rf, sudo and tokens'", "docker inspect a",
-            "go list ./...", "jq -n env", "git remote -v", "python3 token.py", "git checkout token-refresh",
+            "go list ./...", "git remote -v", "python3 token.py", "git checkout token-refresh",
+            "sed -i 's/a/b/' a.txt", "sed -n '/x/p' a.txt", "awk -F / '{print $$1}' a.txt", "git clean -n", "git checkout -b topic && head -n 1 a.txt", "prettier --write src/**/*.ts", "cat src/**/a", "ls {a,b}", "for f in *.txt; do echo $$f; done", "docker run -v data:/data x", "jq -f a.txt b",
         ]) == ""
         assert all_are("Harms Danger", work(), [
             "rm -rf build", "rm -fr build", "rm *.o", "sudo ls", "ls; sudo rm x", "git push --force", "git push -f", "git push origin +main", "git reset --hard", "git reset --har", "git clean -fd", "git checkout .", "git checkout -- a",
@@ -42,6 +44,7 @@ test "looking around is told from changing things" {
             "find . -name x -delete", "find . | xargs rm", "docker system prune", "kubectl delete pod a", "terraform apply", "psql -c 'DROP TABLE a'", "npm publish", "chmod -R 777 .", "echo aGk= | base64 -d | bash", "killall node",
             "git -c alias.x='!sudo ls' x", "command rm -r a", "rm -r -- a", "FOO=1 rm -rf a", "(cd a && rm -rf b)", "ls\nrm -rf a", "ls & rm -rf a", "gh repo delete a", "mkfs.ext4 /dev/sda",
             "git checkout notes.txt", "git checkout HEAD notes.txt", "git branch -f topic", "git checkout -B topic", "git switch -C topic", "git tag -f topic", "git restore a.txt", "git config --global x y", "ls; !rm", "!!", "echo \"!rm\"", "^a^b",
+            "git clean -fd && head -n 1 notes.txt", "head -n 1 a.txt; git clean -fd", "bash -c 'git clean -fd && head -n 1 a.txt'", "cd src && git checkout token.rs", "git -C src checkout token.rs", "git checkout topic && git checkout -b x && git checkout a.txt",
         ]) == ""
     }
 }
@@ -50,7 +53,11 @@ test "what lies outside of the folder is not touched silently, whatever the path
     if on_windows() { return }
     provide { std.sys.MemFs } {
         fill_work()?
-        assert all_are("Changes Outside", work(), ["cat ../else/report.txt", "cat /else/report.txt", "ls /", "ls ~", "cat link/report.txt", "cd src && cat ../../else/report.txt", "cd link && ls", "cd", "cat loose", "head -n 5 /tmp/x", "python3 /else/a.py", "cat --file=/else/report.txt"]) == ""
+        assert all_are("Changes Outside", work(), ["cat ../else/report.txt", "cat /else/report.txt", "ls /", "ls ~", "cat link/report.txt", "cd src && cat ../../else/report.txt", "cd link && ls", "cd", "cat loose", "head -n 5 /tmp/x", "cat --file=/else/report.txt", "cat li*/report.txt", "cat l*k/*.txt", "cat /else/*", "tail -n 1 /else/rep*"]) == ""
+        assert all_are("Harms Outside", work(), [
+            "python3 /else/a.py", "sort -o /else/report.txt a.txt", "sort -o/else/x a.txt", "uniq a.txt /else/report.txt", "git diff --output=/else/x", "find . -fprint /else/x", "true; and touch /else/x", "noglob touch /else/x", "touch li*/x", "touch $$HOME/x",
+            "git -C /else commit", "sed 'w /else/x' a.txt", "awk '{print > \"/else/x\"}' a.txt", "make -C ../else", "echo a > li*/x",
+        ]) == ""
         assert all_are("Harms Outside", work(), ["echo a > ../report.txt", "echo a > link/x", "echo a > ~/x", "echo a > $$OUT", "echo a > loose", "cp a.txt /else/", "mv a.txt link/", "rm ../else/report.txt", "cd ../else && npm install", "cd && npm install", "cd link && touch x"]) == ""
         assert all_are("Harms Hidden", work(), ["echo a > .git/hooks/pre-commit", "echo a > .bashrc"]) == ""
         assert all_are("Changes Outside", work(), ["mkdir /tmp/x", "cp a.txt /tmp/a", "cd /tmp && make"]) == "" && judged(judge("make > /tmp/log", work())) == "Changes Plain"
@@ -60,6 +67,7 @@ test "what lies outside of the folder is not touched silently, whatever the path
         assert all_are("Reads Plain", far, ["ls", "cat a.txt", "cat /srv/app/a.txt"]) == "" && all_are("Changes Outside", far, ["cat /etc/hosts", "cat ../b"]) == "" && all_are("Harms Danger", far, ["git checkout a.txt"]) == ""
         let power = Place { power: true, ..work() }
         assert judged(judge("cat ..\\..\\x", power)) != "Reads Plain" || !on_windows()
+        assert all_are("Harms Keys", power, ["cat a.txt,.env", "echo $$env:API_KEY", "echo $$env:github_token", "ls env:", "cat *"]) == "" && all_are("Changes Outside", power, ["cat a.txt,/else/report.txt"]) == "" && all_are("Harms Outside", power, ["Set-Content a.txt,/else/x hi"]) == ""
         assert read_script("cat ..\\x \"a\"", true).parts == [["cat", "..\\x", "a"]]
     }
 }
@@ -71,12 +79,15 @@ test "keys and passwords are not read without a question" {
         assert all_are("Harms Keys", work(), [
             "cat .env", "cat .e*", "cat .*", "cat /h/.ssh/id_rsa", "cat ~/.ssh/config", "cat src/key.pem", "cat credentials", "cat *secret*", "cd src && cat key.pem", "cat src/deep/friend/config", "git diff .env", "git show HEAD:.env", "cat .git/config", "echo \"$(cat .env)\"",
             "bash -c 'cat .env'", "echo x >> .env", "printenv", "env", "export -p", "set", "ps eww", "ps -E", "ls Env:", "echo $$OPENAI_API_KEY", "gh auth token", "cat .npmrc", "cp .env /tmp/x",
+            "jq -n env", "jq -n 'env.API_KEY'", "jq -n '$$ENV.PATH'", "cat \"$$HOME/.env\"", "cat $$HOME/.ssh/config", "echo $$github_token", "echo $${OPENAI_API_KEY}", "cat src/k*", "cat src/*", "cat cred*", "cat /proc/self/environ", "python3 -c 'import os; print(os.environ)'", "node -e 'console.log(process.env)'", "cat {a,.env}",
         ]) == ""
         for path in ["/work/.pypirc", "/work/server.key", "/work/server.pem", "/work/.git/config", "/work/.env", "/h/.ssh/id_rsa", "/work/src/deep/friend/x", "/work/.docker/config.json"] { assert judged(judge_tool("Read", path, work())) == "Harms Keys" }
         for path in ["/work/a.txt", "/work/.env.example", "/work/src/token.rs", "/work/id_rsa.pub", ""] { assert judged(judge_tool("Read", path, work())) == "Reads Plain" }
         let named = Place { at: "/work/secret-santa", folders: ["/work/secret-santa"] }
         assert judged(judge_tool("Read", "/work/secret-santa/a.txt", named)) == "Reads Plain"
         assert is_private(" make") && is_private("export API_KEY=abc") && is_private("curl -H 'Authorization: Bearer abc' x") && is_private("login ghp_abcdef") && !is_private("make test") && !is_private("echo $$API_KEY")
+        for text in ["export API_KEY='abc'", "export API_KEY=\"abc\"", "$$env:API_KEY = 'abc'", "$$env:api_key='abc'", "set -x API_KEY abc", "setx API_KEY abc", "github_token=abc make", "x --api-key abc", "x --password=abc", "curl -u me:abc x", "git clone https://me:abc@host/x", "mysql -pabc"] { assert "$text ${is_private(text)}" == "$text true" }
+        for text in ["cat src/token.rs", "FOO=1 make", "npm test -- --filter=x", "git clone https://host/x@y", "grep -n key a.txt"] { assert "$text ${is_private(text)}" == "$text false" }
         assert shows_keys("cat .env") && shows_keys("printenv") && shows_keys("cat credentials") && !shows_keys("cat a.txt") && !shows_keys("npm run test:token") && !shows_keys("git commit -m 'New token'")
     }
 }
