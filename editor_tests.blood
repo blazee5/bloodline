@@ -842,6 +842,8 @@ priv fn TermPane.shown_line(p: TermPane) -> str {
     p.text_between(start, vt.AbsPoint { abs_row: start.abs_row + 5, col: p.state.term.cols() - 1 }).trim().clone()
 }
 
+priv const ZSH_MISSES_CTRL_C: u64 = 1_000
+
 test "a real zsh line is edited with the mouse, the selection and undo, then runs as shown" {
     if on_windows() { return }
     provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.terminal.KittyTransferSys, ui.desktop.Host.Memory, HostWake, std.tasks.Tasks = std.tasks.PoolTasks } {
@@ -913,8 +915,12 @@ test "a real zsh line is edited with the mouse, the selection and undo, then run
             }
             let answer = std.mem.replace(mut ws.panes[0].outbox, [])
             let old = ws.panes[0].state.term.primary.cursor.row
-            press(mut ws, 'c', CTRL, link, mut sh)
-            while ws.panes[0].state.term.primary.cursor.row == old || !ws.panes[0].editing { settle(mut ws, link, mut sh, 1) }
+            let turns: u64 = 0
+            while ws.panes[0].state.term.primary.cursor.row == old || !ws.panes[0].editing {
+                if turns % ZSH_MISSES_CTRL_C == 0 { press(mut ws, 'c', CTRL, link, mut sh) }
+                settle(mut ws, link, mut sh, 1)
+                turns += 1
+            }
             ws.panes[0].outbox = move answer
             write_in(mut ws, "echo next", link, mut sh)
             press(mut ws, LEFT, CMD, link, mut sh)
