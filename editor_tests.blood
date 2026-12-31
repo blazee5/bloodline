@@ -907,6 +907,7 @@ test "a real zsh line is edited with the mouse, the selection and undo, then run
             press(mut ws, LEFT, CMD, link, mut sh)
             ws.dispatch(sh, std.sys.Clock.now())
             while ws.panes[0].asking is .Some(_) {
+                never_late(mut ws.panes[0])
                 let _ = ws.panes[0].pump(link, ws.limits, std.sys.Clock.now())
                 learned(mut ws, "", std.sys.Clock.now())
             }

@@ -78,8 +78,14 @@ priv fn open_ws(link: view Mutex<Hub>, script: str, mut sh: ui.Window) -> Worksp
     ws
 }
 
+priv fn never_late(mut p: TermPane) {
+    if p.asking is .Some(ask) { p.asking = .Some(Ask { until: std.u64.MAX, ..ask.clone() }) }
+    if p.completing > 0 { p.completing = std.u64.MAX }
+}
+
 priv fn settle(mut ws: Workspace, link: view Mutex<Hub>, mut sh: ui.Window, turns: u64) needs { ui.WindowHost, ui.desktop.Host, std.sys.Process, ui.terminal.KittyTransferSys, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
     for _ in 0..turns {
+        each_pane(mut ws.panes) { mut p => never_late(mut p) }
         ws.pump(link, mut sh, std.sys.Clock.now())
         each_pane(mut ws.panes) { mut p => { let _ = p.flush_tx() } }
         std.sys.Clock.sleep(std.time.millis(1))
