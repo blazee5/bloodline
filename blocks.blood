@@ -423,10 +423,10 @@ priv fn TermPane.shown_command(p: TermPane, b: Block) -> str {
     p.text_between(from, vt.AbsPoint { abs_row: output - 1, col: last_col }).trim().clone()
 }
 
-pub fn TermPane.output_text(p: TermPane, b: Block) -> str {
+pub fn TermPane.output_span(p: TermPane, b: Block) -> Option<(u64, vt.AbsPoint)> {
     let output = b.output ?? b.end
     let stop = b.stop ?? vt.AbsPoint { abs_row: b.end, col: 0 }
-    if stop.col == 0 && stop.abs_row <= output { return "" }
+    if stop.col == 0 && stop.abs_row <= output { return .None }
     let last_col = p.state.term.cols().saturating_sub(1)
     let edge = row_text(p.state.term.primary, stop.abs_row, last_col, last_col)
     let to = if stop.col == last_col && edge != "%" && edge != "#" {
@@ -436,7 +436,11 @@ pub fn TermPane.output_text(p: TermPane, b: Block) -> str {
     } else {
         vt.AbsPoint { abs_row: stop.abs_row.saturating_sub(1), col: last_col }
     }
-    if to.abs_row < output { return "" }
+    if to.abs_row < output { .None } else { .Some((output, to)) }
+}
+
+pub fn TermPane.output_text(p: TermPane, b: Block) -> str {
+    let .Some((output, to)) = p.output_span(b) else { return "" }
     let text = p.text_between(vt.AbsPoint { abs_row: output, col: 0 }, to)
     let n = text.len()
     while n > 0 && (text.byte(n - 1) == '\n' || text.byte(n - 1) == ' ') { n -= 1 }

@@ -36,12 +36,10 @@ priv fn Workspace.announce_chats(mut ws: Workspace, least: u64, now: u64) needs 
         let asks = !ws.chats[i].questions.is_empty()
         let here = ws.chat_of(ws.active_tab) == .Some(i)
         ws.dirty = true
-        if asks && here && !ws.chats[i].open {
-            ws.chats[i].open = true
-            ws.relayout(now)
-        }
-        if ws.focused && here { continue }
+        if ws.focused && ws.shown_chat() == .Some(i) { continue }
+        ws.chats[i].unread = true
         let .Some(p) = ws.pane_index(ws.chats[i].pane) else { continue }
+        if asks && here && ws.focused { ws.tell("Claude $news, ${key_label('i', CMD)} opens it") }
         if !here { ws.panes[p].bell = true }
         if ws.focused || least == 0 || (!asks && now.saturating_sub(ws.chats[i].since) < least) { continue }
         ws.send_note(ui.desktop.Notification {
@@ -94,6 +92,7 @@ pub fn Workspace.show_pane(mut ws: Workspace, id: u64, now: u64) {
         ws.select_tab(t, now)
         if ws.tabs[t].zoomed && ws.tabs[t].active_pane != id { ws.toggle_zoom(now) }
         ws.focus_pane(id, now)
+        if ws.chat_of(t) is .Some(i) && ws.chats[i].unread { let _ = ws.open_chat(.None, now) }
         return
     }
 }

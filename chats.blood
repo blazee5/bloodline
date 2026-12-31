@@ -38,7 +38,9 @@ pub fn Workspace.shown_chat(ws: Workspace) -> Option<u64> {
     if ws.chats[i].open { .Some(i) } else { .None }
 }
 
-pub fn Workspace.chat_types(ws: Workspace) -> bool { ws.shown_chat() is .Some(i) && ws.chats[i].typing }
+pub fn Workspace.chat_covers(ws: Workspace) -> bool { !ws.setup.settings.ai_beside || !ws.chat_fits() }
+
+pub fn Workspace.chat_types(ws: Workspace) -> bool { ws.shown_chat() is .Some(i) && (ws.chats[i].typing || ws.chat_covers()) }
 
 pub fn Workspace.open_chat(mut ws: Workspace, about: Option<(u64, u64)>, now: u64) -> bool {
     let .Some(p) = ws.active_index() else { return false }
@@ -54,6 +56,7 @@ pub fn Workspace.open_chat(mut ws: Workspace, about: Option<(u64, u64)>, now: u6
     if about is .Some(_) { ws.chats[i].about = about }
     ws.chats[i].typing = true
     ws.chats[i].news = ""
+    ws.chats[i].unread = false
     ws.chats[i].open = true
     ws.relayout(now)
     true
@@ -71,30 +74,38 @@ pub fn Workspace.toggle_chat(mut ws: Workspace, now: u64) { if ws.chat_types() {
 
 pub fn Workspace.leave_chat(mut ws: Workspace, now: u64) {
     let .Some(i) = ws.shown_chat() else { return }
-    if !ws.chats[i].typing { return }
-    if ws.chat_room() == 0.0 {
-        ws.uncover(now)
+    if ws.chat_covers() {
+        ws.close_chat(now)
         return
     }
+    if !ws.chats[i].typing { return }
     ws.chats[i].typing = false
     ws.sync_focus(now)
 }
 
-priv fn Workspace.uncover(mut ws: Workspace, now: u64) {
-    ws.chat_wide = false
-    if ws.chat_room() == 0.0 {
-        ws.close_chat(now)
-        return
+pub fn Workspace.hand_over(mut ws: Workspace, now: u64) -> bool {
+    let .Some(p) = ws.active_index() else { return false }
+    if !ws.panes[p].at_prompt() || !(ws.panes[p].state.overlay is .None) { return false }
+    ws.panes[p].request(Ask { want: .Take }, now)
+    true
+}
+
+priv fn Workspace.take_handed(mut ws: Workspace, now: u64) {
+    for p in 0..ws.panes.len() {
+        let .Some(text) = std.mem.replace(mut ws.panes[p].handed, .None) else { continue }
+        if ws.active_index() != .Some(p) || !ws.open_chat(.None, now) {
+            ws.panes[p].offer(text, .Insert, now)
+        } else if ws.shown_chat() is .Some(i) {
+            ws.post(i, Letter { text }, now)
+        }
     }
-    if ws.shown_chat() is .Some(i) { ws.chats[i].typing = false }
-    ws.relayout(now)
 }
 
 pub fn Workspace.fix_block(mut ws: Workspace, id: u64, now: u64) {
     let .Some(p) = ws.active_index() else { return }
     if !(ws.panes[p].block(id) is .Some(_)) || !ws.open_chat(.None, now) { return }
     let .Some(i) = ws.shown_chat() else { return }
-    ws.send(i, Letter { text: "Find out why this command failed and fix it.", about: .Some((ws.panes[p].id, id)) }, now)
+    ws.post(i, Letter { text: "Find out why this command failed and fix it.", about: .Some((ws.panes[p].id, id)) }, now)
 }
 
 pub fn Workspace.ideas(ws: Workspace) -> Vec<Idea> {
@@ -121,16 +132,32 @@ pub fn Workspace.about_label(ws: Workspace, about: Option<(u64, u64)>) -> str {
     }
 }
 
+pub fn Workspace.chat_home(ws: Workspace, i: u64) -> Option<u64> {
+    for tab in ws.tabs { if tab.chat == ws.chats[i].id { return ws.pane_index(tab.active_pane) } }
+    .None
+}
+
+priv fn Workspace.attached(mut ws: Workspace, about: Option<(u64, u64)>) -> str {
+    if about is .Some((from, block)) && ws.pane_index(from) is .Some(p) { ws.panes[p].attached(block) } else { "" }
+}
+
 pub fn Workspace.send(mut ws: Workspace, i: u64, letter: Letter, now: u64) {
+    if !ws.chats[i].is_seen(now) || letter.text.trim().is_empty() {
+        ws.post(i, letter, now)
+        return
+    }
+    let attached = ws.attached(letter.about)
+    ws.dirty = true
+    ws.chats[i].up = 0.0
+    ws.chats[i].push(.You { text: letter.text.trim().clone(), about: ws.about_label(letter.about) })
+    ws.chats[i].decide(.No("$attached${letter.text}"), now)
+}
+
+pub fn Workspace.post(mut ws: Workspace, i: u64, letter: Letter, now: u64) {
     if letter.text.trim().is_empty() { return }
     ws.dirty = true
     ws.chats[i].up = 0.0
-    if ws.chats[i].is_seen(now) {
-        ws.chats[i].push(.You { text: letter.text.trim().clone(), about: "" })
-        ws.chats[i].decide(.No(letter.text.clone()), now)
-        return
-    }
-    let chosen = if ws.active_index() is .Some(p) && ws.chat_of(ws.active_tab) == .Some(i) { ws.panes[p].id } else { ws.chats[i].pane }
+    let chosen = if ws.chat_home(i) is .Some(p) { ws.panes[p].id } else { ws.chats[i].pane }
     if ws.chats[i].busy {
         ws.chats[i].later.push(Letter { text: letter.text.clone(), about: letter.about, pane: .Some(chosen) })
         return
@@ -141,7 +168,7 @@ pub fn Workspace.send(mut ws: Workspace, i: u64, letter: Letter, now: u64) {
         ws.chats[i].pane = pane
         ws.chats[i].told = 0
     }
-    let attached = if letter.about is .Some((from, block)) && ws.pane_index(from) is .Some(p) { ws.panes[p].attached(block) } else { "" }
+    let attached = ws.attached(letter.about)
     let story = ""
     if ws.pane_index(pane) is .Some(p) {
         story = ws.panes[p].story(ws.chats[i].told, if letter.about is .Some((from, block)) && from == pane { .Some(block) } else { .None }, now)
@@ -165,14 +192,36 @@ pub fn Workspace.send(mut ws: Workspace, i: u64, letter: Letter, now: u64) {
 pub fn Workspace.send_draft(mut ws: Workspace, i: u64, now: u64) {
     let text = ws.chats[i].draft.text.clone()
     if text.trim().is_empty() { return }
-    let about = std.mem.replace(mut ws.chats[i].about, .None)
-    ws.chats[i].draft = Draft {}
-    if text.starts_with("!") && ws.pane_index(ws.chats[i].pane) is .Some(p) {
-        ws.panes[p].offer(text[1..].trim(), .Again, now)
-        ws.dirty = true
+    if text.starts_with("!") {
+        if ws.run_own(i, text[1..].trim().clone(), now) { ws.chats[i].draft = Draft {} }
         return
     }
+    let about = std.mem.replace(mut ws.chats[i].about, .None)
+    ws.chats[i].draft = Draft {}
     ws.send(i, Letter { text, about }, now)
+}
+
+priv fn Workspace.run_own(mut ws: Workspace, i: u64, text: str, now: u64) -> bool {
+    let .Some(p) = ws.chat_home(i) else { return false }
+    ws.dirty = true
+    if text.is_empty() { return false }
+    if !ws.panes[p].at_prompt() || ws.panes[p].waits() {
+        ws.chats[i].note("The terminal is busy, the command was not run.", .None)
+        return false
+    }
+    let call = "$OWN${ws.chats[i].talks.len()}"
+    ws.chats[i].up = 0.0
+    ws.chats[i].push(.Did(Step { call: call.clone(), tool: RUN_TOOL, what: text.clone() }))
+    ws.chats[i].own.push(Own { call, pane: ws.panes[p].id, text: text.clone(), from: ws.panes[p].newest_mark() })
+    ws.panes[p].unsent = false
+    ws.panes[p].offer(text, .Again, now)
+    true
+}
+
+priv fn Workspace.follow_own(mut ws: Workspace, i: u64) {
+    if ws.chats[i].own.is_empty() { return }
+    ws.chats[i].own = ws.chats[i].own.filter { own => ws.pane_index(own.pane) is .Some(_) }
+    for p in 0..ws.panes.len() { ws.chats[i].follow_own(ws.panes[p]) }
 }
 
 priv fn Workspace.drop_chats(mut ws: Workspace) needs { std.sys.Process } {
@@ -218,6 +267,7 @@ priv fn Chat.lost(mut c: Chat, now: u64) needs { std.sys.Process } {
 }
 
 pub fn Workspace.think(mut ws: Workspace, now: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    ws.take_handed(now)
     if ws.chats.is_empty() { return }
     ws.drop_chats()
     let auto = ws.setup.settings.on_its_own()
@@ -239,6 +289,7 @@ pub fn Workspace.think(mut ws: Workspace, now: u64) needs { std.sys.Env, std.sys
             if ws.chats[i].link.runs() { ws.chats[i].wanted = false } else { ws.chats[i].start(if at is .Some(p) { ws.panes[p].path } else { "" }, model, now) }
             ws.dirty = true
         }
+        ws.follow_own(i)
         if !ws.chats[i].link.runs() { continue }
         let lines: Vec<str> = []
         let alive = ws.chats[i].link.listen(mut lines)
@@ -255,17 +306,24 @@ pub fn Workspace.think(mut ws: Workspace, now: u64) needs { std.sys.Env, std.sys
             ws.chats[i].lost(now)
             ws.dirty = true
         }
-        if was && !ws.chats[i].busy && !ws.chats[i].later.is_empty() {
-            let next = ws.chats[i].later[0]
-            let letter = Letter { text: next.text.clone(), about: next.about, pane: next.pane }
-            ws.chats[i].later = ws.chats[i].later[1..].to_vec()
-            ws.send(i, letter, now)
-        }
+        while was && !ws.chats[i].busy && !ws.chats[i].later.is_empty() { ws.send_next(i, now) }
         if !ws.chats[i].busy && now >= ws.chats[i].rest_at && !ws.chats[i].wanted { ws.chats[i].link.stop() }
         if ws.chats[i].busy && ws.shown_chat() == .Some(i) && (now - ws.chats[i].since) / PULSE_NS != ws.pulse {
             ws.pulse = (now - ws.chats[i].since) / PULSE_NS
             ws.dirty = true
         }
+    }
+}
+
+pub fn Workspace.send_next(mut ws: Workspace, i: u64, now: u64) {
+    let next = ws.chats[i].later[0]
+    let letter = Letter { text: next.text.clone(), about: next.about, pane: next.pane }
+    ws.chats[i].later = ws.chats[i].later[1..].to_vec()
+    if letter.pane is .Some(id) && ws.pane_index(id) is .None {
+        ws.chats[i].draft.put(letter.text)
+        ws.chats[i].note("The split this message was written for has been closed. The message is back in the field.", .None)
+    } else {
+        ws.post(i, letter, now)
     }
 }
 
@@ -312,7 +370,7 @@ pub fn Workspace.stop_chat(mut ws: Workspace, i: u64, now: u64) {
 }
 
 pub fn Workspace.run_line(mut ws: Workspace, i: u64, text: str, run: bool, now: u64) {
-    let .Some(p) = ws.pane_index(ws.chats[i].pane) else { return }
+    let .Some(p) = ws.chat_home(i) else { return }
     ws.panes[p].offer(text, if run { .Run } else { .Insert }, now)
     ws.leave_chat(now)
 }

@@ -26,6 +26,7 @@ pub enum TabBarHit {
     Tab(u64),
     CloseTab(u64),
     NewTab,
+    Chat,
     SplitRight,
     SplitDown,
     ResetZoom,
@@ -48,6 +49,7 @@ pub struct TabBarMetrics {
     pub first: u64,
     pub shown: u64,
     pub new_tab_x: f32,
+    pub chat_x: f32,
     pub split_r_x: f32,
     pub split_d_x: f32,
     pub has_zoom_pill: bool,
@@ -68,7 +70,9 @@ pub fn compute_tab_bar_metrics(win_w: f32, tab_count: u64, active: u64, show_zoo
     let split_d_x = cursor_x - ACTION_BTN_W
     let split_r_x = split_d_x - BAR_GAP - ACTION_BTN_W
 
-    let left_avail = std.f32.max(80.0, (split_r_x - BAR_GAP) - bar_left() - NEW_TAB_BTN_W - BAR_GAP)
+    let chat_x = split_r_x - BAR_GAP - ACTION_BTN_W
+
+    let left_avail = std.f32.max(80.0, (chat_x - BAR_GAP) - bar_left() - NEW_TAB_BTN_W - BAR_GAP)
     let shown = std.num.clamp(((left_avail + TAB_GAP) / (TAB_FLOOR_W + TAB_GAP)).to_u64(), 1, cnt)
     let first = std.num.min(active.saturating_sub(shown / 2), cnt - shown)
     let gaps_total = (shown - 1).to_f32() * TAB_GAP
@@ -81,6 +85,7 @@ pub fn compute_tab_bar_metrics(win_w: f32, tab_count: u64, active: u64, show_zoo
         first,
         shown,
         new_tab_x,
+        chat_x,
         split_r_x,
         split_d_x,
         has_zoom_pill: show_zoom,
@@ -110,6 +115,9 @@ pub fn hit_test_tab_bar(m: TabBarMetrics, x: f32, y: f32) -> TabBarHit {
     }
     if x >= m.new_tab_x && x < m.new_tab_x + NEW_TAB_BTN_W {
         return .NewTab
+    }
+    if x >= m.chat_x && x < m.chat_x + ACTION_BTN_W {
+        return .Chat
     }
     if x >= m.split_r_x && x < m.split_r_x + ACTION_BTN_W {
         return .SplitRight
@@ -178,7 +186,7 @@ pub fn draw_workspace(ws: Workspace, mut v: ui.View<u8>) {
             draw_tab_bar(ws, ch, mut v)
             v.row("middle", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
                 if ws.side_w() > 0.0 { draw_side(ws, ch, mut v) }
-                draw_active_tab_body(ws, ch, mut v)
+                if ws.shown_chat() is .Some(_) && ws.chat_covers() { v.spacer("covered", .Fill, .Fill) } else { draw_active_tab_body(ws, ch, mut v) }
                 if ws.chat_room() > 0.0 { v.spacer("chat_room", .Fixed { pt: ws.chat_room() }, .Fill) }
             }
         }
@@ -210,7 +218,7 @@ priv fn draw_tab_bar(ws: Workspace, ch: ChromePalette, mut v: ui.View<u8>) {
         }) { mut v =>
             if ws.side_w() > 0.0 {
                 let quiet = v.style(ui.Style { color: .Some(c_ui(ch.tab_muted)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM), text_trim: .Cap })
-                v.text("title", truncate_label(ws.heading(), std.f32.max((metrics.split_r_x - bar_left() - BAR_GAP) / TITLE_CHAR_W, 1.0).to_u64()), quiet)
+                v.text("title", truncate_label(ws.heading(), std.f32.max((metrics.chat_x - bar_left() - BAR_GAP) / TITLE_CHAR_W, 1.0).to_u64()), quiet)
             } else {
                 v.row("tabs", ui.Box { w: .Hug, h: .Fixed { pt: BAR_ITEM_H }, align: .Center, gap: TAB_GAP }) { mut v =>
                     for item in items[metrics.first..metrics.first + metrics.shown] {
@@ -222,6 +230,7 @@ priv fn draw_tab_bar(ws: Workspace, ch: ChromePalette, mut v: ui.View<u8>) {
             }
             v.spacer("sp_mid", .Fill, .Hug)
             v.row("tools", ui.Box { w: .Hug, h: .Fixed { pt: BAR_ITEM_H }, align: .Center, gap: BAR_GAP }) { mut v =>
+                draw_chat_pill(ws, ch, mut v)
                 draw_split_pill(mut v, "btn_split_r", .Horizontal, ch, ws.hovered_tab_hit is TabBarHit.SplitRight)
                 draw_split_pill(mut v, "btn_split_d", .Vertical, ch, ws.hovered_tab_hit is TabBarHit.SplitDown)
                 if show_zoom {
@@ -384,6 +393,23 @@ priv fn draw_split_pill(mut v: ui.View<u8>, key: str, dir: SplitDir, ch: ChromeP
         match dir {
             .Horizontal => v.row("icon", ui.Box { w: .Fixed { pt: ICON_W }, h: .Fixed { pt: ICON_H }, justify: .End, style: frame }) { mut v => v.rect("half", ui.Box { w: .Fixed { pt: ICON_W * 0.5 }, h: .Fill, style: half }) }
             .Vertical => v.col("icon", ui.Box { w: .Fixed { pt: ICON_W }, h: .Fixed { pt: ICON_H }, justify: .End, style: frame }) { mut v => v.rect("half", ui.Box { w: .Fill, h: .Fixed { pt: ICON_H * 0.5 }, style: half }) }
+        }
+    }
+}
+
+priv fn draw_chat_pill(ws: Workspace, ch: ChromePalette, mut v: ui.View<u8>) {
+    let hovered = ws.hovered_tab_hit is TabBarHit.Chat
+    let shown = ws.shown_chat() is .Some(_)
+    let ink = if hovered || shown { ch.tab_text } else { ch.tab_muted }
+    let mine = ws.chat_of(ws.active_tab)
+    let busy = mine is .Some(i) && ws.chats[i].busy
+    let calls = mine is .Some(i) && ws.chats[i].unread
+    let box_st = v.style(icon_box(ch, hovered || shown))
+    let bubble = v.style(ui.Style { bg: if calls { .Some(c_ui(ch.bell)) } else { .None }, border: .Some(c_ui(if calls { ch.bell } else { ink })), border_w: 1.5, radius: 5.0 })
+    let dot = v.style(ui.Style { bg: .Some(c_ui(if calls { ch.bar_bg } else if busy { ch.accent } else { ink })), radius: 1.5 })
+    v.row("btn_chat", ui.Box { w: .Fixed { pt: ACTION_BTN_W }, h: .Fixed { pt: BAR_ITEM_H }, align: .Center, justify: .Center, style: box_st }) { mut v =>
+        v.row("bubble", ui.Box { w: .Fixed { pt: ICON_W + 2.0 }, h: .Fixed { pt: ICON_H }, align: .Center, justify: .Center, gap: 2.0, style: bubble }) { mut v =>
+            for k in 0..3 { v.rect("dot$k", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 3.0 }, style: dot }) }
         }
     }
 }

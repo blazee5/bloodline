@@ -156,3 +156,12 @@ $global:asked = $false
         }
     }
 }
+
+test "off the Mac the usual keys of a text field work in the message" {
+    let ctrl = vt.KeyMods { ctrl: true }
+    let (cmd, cmd_shift) = (vt.KeyMods { super_key: true }, vt.KeyMods { super_key: true, shift: true })
+    assert field_keys('a', ctrl, false) == ('a', cmd) && field_keys('z', ctrl, false) == ('z', cmd)
+    assert field_keys('y', ctrl, false) == ('z', cmd_shift) && field_keys('z', cmd, false) == ('z', cmd_shift)
+    assert field_keys('c', ctrl, false) == ('c', ctrl) && field_keys('c', ctrl, true) == ('c', cmd)
+    assert field_keys('w', ctrl, true) == ('w', ctrl) && field_keys('a', vt.KeyMods {}, true) == ('a', vt.KeyMods {})
+}

@@ -16,6 +16,9 @@ priv const LAST_TAIL: u64 = 3_000
 priv const ATTACHED_TAIL: u64 = 12_000
 priv const STORY_MOST: u64 = 8
 priv const CUT_LINES: u64 = 10_000
+pub const FROM_TOP: f32 = 1_000_000.0
+priv const OWN: str = "own "
+priv const STOPPED: str = "The user has stopped this."
 priv const RIPE_NS: u64 = 300_000_000
 priv const RUN_TOOL: str = "mcp__terminal__run"
 priv const TYPE_TOOL: str = "mcp__terminal__type"
@@ -58,6 +61,7 @@ pub struct Talk {
     pub entry: Entry
     pub prose: Prose = Prose {}
     pub laid: f32 = 0.0
+    pub tail: Tail = Tail {}
 }
 
 pub struct Question {
@@ -67,7 +71,6 @@ pub struct Question {
     pub what: str
     pub input: str = ""
     pub cuts: Vec<(bool, str)> = []
-    pub more: u64 = 0
     pub heads: Vec<str> = []
     pub harm: bool = false
     pub why: Why = .Plain
@@ -106,6 +109,14 @@ pub struct Letter {
     pub pane: Option<u64> = .None
 }
 
+pub struct Own {
+    pub call: str
+    pub pane: u64
+    pub text: str
+    pub from: u64
+    pub block: Option<u64> = .None
+}
+
 pub linear struct Chat {
     pub id: u64
     pub pane: u64
@@ -117,6 +128,7 @@ pub linear struct Chat {
     pub about: Option<(u64, u64)> = .None
     pub questions: Vec<Question> = []
     pub jobs: Vec<Job> = []
+    pub own: Vec<Own> = []
     pub later: Vec<Letter> = []
     pub busy: bool = false
     pub since: u64 = 0
@@ -133,9 +145,11 @@ pub linear struct Chat {
     pub model: str = ""
     pub told: u64 = 0
     pub allowed: Vec<str> = []
+    pub trusted: Vec<str> = []
     pub rest_at: u64 = 0
     pub news: str = ""
-    pub up: f32 = 0.0
+    pub unread: bool = false
+    pub up: f32 = FROM_TOP
     pub tall: f32 = 0.0
     pub card: Prose = Prose {}
     pub card_cuts: Vec<(str, bool, str)> = []
@@ -143,6 +157,7 @@ pub linear struct Chat {
     pub card_w: f32 = 0.0
     pub card_from: u64 = 0
     pub card_px: f32 = 0.0
+    pub always_w: f32 = 0.0
     pub drags: bool = false
     pub drop: bool = false
     pub copied: Option<(u64, u64)> = .None
@@ -341,7 +356,7 @@ priv fn Chat.mark_step(mut c: Chat, call: str, state: StepState, note: str, spot
         k -= 1
         let .Did(step) = c.talks[k].entry else { continue }
         if step.call != call || (call.is_empty() && !(step.state is .Runs)) { continue }
-        c.talks[k] = Talk { entry: .Did(Step { state, note: if note.is_empty() { step.note.clone() } else { note.clone() }, spot: if spot is .None { step.spot } else { spot }, ..step.clone() }) }
+        c.talks[k].entry = .Did(Step { state, note: if note.is_empty() { step.note.clone() } else { note.clone() }, spot: if spot is .None { step.spot } else { spot }, ..step.clone() })
         return
     }
 }
@@ -353,7 +368,8 @@ pub fn Chat.hear(mut c: Chat, heard: Heard, auto: bool, now: u64) needs { std.sy
         .Text(text) => c.say(text, true)
         .Uses { call, tool, input } => {
             c.settle()
-            c.push(.Did(Step { call: call.clone(), tool: tool.clone(), what: tool_words(tool, input, c.folder), note: cut_note(tool, input) }))
+            let (cuts, more) = cuts_of(tool, input)
+            c.talks.push(Talk { entry: .Did(Step { call: call.clone(), tool: tool.clone(), what: tool_words(tool, input, c.folder), note: cut_note(tool, input) }), tail: if cuts.is_empty() { Tail {} } else { tail_of_cuts(cuts, more) } })
         }
         .Used { call, failed } => {
             for talk in c.talks {
@@ -363,18 +379,24 @@ pub fn Chat.hear(mut c: Chat, heard: Heard, auto: bool, now: u64) needs { std.sy
                 }
             }
         }
-        .Wants { request, call, tool, input } => c.weigh(Question { request: request.clone(), call: call.clone(), tool: tool.clone(), what: tool_words(tool, input, c.folder), input: input.clone() }, auto)
-        .Calls { request, rpc, call, tool, input } => c.jobs.push(Job {
-            request: request.clone()
-            rpc: rpc.clone()
-            call: call.clone()
-            tool: tool.clone()
-            text: str_of(input, if tool == "run" { "command" } else { "text" }).replace("\r\n", "\n")
-            key: str_of(input, "key")
-            count: std.num.clamp(number_of(input, "commands", 1), 1, 10)
-            wait: std.num.min(number_of(input, "wait", if tool == "run" { WAIT_S } else { 0 }), WAIT_MOST_S) * SECOND_NS
-            since: now
-        })
+        .Wants { request, call, tool, input } => { if c.stopping > 0 { c.link.refuse(request, STOPPED) } else { c.weigh(Question { request: request.clone(), call: call.clone(), tool: tool.clone(), what: tool_words(tool, input, c.folder), input: input.clone() }, auto) } }
+        .Calls { request, rpc, call, tool, input } => {
+            if c.stopping > 0 {
+                c.link.answer_call(request, rpc, STOPPED, true)
+                return
+            }
+            c.jobs.push(Job {
+                request: request.clone()
+                rpc: rpc.clone()
+                call: call.clone()
+                tool: tool.clone()
+                text: str_of(input, if tool == "run" { "command" } else { "text" }).replace("\r\n", "\n")
+                key: str_of(input, "key")
+                count: std.num.clamp(number_of(input, "commands", 1), 1, 10)
+                wait: std.num.min(number_of(input, "wait", if tool == "run" { WAIT_S } else { 0 }), WAIT_MOST_S) * SECOND_NS
+                since: now
+            })
+        }
         .Gone(request) => {
             c.undo_jobs({ job => job.request == request })
             c.jobs = c.jobs.filter { job => job.request != request }
@@ -396,7 +418,7 @@ pub fn Chat.end_turn(mut c: Chat, trouble: str, now: u64) {
     c.questions = []
     c.rest_at = now + REST_NS
     for k in 0..c.talks.len() {
-        if c.talks[k].entry is .Did(step) && step.state is .Runs { c.talks[k] = Talk { entry: .Did(Step { state: .Refused, note: "stopped", ..step.clone() }) } }
+        if c.talks[k].entry is .Did(step) && step.state is .Runs && !step.call.starts_with(OWN) { c.talks[k].entry = .Did(Step { state: .Refused, note: "stopped", ..step.clone() }) }
     }
     let last = c.talks.len()
     let known = last > 0 && (c.talks[last - 1].entry is .Note { .. } || (c.talks[last - 1].entry is .Said { text, .. } && text == trouble))
@@ -409,13 +431,18 @@ priv fn Chat.weigh(mut c: Chat, question: Question, auto: bool) needs { std.sys.
     if !c.ground_far && !c.ground.is_empty() { folders.push(c.ground.clone()) }
     let path = tool_target(question.tool, question.input)
     let ruling = judge_tool(question.tool, path, Place { at: c.folder.clone(), folders })
-    if ruling.risk is .Reads || (ruling.risk is .Changes && (auto || ruling.heads.all({ head => c.allowed.contains(head) }))) {
+    if ruling.risk is .Reads || (ruling.risk is .Changes && (auto || ruling.heads.all({ head => c.trusted.contains(head) }))) {
         c.link.allow(question.request, question.input)
         return
     }
     let (cuts, more) = cuts_of(question.tool, question.input)
+    if more > 0 {
+        c.link.refuse(question.request, "This change is longer than $CUT_LINES lines, too long to be shown to the user before it is made. Make it in smaller parts.")
+        c.mark_step(question.call, .Refused, "too long to be shown", .None)
+        return
+    }
     let what = if question.tool == "Write" && (std.sys.Fs.exists(path) ?? false) { "Write over ${question.what[6..]}" } else { question.what.clone() }
-    c.questions.push(Question { what, cuts, more, heads: ruling.heads.clone(), harm: ruling.risk is .Harms, why: ruling.why, ..question.clone() })
+    c.questions.push(Question { what, cuts, heads: ruling.heads.clone(), harm: ruling.risk is .Harms, why: ruling.why, ..question.clone() })
     c.news = "needs an answer"
 }
 
@@ -434,7 +461,13 @@ pub fn Chat.decide(mut c: Chat, verdict: Verdict, now: u64) {
     if c.questions.is_empty() { return }
     let question = c.questions[0].clone()
     c.questions = c.questions[1..].to_vec()
-    if yes && always { for head in question.heads { if !c.allowed.contains(head) { c.allowed.push(head.clone()) } } }
+    if yes && always {
+        let shell = question.tool == RUN_TOOL || question.tool == TYPE_TOOL
+        for head in question.heads {
+            if shell && !c.allowed.contains(head) { c.allowed.push(head.clone()) }
+            if !shell && !c.trusted.contains(head) { c.trusted.push(head.clone()) }
+        }
+    }
     let refusal = if why.is_empty() { "The user said no. Ask what to do instead or go on without it." } else { "The user said no and wrote: $why" }
     if !yes { c.mark_step(question.call, .Refused, "not allowed", .None) }
     for k in 0..c.jobs.len() {
@@ -485,7 +518,8 @@ priv fn Chat.ask_first(mut c: Chat, p: TermPane, what: str, auto: bool, now: u64
     let job = c.jobs[0].clone()
     let types = job.tool == "type"
     let ruling = judge(job.text, c.place(p))
-    let own = if !types { ruling.heads.clone() } else if ruling.risk is .Harms { Vec.new<str>() } else { Vec.filled(1, "type in ${job.aim ?? 0}") }
+    let own = if !types { ruling.heads.clone() } else { Vec.new<str>() }
+    if types && !(ruling.risk is .Harms) && job.aim is .Some(block) { own.push("type in ${p.id}/$block") }
     let known = !own.is_empty() && own.all({ head => c.allowed.contains(head) })
     if (ruling.risk is .Reads && !types) || (!(ruling.risk is .Harms) && (auto || known)) {
         c.jobs[0].stage = .Ready
@@ -498,12 +532,18 @@ priv fn Chat.ask_first(mut c: Chat, p: TermPane, what: str, auto: bool, now: u64
     c.news = "needs an answer"
 }
 
-priv fn same_command(sent: str, ran: str) -> bool {
-    let (a, b) = (squeezed(sent), squeezed(ran))
-    a.is_empty() || b.is_empty() || b.contains(a[0..a.floor_char_boundary(std.num.min(a.len(), 24))]) || a.contains(b[0..b.floor_char_boundary(std.num.min(b.len(), 24))])
+pub fn ran_same(sent: str, said: Option<str>, shown: str) -> Option<bool> {
+    let want = squeezed(sent)
+    if said is .Some(text) { return .Some(squeezed(text) == want) }
+    let seen = squeezed(shown)
+    if seen == want || shows_all(shown, sent, true) { .Some(true) } else if seen.is_empty() || seen.contains(want) { .None } else { .Some(false) }
 }
 
-priv fn squeezed(text: str) -> str { text.replace(" ", "").replace("\n", "").replace("\t", "").replace("\r", "") }
+priv fn squeezed(text: str) -> str {
+    let out = text.clone()
+    for mark in [" ", "\n", "\t", "\r", ";"] { out = out.replace(mark, "") }
+    out
+}
 
 priv fn Chat.work_run(mut c: Chat, mut p: TermPane, auto: bool, now: u64) needs { std.sys.Fs } {
     let job = c.jobs[0].clone()
@@ -545,9 +585,17 @@ priv fn Chat.work_run(mut c: Chat, mut p: TermPane, auto: bool, now: u64) needs 
             }
             for b in p.blocks {
                 if b.id < from { continue }
-                if !same_command(job.text, p.command_text(b)) {
+                let same = ran_same(job.text, p.said_text(b.id), p.command_text(b))
+                if same == .Some(false) {
                     p.take_back(job.text)
                     c.close_job("The user ran another command at that moment, this one was not run. ${p.view_last(1, now)}", .Failed, "not run")
+                    return
+                }
+                if same is .None {
+                    if now.saturating_sub(job.since) > START_NS {
+                        p.take_back(job.text)
+                        c.close_job("It cannot be told whether the command has run, because the shell does not show what it runs. Its output is not given. ${p.standing(now)} Ask the user to look at the terminal.", .Failed, "cannot tell")
+                    }
                     return
                 }
                 c.jobs[0].stage = .Runs { block: b.id }
@@ -659,6 +707,43 @@ pub fn TermPane.take_back(mut p: TermPane, text: str) {
     p.held = p.held.filter { held => !(held.act is .Want(ask) && ask.want is .Fill(_) && ask.text == text) }
 }
 
+pub fn Chat.follow_own(mut c: Chat, p: TermPane) {
+    let left: Vec<Own> = []
+    for own in c.own {
+        if own.pane != p.id {
+            left.push(own.clone())
+            continue
+        }
+        let block = own.block
+        if block is .None {
+            for b in p.blocks {
+                if block is .None && b.id >= own.from && ran_same(own.text, p.said_text(b.id), p.command_text(b)) != .Some(false) {
+                    block = .Some(b.id)
+                    c.mark_step(own.call, .Runs, "", .Some((p.id, b.id)))
+                }
+            }
+            if block is .None && (p.unsent || p.exit_status is .Some(_)) {
+                c.mark_step(own.call, .Failed, "not run", .None)
+                continue
+            }
+        }
+        if block is .Some(id) {
+            let found = p.block(id)
+            if found is .None {
+                c.mark_step(own.call, .Done, "", .None)
+                continue
+            }
+            if found is .Some(b) && b.done && p.program_id() != .Some(id) {
+                let code = b.exit_code ?? 0
+                c.mark_step(own.call, if code == 0 { .Done } else { .Failed }, if code == 0 { p.block_time(b) } else { "exit $code" }, .None)
+                continue
+            }
+        }
+        left.push(Own { block, ..own.clone() })
+    }
+    c.own = left
+}
+
 pub fn Chat.running_block(c: Chat) -> Option<u64> { if !c.jobs.is_empty() && c.jobs[0].stage is .Runs { block } { .Some(block) } else { .None } }
 
 pub fn Chat.drop_jobs(mut c: Chat) {
@@ -676,6 +761,13 @@ pub fn Chat.begin_anew(mut c: Chat) {
     c.jobs = []
     c.later = []
     c.allowed = []
+    c.trusted = []
+    c.own = []
+    c.copied = .None
+    c.over = .None
+    c.tall = 0.0
+    c.card_of = ""
+    c.seen = ""
     c.busy = false
     c.wanted = false
     c.stopping = 0
@@ -686,7 +778,7 @@ pub fn Chat.begin_anew(mut c: Chat) {
     c.told = 0
     c.about = .None
     c.news = ""
-    c.up = 0.0
+    c.up = FROM_TOP
 }
 
 pub fn Chat.close(move c: Chat) needs { std.sys.Process } {

@@ -178,6 +178,7 @@ priv fn Workspace.on_pointer(mut ws: Workspace, ev: ui.engine.HostEvent, link: v
 }
 
 pub fn Workspace.hover_blocks(mut ws: Workspace, inside: bool) {
+    if !inside && ws.shown_chat() is .Some(i) { ws.chats[i].over = .None }
     let over: Option<u64> = if !inside || ws.in_chrome() { .None } else { ws.pane_under_pointer() }
     for i in 0..ws.panes.len() {
         if ws.panes[i].hover_block(if over == .Some(i) { .Some(Press { x: ws.x, y: ws.y }) } else { .None }) { ws.dirty = true }
@@ -230,8 +231,11 @@ priv fn Workspace.on_tab_bar(mut ws: Workspace, hit: TabBarHit, link: view Mutex
         .Tab(index) => ws.select_tab(index, now)
         .CloseTab(index) => ws.close_tab(link, index, mut sh, now)
         .NewTab => ws.try_open_tab(link, now)
-        .SplitRight => ws.try_split(link, .Horizontal, now)
-        .SplitDown => ws.try_split(link, .Vertical, now)
+        .Chat => ws.toggle_chat(now)
+        .SplitRight | .SplitDown => {
+            ws.try_split(link, if hit is .SplitRight { .Horizontal } else { .Vertical }, now)
+            ws.leave_chat(now)
+        }
         .ResetZoom => if ws.is_active_tab_zoomed() { ws.toggle_zoom(now) } else { ws.set_font_size(ws.base_pt, sh, now) }
         .None => {}
     }
@@ -272,11 +276,13 @@ pub fn Workspace.shortcut(mut ws: Workspace, ev: ui.engine.HostEvent, link: view
         }
         let (dx, dy): (i32, i32) = if key == ui.engine.HOST_KEY_LEFT { (-1, 0) } else if key == ui.engine.HOST_KEY_RIGHT { (1, 0) } else if key == ui.engine.HOST_KEY_UP { (0, -1) } else if key == ui.engine.HOST_KEY_DOWN { (0, 1) } else { return false }
         if directional_pane_id(ws.tabs[t].panes.view_of(), ws.tabs[t].active_pane, dx, dy) is .Some(id) { ws.focus_pane(id, now) }
+        ws.leave_chat(now)
         return true
     }
     if mods.shift {
         if key == 'd' {
             ws.try_split(link, .Vertical, now)
+            ws.leave_chat(now)
         } else if key == 'l' {
             if (ev.mods & ui.engine.MOD_REPEAT) == 0 { ws.swap_side(mut sh, now) }
         } else if key == 't' {
@@ -324,6 +330,9 @@ pub fn Workspace.shortcut(mut ws: Workspace, ev: ui.engine.HostEvent, link: view
         ws.close_pane(link, ws.tabs[t].active_pane, mut sh, now)
     } else if key == 'd' {
         ws.try_split(link, .Horizontal, now)
+        ws.leave_chat(now)
+    } else if key == ui.engine.HOST_KEY_ENTER {
+        return (ev.mods & ui.engine.MOD_REPEAT) != 0 || ws.hand_over(now)
     } else if key == 'q' {
         ws.quit = true
     } else if key == 'p' {
@@ -356,6 +365,7 @@ pub fn Workspace.shortcut(mut ws: Workspace, ev: ui.engine.HostEvent, link: view
         let ids: Vec<u64> = []
         ws.tabs[t].root.collect_pane_ids(mut ids)
         if !ws.tabs[t].zoomed && cycle_pane_id(ids.view_of(), ws.tabs[t].active_pane, if key == ']' { 1 } else { -1 }) is .Some(id) { ws.focus_pane(id, now) }
+        ws.leave_chat(now)
     } else if key == '=' || key == '+' {
         ws.set_font_size(ws.font_size_pt + 1.0, sh, now)
     } else if key == '-' {

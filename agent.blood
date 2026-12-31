@@ -11,7 +11,7 @@ priv const SHARED_PLACES: [str; 3] = ["/opt/homebrew/bin", "/usr/local/bin", "/h
 priv const OUTER_SESSION: str = "CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_MESSAGING_SOCKET CLAUDE_CODE_MESSAGING_TOKEN CLAUDE_PID"
 
 priv const MANNER: str = """
-You are the assistant inside Bloodline, a terminal application. The user sees their terminal and, next to it, this narrow chat.
+You are the assistant inside Bloodline, a terminal application. The user reads this conversation in the window of the terminal: your words, each command you run and the last lines of its output.
 
 Do the work yourself with your tools, step by step, until it is done and checked. Do not tell the user to run commands that you can run.
 - mcp__terminal__run types a command into the user's own visible terminal, in their shell, and gives back the output and the exit code. The folder, the environment and an open ssh session stay between commands.

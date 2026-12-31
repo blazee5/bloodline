@@ -87,7 +87,7 @@ test "a command is run in the user's terminal after a yes, and its output and ex
         assert ws.chats[0].questions.is_empty()
         ws.chats[0].work(mut ws.panes[0], false, 4)
         assert accepted(mut ws, 4) == "amake test"
-        learned(mut ws, "$ENTERED\x1b]3008;start=$SIGNAL;save=0;cmdline=make%20test\x07${RUN_C}two\r\nlines\r\n", 5)
+        learned(mut ws, "make test$ENTERED\x1b]3008;start=$SIGNAL;save=0;cmdline=make%20test\x07${RUN_C}two\r\nlines\r\n", 5)
         ws.chats[0].work(mut ws.panes[0], false, 5)
         assert ws.chats[0].jobs.len() == 1 && ws.chats[0].jobs[0].stage is .Runs { .. }
         learned(mut ws, "${ended(3)}$PROMPT_A$EDITS", 6)
@@ -179,43 +179,64 @@ test "a change of a file is shown before it is made, and words instead of a yes 
     }
 }
 
-test "the panel takes the keys while it is written in and gives them back" {
+test "the conversation opens in place of the terminal, and Esc goes back while Claude works on" {
     provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
         let sh = ui.Window.headless(.Dark)
         let link = open_hub()?
         defer close_hub(move link)
         let ws = chatting(link, mut sh)?
-        let wide = ws.panes[0].rect.w
-        assert ws.chat_types() && wide < 1200.0 - 300.0
+        let whole = ws.panes[0].rect.w
+        assert ws.chat_covers() && ws.chat_plan(0).r.w == 1200.0 - ws.side_w() && ws.chat_room() == 0.0
+        type_in(mut ws, "a b", link, mut sh)
+        assert ws.chats[0].draft.text == "a b" && ws.panes[0].outbox.is_empty() && !ws.panes[0].state.focused
+        ws.chats[0].busy = true
+        ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, 2)
+        assert ws.shown_chat() is .None && ws.chats[0].busy && ws.chats[0].stopping == 0 && ws.panes[0].state.focused && ws.panes[0].rect.w == whole
+        type_in(mut ws, "x", link, mut sh)
+        assert ws.chats[0].draft.text == "a b" && sent(ws.panes[0].outbox).contains("x")
+        ws.x = ws.bar_metrics().chat_x + 5.0
+        ws.on_event(pointer(ui.engine.EV_MOVE, ws.x, 15.0), link, mut sh, 3)
+        ws.on_event(pointer(ui.engine.EV_DOWN, ws.x, 15.0), link, mut sh, 3)
+        assert ws.chat_types() && ws.chats.len() == 1
+        ws.on_event(key('c', CTRL), link, mut sh, 4)
+        assert ws.chats[0].stopping > 0 && ws.shown_chat() is .Some(_)
+        ws.chats[0].end_turn("", 4)
+        ws.chats[0].draft.set("")
+        tap_chat(mut ws, .Close, link, mut sh)
+        assert ws.shown_chat() is .None
+        ws.on_event(key('i', CMD), link, mut sh, 5)
+        let panes = ws.panes.len()
+        ws.on_event(key('d', CMD), link, mut sh, 5)
+        assert ws.panes.len() == panes + 1 && ws.shown_chat() is .None
+        ws.destroy(mut sh)
+    }
+}
+
+test "beside the terminal the panel takes the keys while it is written in and gives them back" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = chatting(link, mut sh)?
+        tap_chat(mut ws, .Beside, link, mut sh)
+        let narrow = ws.panes[0].rect.w
+        assert ws.setup.settings.ai_beside && ws.chat_types() && narrow < 1200.0 - 300.0
         type_in(mut ws, "a b", link, mut sh)
         assert ws.chats[0].draft.text == "a b" && ws.panes[0].outbox.is_empty()
         ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, 2)
-        assert !ws.chat_types() && ws.shown_chat() is .Some(_)
+        assert !ws.chat_types() && ws.shown_chat() is .Some(_) && ws.panes[0].state.focused
         type_in(mut ws, "x", link, mut sh)
         assert ws.chats[0].draft.text == "a b" && sent(ws.panes[0].outbox).contains("x")
         tap_chat(mut ws, .Field, link, mut sh)
         assert ws.chat_types()
-        tap_chat(mut ws, .Wide, link, mut sh)
-        assert ws.chat_wide && ws.chat_plan(0).r.w == 1200.0 - ws.side_w()
-        tap_chat(mut ws, .Wide, link, mut sh)
-        assert ws.panes[0].rect.w == wide
-        ws.panes[0].outbox.clear()
-        ws.chats[0].draft.set("!ls -la")
-        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 3)
-        assert !ws.chats[0].busy && ws.chats[0].talks.is_empty() && accepted(mut ws, 3) == "als -la"
         ws.on_event(key('i', CMD), link, mut sh, 4)
-        assert ws.shown_chat() is .None && ws.panes[0].rect.w > wide
+        assert ws.shown_chat() is .None && ws.panes[0].rect.w > narrow
         ws.on_event(key('i', CMD), link, mut sh, 4)
-        assert ws.chat_types() && ws.chats.len() == 1
-        tap_chat(mut ws, .Wide, link, mut sh)
-        ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, 4)
-        assert !ws.chat_types() && !ws.chat_wide && ws.shown_chat() is .Some(_)
         assert (try { ws.open_tab(link, 5)? }) is .Ok(_)
         assert ws.shown_chat() is .None && !ws.chat_types()
         ws.win_w = 500.0
         ws.active_tab = 0
         assert ws.chat_rect() is .Some(r) && r.w == 500.0 - ws.side_w() && ws.chat_room() == 0.0
-        ws.chats[0].typing = true
         ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, 5)
         assert ws.shown_chat() is .None
         ws.destroy(mut sh)
@@ -267,8 +288,9 @@ test "a stop takes back a command that the shell has not run yet, a foreign one 
             ws.chats[0].work(mut ws.panes[0], true, 3)
             assert ws.chats[0].jobs[0].stage is .Typed { .. } && ws.panes[0].asking is .Some(_)
             let n = waiting(ws)
+            ws.chats[0].push(.You { text: "go", about: "" })
             match way {
-                0 => ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, 4)
+                0 => ws.on_event(key('c', CTRL), link, mut sh, 4)
                 1 => tap_chat(mut ws, .Fresh, link, mut sh)
                 _ => {
                     ws.chats[0].hear(.Gone("r1"), true, 4)
@@ -468,12 +490,188 @@ test "a whole talk goes through the program, which is started once and continued
         type_in(mut ws, "again", link, mut sh)
         ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 2)
         ws.think(std.sys.Clock.now())
-        ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, std.sys.Clock.now())
+        ws.on_event(key('c', CTRL), link, mut sh, std.sys.Clock.now())
         assert answered(mut ws, link, mut sh)
         assert (try { ws.open_tab(link, 5)? }) is .Ok(_)
         ws.close_tab(link, 0, mut sh, 6)
         ws.think(std.sys.Clock.now())
         assert ws.chats.is_empty()
+        ws.destroy(mut sh)
+    }
+}
+
+test "it is told whether the shell has run the very command that was sent" {
+    assert ran_same("make test", .Some("make  test"), "") == .Some(true)
+    assert ran_same("for i in 1 2\ndo echo $$i\ndone", .Some("for i in 1 2; do echo $$i; done"), "") == .Some(true)
+    assert ran_same("make test", .Some("make test-all"), "make test-all") == .Some(false)
+    assert ran_same("make test", .None, "make test") == .Some(true)
+    assert ran_same("make test", .None, "make test      12:30") == .Some(true)
+    assert ran_same("make test", .None, "") is .None && ran_same("make test", .None, "sudo make test") is .None
+    assert ran_same("make test", .None, "ls") == .Some(false)
+}
+
+test "a command that cannot be recognised is not taken for the one that was sent" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = chatting(link, mut sh)?
+        ws.chats[0].busy = true
+        ws.chats[0].hear(asked_run("make test"), true, 3)
+        ws.chats[0].work(mut ws.panes[0], true, 3)
+        let _ = accepted(mut ws, 3)
+        learned(mut ws, "sudo make test$ENTERED${RUN_C}secret\r\n${ended(0)}$PROMPT_A$EDITS", 4)
+        ws.chats[0].work(mut ws.panes[0], true, 5)
+        assert ws.chats[0].jobs.len() == 1 && written_to(mut ws.chats[0]).is_empty()
+        ws.chats[0].work(mut ws.panes[0], true, 5 + 4 * SECOND_NS)
+        let back = written_to(mut ws.chats[0])
+        assert ws.chats[0].jobs.is_empty() && back.contains("cannot be told") && !back.contains("secret")
+        ws.destroy(mut sh)
+    }
+}
+
+test "after a stop nothing more is asked or run, and a yes for a program is not a yes for files" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = chatting(link, mut sh)?
+        let edit = "{\"file_path\":\"${ws.chats[0].folder.replace("\\", "/")}/a\",\"old_string\":\"a\",\"new_string\":\"b\"}"
+        ws.chats[0].busy = true
+        ws.stop_chat(0, 3)
+        let _ = written_to(mut ws.chats[0])
+        ws.chats[0].hear(.Wants { request: "q1", call: "t1", tool: "Edit", input: edit.clone() }, true, 3)
+        ws.chats[0].hear(asked_run("ls"), true, 3)
+        let no = written_to(mut ws.chats[0])
+        assert no.contains("deny") && no.contains("\"isError\":true") && ws.chats[0].jobs.is_empty() && ws.chats[0].questions.is_empty()
+        ws.chats[0].end_turn("", 4)
+        ws.chats[0].busy = true
+        ws.chats[0].allowed = ["edits", "WebSearch"]
+        for tool in ["Edit", "WebSearch"] { ws.chats[0].hear(.Wants { request: tool.clone(), call: tool.clone(), tool: tool.clone(), input: edit.clone() }, false, 5) }
+        assert ws.chats[0].questions.len() == 2
+        tap_chat(mut ws, .Always, link, mut sh)
+        assert ws.chats[0].trusted == ["edits"] && ws.chats[0].questions.len() == 1
+        let huge = "l\\n"
+        for _ in 0..14 { huge.push(huge.clone()) }
+        let _ = written_to(mut ws.chats[0])
+        ws.chats[0].trusted = []
+        ws.chats[0].hear(.Wants { request: "q9", call: "t9", tool: "Write", input: "{\"file_path\":\"${ws.chats[0].folder.replace("\\", "/")}/b\",\"content\":\"$huge\"}" }, false, 6)
+        assert ws.chats[0].questions.len() == 1 && written_to(mut ws.chats[0]).contains("smaller parts")
+        ws.destroy(mut sh)
+    }
+}
+
+test "the typed line goes to Claude and leaves the prompt, a program keeps its key" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.desktop.Host.Memory } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = typing_ws(link, mut sh, "")?
+        ws.win_w = 1200.0
+        ws.focused = true
+        learned(mut ws, "why is it slow", 2)
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, CMD), link, mut sh, 2)
+        let n = waiting(ws)
+        ws.panes[0].outbox.clear()
+        learned(mut ws, "\x1b]3008;start=$SIGNAL;cursor=3;size=14;keys=main;buffer=why%20is%20it%20slow\x07${takes(n)}", 3)
+        assert framed(ws, n) == "i"
+        ws.think(3)
+        assert ws.chat_types() && ws.chats[0].busy && ws.chats[0].talks.any({ talk => talk.entry is .You { text, .. } && text == "why is it slow" })
+        ws.chats[0].end_turn("", 4)
+        ws.close_chat(4)
+        learned(mut ws, "$ENTERED\x1b]3008;start=$SIGNAL;save=0;cmdline=top\x07${RUN_C}", 5)
+        ws.panes[0].outbox.clear()
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, CMD), link, mut sh, 6)
+        assert ws.shown_chat() is .None && ws.panes[0].asking is .None
+        ws.destroy(mut sh)
+    }
+}
+
+test "a command after ! runs as the user's own, with its output in the conversation" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, ui.desktop.Host.Memory } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = chatting(link, mut sh)?
+        ws.chats[0].draft.set("!make test")
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 3)
+        assert !ws.chats[0].busy && ws.chats[0].draft.text.is_empty() && accepted(mut ws, 3) == "amake test"
+        ws.chats[0].draft.set("!ls")
+        ws.panes[0].editing = false
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 3)
+        assert ws.chats[0].draft.text == "!ls" && ws.chats[0].talks.len() == 2
+        let rows = ""
+        for k in 0..12 { rows.push("row $k\r\n") }
+        learned(mut ws, "make test$ENTERED\x1b]3008;start=$SIGNAL;save=0;cmdline=make%20test\x07$RUN_C$rows\x1b[1;32mok\x1b[0m done\r\n", 4)
+        ws.think(4)
+        ws.lay_chat(sh)
+        assert ws.chats[0].talks[0].entry is .Did(step) && step.state is .Runs && step.spot is .Some(_)
+        ws.chats[0].end_turn("", 5)
+        learned(mut ws, "${ended(2)}$PROMPT_A$EDITS", 5)
+        ws.think(5)
+        ws.lay_chat(sh)
+        let tail = ws.chats[0].talks[0].tail
+        assert ws.chats[0].talks[0].entry is .Did(done) && done.state is .Failed && done.note == "exit 2" && ws.chats[0].own.is_empty()
+        assert tail.whole && tail.rows.len() == TAIL_ROWS && tail.more == 3 && tail.rows[0][0].text == "row 3"
+        assert tail.rows[9][0].text == "ok" && tail.rows[9][0].bold && tail.rows[9][0].ink == .Some(ws.theme.terminal.ansi[2]) && tail.rows[9][1].col == 2
+        assert ws.chats[0].talks[0].h() > STEP_H + CODE_LINE_H * 11.0
+        tap_chat(mut ws, .Step(0), link, mut sh)
+        assert ws.shown_chat() is .None && ws.panes[0].picked == .Some(ws.panes[0].blocks[0].id)
+        ws.destroy(mut sh)
+    }
+}
+
+test "colours, marks and hidden text of the output are read as they are" {
+    let tints = tints_of("<pre>a &lt;b&gt; <span style=\"color:#ff0000;background-color:#00ff00;font-weight:bold\">&#1078;x</span><span style=\"visibility:hidden\">key</span>z</pre>")
+    assert tints.len() == 4 && tints[0].text == "a <b> " && tints[0].ink is .None
+    assert tints[1].text == "жx" && tints[1].col == 6 && tints[1].bold && tints[1].ink == .Some(vt.Rgb { r: 255, g: 0, b: 0 }) && tints[1].back == .Some(vt.Rgb { r: 0, g: 255, b: 0 })
+    assert tints[2].text == "   " && tints[3].text == "z" && tints[3].col == 11
+    let cuts: Vec<(bool, str)> = []
+    for k in 0..20 { cuts.push((k >= 10, "$k")) }
+    let tail = tail_of_cuts(cuts, 0)
+    assert tail.cuts.len() == TAIL_ROWS && tail.more == 10 && tail.cuts[3] == (false, "3") && tail.cuts[4] == (true, "10")
+}
+
+test "a message for a closed split comes back to the field" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = chatting(link, mut sh)?
+        ws.post(0, Letter { text: "go" }, 3)
+        let _ = written_to(mut ws.chats[0])
+        ws.chats[0].later.push(Letter { text: "then this", pane: .Some(999) })
+        ws.chats[0].end_turn("", 5)
+        ws.send_next(0, 5)
+        assert !ws.chats[0].busy && ws.chats[0].draft.text == "then this" && ws.chats[0].later.is_empty() && written_to(mut ws.chats[0]).is_empty()
+        ws.destroy(mut sh)
+    }
+}
+
+test "in a low window a question takes the whole room, and nothing leaves the window" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = chatting(link, mut sh)?
+        for (w, h) in [(MIN_WIN_W, MIN_WIN_H), (MIN_WIN_W, 320.0), (700.0, 260.0), (1200.0, 700.0)] {
+            ws.win_w = w
+            ws.win_h = h
+            for asks in [false, true] {
+                ws.chats[0].questions = []
+                ws.chats[0].draft.set("one\ntwo\nthree\nfour\nfive")
+                ws.chats[0].busy = true
+                if asks { ws.chats[0].hear(.Wants { request: "q$w$h", call: "t", tool: "Write", input: "{\"file_path\":\"/work/b\",\"content\":\"a\\nb\\nc\\nd\\ne\\nf\"}" }, false, 6) }
+                ws.lay_chat(sh)
+                let plan = ws.chat_plan(0)
+                assert plan.solo == (asks && h < 400.0)
+                for pair in plan.spots {
+                    if pair.0.scrolls() { continue }
+                    assert pair.1.y >= 0.0 && pair.1.y + pair.1.h <= plan.r.h && pair.1.x >= 0.0 && pair.1.x + pair.1.w <= plan.r.w
+                    for other in plan.spots { if other.0 != pair.0 && !other.0.scrolls() { assert !pair.1.holds(other.1.x + 1.0, other.1.y + 1.0) } }
+                }
+            }
+        }
         ws.destroy(mut sh)
     }
 }

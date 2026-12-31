@@ -32,6 +32,7 @@ pub struct Settings {
     pub hotkey: str = ""
     pub ai_mode: str = ""
     pub ai_model: str = ""
+    pub ai_beside: bool = false
     pub commands: Vec<SavedCommand> = []
     pub themes: Vec<OwnTheme> = []
 }
@@ -66,6 +67,7 @@ pub fn settings_template() -> str {
     # completion-menu = true  # Tab opens a menu in zsh, false leaves Tab to zsh
     # ai-mode = "ask"         # "ask" before each change or "auto", dangerous things are asked about anyway
     # ai-model = "sonnet"     # a model of Claude Code, its own choice when not set
+    # ai-beside = true        # Claude opens beside the terminal, false opens it in place of the terminal
 
     # Commands listed in the palette (${key_label('p', CMD)}). ${key_label('s', CMD)} adds the last command here.
     # [[commands]]
@@ -209,7 +211,7 @@ pub fn Workspace.adopt(mut ws: Workspace, next: Setup, mut sh: ui.Window, now: u
         ws.base_pt = new.font_size ?? DEFAULT_FONT_PT
         ws.set_font_size(ws.base_pt, sh, now)
     }
-    if new.tabs != old.tabs { ws.relayout(now) } else { ws.sync_focus(now) }
+    if new.tabs != old.tabs || new.ai_beside != old.ai_beside { ws.relayout(now) } else { ws.sync_focus(now) }
     if new.hotkey != old.hotkey { ws.bind_hotkey(mut sh) }
     ws.fit_sheet()
     ws.dirty = true
@@ -225,6 +227,7 @@ pub fn Workspace.set_font(mut ws: Workspace, family: str, mut sh: ui.Window, now
     ws.check_font(family)
     let faces = ws.faces
     each_pane(mut ws.panes) { mut p => use_faces(mut p.state, faces) }
+    ws.forget_text()
     ws.set_font_size(ws.font_size_pt, sh, now)
 }
 

@@ -138,6 +138,13 @@ pub fn pc_keys(code: i32, raw: vt.KeyMods) -> (i32, vt.KeyMods) {
     (code, raw)
 }
 
+pub fn field_keys(key: i32, mods: vt.KeyMods, chosen: bool) -> (i32, vt.KeyMods) {
+    if mods.super_key && !mods.alt && key == 'z' { return (key, held(true, true, false)) }
+    if !mods.ctrl || mods.super_key || mods.alt { return (key, mods) }
+    if key == 'y' { return ('z', held(true, true, false)) }
+    if key == 'a' || (key == 'c' && chosen) || key == 'v' || key == 'x' || key == 'z' { (key, held(true, mods.shift, false)) } else { (key, mods) }
+}
+
 pub fn is_spare_chord(ev: ui.engine.HostEvent) -> bool {
     let key = ev.a | 32
     ev.kind == ui.engine.EV_KEY && !on_mac() && mac_mods(ev).super_key && key >= 'a' && key <= 'z' && key != 'c' && key != 'v' && key != 'f'

@@ -1308,7 +1308,8 @@ test "the panel belongs to one pane and keeps its choice in sight when the windo
         ws.close_pane(link, ws.panes[1].id, mut sh, 1)
         assert ws.panel is .None
         ws.on_event(key(ui.engine.HOST_KEY_ENTER, CMD), link, mut sh, 1)
-        assert !sent(ws.panes[0].outbox).contains("[777")
+        assert ws.panes[0].asking is .Some(ask) && ask.want is .Take
+        ws.panes[0].asking = .None
         ws.grabbed_pane = .Some(ws.panes[0].id)
         ws.on_event(key('r', CMD), link, mut sh, 1)
         assert ws.panel is .None

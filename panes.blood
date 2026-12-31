@@ -70,6 +70,7 @@ pub linear struct TermPane {
     pub far_cwd: str = ""
     pub asking: Option<Ask> = .None
     pub unsent: bool = false
+    pub handed: Option<str> = .None
     pub held: Vec<Held> = []
     pub seen: Option<Seen> = .None
     pub paused: u64 = 0
@@ -117,7 +118,6 @@ pub linear struct Workspace {
     pub edit_settings: bool = false
     pub sheet: Option<Sheet> = .None
     pub chats: Vec<Chat>
-    pub chat_wide: bool = false
     pub ruler: Ruler = Ruler {}
     pub pulse: u64 = 0
     pub hide: bool = false
@@ -596,6 +596,12 @@ pub fn Workspace.sync_focus(mut ws: Workspace, now: u64) {
     each_pane(mut ws.panes) { mut p =>
         p.attend(if p.id == active { here } else { elsewhere }, now)
         p.completes = offers
+    }
+    let typed: Option<u64> = if ws.chat_types() { ws.shown_chat() } else { .None }
+    for i in 0..ws.chats.len() {
+        if typed == .Some(i) { continue }
+        ws.chats[i].drags = false
+        ws.chats[i].draft.preedit = ""
     }
     ws.dirty = true
 }

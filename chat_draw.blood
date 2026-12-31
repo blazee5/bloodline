@@ -18,7 +18,7 @@ priv fn question_title(q: Question) -> str {
     }
 }
 
-priv fn always_label(q: Question) -> str { if q.heads == ["edits"] { "Allow all edits" } else if q.tool == RUN_TOOL { "Always “${ui.tokens.fit(std.text.join(q.heads, ", "), 14, .Right)}”" } else if q.tool == TYPE_TOOL { "Always in this program" } else { "Always allow" } }
+pub fn always_label(q: Question) -> str { if q.heads == ["edits"] { "Allow all edits" } else if q.tool == TYPE_TOOL { "Always in this program" } else { "Always ${std.text.join(q.heads, ", ")}" } }
 
 pub fn draw_chat(ws: Workspace, i: u64, ch: ChromePalette, mut v: ui.View<u8>) {
     let plan = ws.chat_plan(i)
@@ -26,28 +26,41 @@ pub fn draw_chat(ws: Workspace, i: u64, ch: ChromePalette, mut v: ui.View<u8>) {
     let place = v.style(ui.Style { pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0 } })
     let back = v.style(ui.Style { bg: .Some(c_ui(ch.bar_bg)), clip_children: true, overlay: true, blocks_input: false })
     let clip = v.style(ui.Style { clip_children: true })
-    let foot_y = CHAT_HEAD_H + plan.body_h
+    let foot_y = if plan.solo { 0.0 } else { CHAT_HEAD_H + plan.body_h }
     v.col("chat_place", ui.Box { w: .Fill, h: .Fill, align: .Start, gap: 0.0, style: place }) { mut v =>
         v.col("chat", ui.Box { w: .Fixed { pt: r.w }, h: .Fixed { pt: r.h }, gap: 0.0, style: back }) { mut v =>
-            v.col("chat_head", ui.Box { w: .Fill, h: .Fixed { pt: CHAT_HEAD_H } }) { mut v =>
-                let b = Brush { ch, x: 0.0, y: 0.0 }
-                b.ink("Claude", spot(CHAT_PAD, 0.0, 120.0, CHAT_HEAD_H), c_ui(ch.tab_text), ui.Font.sized(15.0, ui.FACE_SEMIBOLD), mut v)
-                ws.draw_knobs(i, plan, b, [.Close, .Wide, .Fresh], mut v)
-                b.edge(r.h, mut v)
-            }
-            v.col("chat_body", ui.Box { w: .Fill, h: .Fixed { pt: plan.body_h }, style: clip }) { mut v =>
-                let b = Brush { ch, x: 0.0, y: 0.0 - CHAT_HEAD_H }
-                b.edge(r.h + CHAT_HEAD_H, mut v)
-                if ws.chats[i].talks.is_empty() { ws.draw_hello(i, plan, b, mut v) } else { ws.draw_talks(i, plan, b, mut v) }
+            if !plan.solo {
+                v.col("chat_head", ui.Box { w: .Fill, h: .Fixed { pt: CHAT_HEAD_H } }) { mut v =>
+                    let b = Brush { ch, x: 0.0, y: 0.0 }
+                    ws.draw_title(i, plan, b, mut v)
+                    ws.draw_knobs(i, plan, b, [.Close, .Beside, .Fresh], mut v)
+                    if !plan.covers { b.edge(r.h, mut v) }
+                }
+                v.col("chat_body", ui.Box { w: .Fill, h: .Fixed { pt: plan.body_h }, style: clip }) { mut v =>
+                    let b = Brush { ch, x: 0.0, y: 0.0 - CHAT_HEAD_H }
+                    if !plan.covers { b.edge(r.h + CHAT_HEAD_H, mut v) }
+                    if ws.chats[i].talks.is_empty() { ws.draw_hello(i, plan, b, mut v) } else { ws.draw_talks(i, plan, b, mut v) }
+                }
             }
             v.col("chat_foot", ui.Box { w: .Fill, h: .Fixed { pt: std.f32.max(0.0, r.h - foot_y) } }) { mut v =>
                 let b = Brush { ch, x: 0.0, y: 0.0 - foot_y }
-                b.edge(r.h, mut v)
+                if !plan.covers { b.edge(r.h, mut v) }
                 if plan.card_h > 0.0 { ws.draw_question(i, plan, b, mut v) }
-                ws.draw_field(i, plan, b, mut v)
+                if !plan.solo { ws.draw_field(i, plan, b, mut v) }
             }
         }
     }
+}
+
+priv fn Workspace.draw_title(ws: Workspace, i: u64, plan: ChatPlan, b: Brush, mut v: ui.View<u8>) {
+    let x = if plan.covers { CHAT_PAD - 6.0 + BACK_W + 16.0 } else { CHAT_PAD }
+    let end = plan.r.w - CHAT_PAD
+    for pair in plan.spots { if pair.0 is .Beside | .Fresh || (pair.0 is .Close && !plan.covers) { end = std.f32.min(end, pair.1.x - 8.0) } }
+    if end - x < 56.0 { return }
+    b.ink("Claude", spot(x, 0.0, 56.0, CHAT_HEAD_H), c_ui(b.ch.tab_text), ui.Font.sized(15.0, ui.FACE_SEMIBOLD), mut v)
+    let folder = if ws.chats[i].folder.is_empty() && ws.chat_home(i) is .Some(p) { ws.panes[p].cwd.clone() } else { ws.chats[i].folder.clone() }
+    let cols = std.f32.max(0.0, (end - x - 64.0) / 7.4).to_u64()
+    if cols >= 8 { b.ink(ui.tokens.fit(path_basename(folder, std.path.host_flavor()), cols, .Right), spot(x + 62.0, 1.0, end - x - 62.0, CHAT_HEAD_H), c_ui(b.ch.tab_muted), ui.Font.sized(13.5, ui.FACE_REGULAR), mut v) }
 }
 
 priv fn Brush.edge(b: Brush, h: f32, mut v: ui.View<u8>) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 1.0, h), fill: c_ui(b.ch.bar_border) }) }
@@ -60,7 +73,7 @@ priv fn Brush.prose(b: Brush, p: Prose, x: f32, y: f32, mono: u8, plain: ui.Colo
     for code in p.boxes {
         b.box(spot(x + code.x, y + code.y, code.w, code.h), c_ui(b.ch.tab_active_bg), c_ui(b.ch.bar_border), 8.0, 1.0, mut v)
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b.x + x + code.x + 1.0, b.y + y + code.y + CODE_HEAD_H - 5.0, code.w - 2.0, 1.0), fill: c_ui(b.ch.bar_border) })
-        b.ink(ui.tokens.fit(code.lang, 16, .Right), spot(x + code.x + 10.0, y + code.y, 140.0, CODE_HEAD_H - 4.0), c_ui(b.ch.tab_muted), ui.Font.sized(12.5, ui.FACE_REGULAR), mut v)
+        b.ink(ui.tokens.fit(code.lang, std.num.min(std.f32.max(0.0, (code.w - INSERT_LEAST - 6.0) / 7.4).to_u64(), 16), .Right), spot(x + code.x + 10.0, y + code.y, 130.0, CODE_HEAD_H - 4.0), c_ui(b.ch.tab_muted), ui.Font.sized(12.5, ui.FACE_REGULAR), mut v)
     }
     for piece in p.pieces {
         let color = match piece.tone {
@@ -85,19 +98,24 @@ priv fn Workspace.draw_knob(ws: Workspace, i: u64, b: Brush, knob: ChatKnob, s: 
     let over = c.over == .Some(knob)
     let auto = ws.setup.settings.on_its_own()
     match knob {
+        .Close if ws.chat_covers() => {
+            if over { b.box(s, c_ui(b.ch.pill_hover_bg), c_ui(b.ch.bar_border), 7.0, 1.0, mut v) }
+            b.ink("←  Terminal", s, c_ui(if over { b.ch.tab_text } else { b.ch.tab_muted }), ui.Font.aligned(SHEET_PT, ui.FACE_REGULAR, .Center), mut v)
+        }
         .Close | .Detach => {
             if over { b.box(s, c_ui(b.ch.pill_hover_bg), c_ui(b.ch.bar_border), 7.0, 1.0, mut v) }
             b.ink("×", s, c_ui(if over { b.ch.tab_text } else { b.ch.tab_muted }), ui.Font.aligned(18.0, ui.FACE_REGULAR, .Center), mut v)
         }
-        .Wide => {
+        .Beside => {
             if over { b.box(s, c_ui(b.ch.pill_hover_bg), c_ui(b.ch.bar_border), 7.0, 1.0, mut v) }
             let ink = c_ui(if over { b.ch.tab_text } else { b.ch.tab_muted })
             let frame = spot(s.x + s.w * 0.5 - 8.0, s.y + s.h * 0.5 - 6.0, 16.0, 12.0)
-            let lead = if ws.chat_wide { 8.0 } else { 3.0 }
+            let lead = if ws.chat_covers() { 8.0 } else { 3.0 }
             b.box(frame, c_ui(b.ch.bar_bg, 0.0), ink, 2.5, 1.5, mut v)
             b.box(spot(frame.x + lead, frame.y + 3.0, 13.0 - lead, 6.0), ink, ink, 1.0, 0.0, mut v)
         }
-        .Fresh => { if !c.talks.is_empty() { b.button("New chat", s, look_of(false, over), mut v) } }
+        .Fresh => b.button(if s.w < 80.0 { "New" } else { "New chat" }, s, look_of(false, over), mut v)
+        .Turn => b.button(if auto { "On its own" } else { "Asks first" }, s, look_of(auto, over), mut v)
         .Mode(own) => {
             if own == auto { b.box(s, c_ui(if own { mix(b.ch.tab_active_bg, b.ch.bell, 0.16) } else { b.ch.pill_hover_bg }), c_ui(if own { b.ch.bell } else { b.ch.bar_border }), 7.0, 1.0, mut v) }
             b.ink(if own { "On its own" } else { "Asks first" }, s, c_ui(if own == auto || over { b.ch.tab_text } else { b.ch.tab_muted }), ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), mut v)
@@ -139,23 +157,29 @@ priv fn Brush.small(b: Brush, text: str, s: Spot, over: bool, mut v: ui.View<u8>
 }
 
 priv fn Workspace.draw_hello(ws: Workspace, i: u64, plan: ChatPlan, b: Brush, mut v: ui.View<u8>) {
-    let w = plan.r.w - CHAT_PAD * 2.0
-    b.ink("What should be done?", spot(CHAT_PAD, CHAT_HEAD_H + 6.0, w, HELLO_H - 14.0), c_ui(b.ch.tab_text), ui.Font.sized(19.0, ui.FACE_SEMIBOLD), mut v)
+    let w = std.f32.min(plan.r.w - CHAT_PAD * 2.0, HELLO_MOST)
+    let top = CHAT_HEAD_H - plan.scroll
+    b.ink("What should be done?", spot(CHAT_PAD, top + 6.0, w, HELLO_H - 14.0), c_ui(b.ch.tab_text), ui.Font.sized(19.0, ui.FACE_SEMIBOLD), mut v)
     let ideas = ws.ideas()
-    let end = CHAT_HEAD_H
     for pair in plan.spots {
         if pair.0 is .Idea(k) {
             let over = ws.chats[i].over == .Some(pair.0)
             b.box(pair.1, c_ui(if over { b.ch.pill_hover_bg } else { b.ch.tab_active_bg }), c_ui(b.ch.bar_border), 9.0, 1.0, mut v)
             b.ink(ui.tokens.fit(ideas[k].label, (w / 7.4).to_u64(), .Right), Spot { x: pair.1.x + 14.0, w: pair.1.w - 24.0, ..pair.1 }, c_ui(b.ch.tab_text), ui.Font.sized(SHEET_PT, ui.FACE_REGULAR), mut v)
-            end = pair.1.y + pair.1.h
         }
     }
-    let y = end + 14.0
-    for line in fold(PRIVACY, (w / 6.6).to_u64()) {
-        b.ink(line, spot(CHAT_PAD, y, w, 18.0), c_ui(b.ch.tab_muted), ui.Font.sized(12.5, ui.FACE_REGULAR), mut v)
-        y += 18.0
+    let y = top + HELLO_H + ideas.len().to_f32() * (IDEA_H + IDEA_GAP) + 6.0
+    for line in privacy_lines(w) {
+        b.ink(line, spot(CHAT_PAD, y, w, PRIVACY_H), c_ui(b.ch.tab_muted), ui.Font.sized(12.5, ui.FACE_REGULAR), mut v)
+        y += PRIVACY_H
     }
+    b.thumb(plan, mut v)
+}
+
+priv fn Brush.thumb(b: Brush, plan: ChatPlan, mut v: ui.View<u8>) {
+    if plan.all <= plan.body_h || plan.body_h < THUMB_LEAST_H + 6.0 { return }
+    let thumb = std.f32.max(THUMB_LEAST_H, plan.body_h * plan.body_h / plan.all)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(plan.r.w - 9.0, 3.0 + plan.scroll / (plan.all - plan.body_h) * (plan.body_h - thumb - 6.0), 5.0, thumb), fill: c_ui(mix(b.ch.tab_active_bg, b.ch.tab_muted, 0.5)), radius: 2.5 })
 }
 
 priv fn fold(text: str, cols: u64) -> Vec<str> {
@@ -168,26 +192,31 @@ priv fn fold(text: str, cols: u64) -> Vec<str> {
     out
 }
 
-priv fn Workspace.draw_step(ws: Workspace, b: Brush, step: Step, s: Spot, over: bool, mut v: ui.View<u8>) {
+priv fn Workspace.draw_step(ws: Workspace, b: Brush, talk: Talk, s: Spot, over: bool, mut v: ui.View<u8>) {
+    let .Did(step) = talk.entry else { return }
     let command = step.tool == RUN_TOOL
-    if over { b.box(Spot { x: s.x - 8.0, w: s.w + 16.0, ..s }, c_ui(b.ch.pill_hover_bg), c_ui(b.ch.bar_border), 7.0, 1.0, mut v) }
+    if over { b.box(Spot { x: s.x - 8.0, w: s.w + 16.0, h: STEP_H, ..s }, c_ui(b.ch.pill_hover_bg), c_ui(b.ch.bar_border), 7.0, 1.0, mut v) }
+    let row = Spot { h: STEP_H, ..s }
     let (sign, color) = match step.state {
         .Runs => ("•", b.ch.accent)
         .Done => ("✓", b.ch.tab_muted)
         .Failed => ("✗", b.ch.danger)
         .Refused => ("–", b.ch.tab_muted)
     }
-    b.ink(sign, spot(s.x, s.y, 18.0, s.h), c_ui(color), ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center), mut v)
-    let note_w = if step.note.is_empty() { 0.0 } else { std.f32.min(step.note.len().to_f32() * 7.2 + 6.0, s.w * 0.55) }
+    b.ink(sign, Spot { w: 18.0, ..row }, c_ui(color), ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center), mut v)
+    let note = if over { "show in the terminal" } else { step.note.clone() }
+    let note_w = if note.is_empty() { 0.0 } else { std.f32.min(note.len().to_f32() * 7.2 + 6.0, s.w * 0.55) }
     let room = s.w - 26.0 - note_w
     let font = if command { ui.Font.sized(CODE_PT + 0.5, ws.faces.regular) } else { ui.Font.sized(SHEET_PT, ui.FACE_REGULAR) }
-    b.ink(ui.tokens.fit(one_line(step.what), (room / (if command { 7.9 } else { 7.2 })).to_u64(), .Right), spot(s.x + 26.0, s.y, room, s.h), c_ui(if step.state is .Refused { b.ch.tab_muted } else { b.ch.tab_text }), font, mut v)
-    if !step.note.is_empty() { b.ink(ui.tokens.fit(step.note, (note_w / 6.8).to_u64(), .Right), spot(s.x + s.w - note_w, s.y, note_w, s.h), c_ui(if step.state is .Failed { b.ch.danger } else { b.ch.tab_muted }), ui.Font.aligned(13.0, ui.FACE_REGULAR, .Right), mut v) }
+    b.ink(ui.tokens.fit(one_line(step.what), (room / (if command { 7.9 } else { 7.2 })).to_u64(), .Right), Spot { x: s.x + 26.0, w: room, ..row }, c_ui(if step.state is .Refused { b.ch.tab_muted } else { b.ch.tab_text }), font, mut v)
+    if !note.is_empty() { b.ink(ui.tokens.fit(note, (note_w / 6.8).to_u64(), .Right), Spot { x: s.x + s.w - note_w, w: note_w, ..row }, c_ui(if step.state is .Failed && !over { b.ch.danger } else { b.ch.tab_muted }), ui.Font.aligned(13.0, ui.FACE_REGULAR, .Right), mut v) }
+    if talk.shows_tail() { ws.draw_tail(b, talk.tail, Spot { y: s.y + STEP_H, ..s }, mut v) }
 }
 
 priv fn Workspace.draw_talks(ws: Workspace, i: u64, plan: ChatPlan, b: Brush, mut v: ui.View<u8>) {
     let c = ws.chats[i]
-    let w = plan.r.w - CHAT_PAD * 2.0
+    let whole = plan.r.w - CHAT_PAD * 2.0
+    let w = std.f32.min(whole, TALK_MOST)
     let ink = c_ui(b.ch.tab_text)
     let end = CHAT_HEAD_H + 8.0 - plan.scroll
     for k in 0..c.talks.len() {
@@ -204,7 +233,7 @@ priv fn Workspace.draw_talks(ws: Workspace, i: u64, plan: ChatPlan, b: Brush, mu
                 b.prose(prose, CHAT_PAD + BUBBLE_PAD, top + BUBBLE_PAD + lead, ws.faces.regular, ink, mut v)
             }
             .Said { .. } => b.prose(prose, CHAT_PAD, top, ws.faces.regular, ink, mut v)
-            .Did(step) => ws.draw_step(b, step, spot(CHAT_PAD, top, w, STEP_H), c.over == .Some(.Step(k)), mut v)
+            .Did(_) => ws.draw_step(b, c.talks[k], spot(CHAT_PAD, top, whole, h), c.over == .Some(.Step(k)), mut v)
             .Note { .. } => {
                 b.box(spot(CHAT_PAD, top, w, h), c_ui(mix(b.ch.bar_bg, b.ch.danger, 0.08)), c_ui(mix(b.ch.bar_bg, b.ch.danger, 0.45)), 10.0, 1.0, mut v)
                 b.prose(prose, CHAT_PAD + BUBBLE_PAD, top + BUBBLE_PAD, ws.faces.regular, ink, mut v)
@@ -224,10 +253,7 @@ priv fn Workspace.draw_talks(ws: Workspace, i: u64, plan: ChatPlan, b: Brush, mu
         b.ink("Next: ${ui.tokens.fit(one_line(letter.text), (w / 7.6).to_u64(), .Right)}", spot(CHAT_PAD, y, w, WORKS_H), c_ui(b.ch.tab_muted), ui.Font.sized(13.5, ui.FACE_REGULAR), mut v)
         y += WORKS_H
     }
-    if plan.all > plan.body_h {
-        let thumb = std.f32.max(THUMB_LEAST_H, plan.body_h * plan.body_h / plan.all)
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(plan.r.w - 9.0, 3.0 + plan.scroll / (plan.all - plan.body_h) * (plan.body_h - thumb - 6.0), 5.0, thumb), fill: c_ui(mix(b.ch.tab_active_bg, b.ch.tab_muted, 0.5)), radius: 2.5 })
-    }
+    b.thumb(plan, mut v)
 }
 
 priv fn Workspace.draw_question(ws: Workspace, i: u64, plan: ChatPlan, b: Brush, mut v: ui.View<u8>) {
@@ -254,7 +280,7 @@ priv fn Workspace.draw_question(ws: Workspace, i: u64, plan: ChatPlan, b: Brush,
         b.ink(cut.2, Spot { x: row.x + 4.0 + CUT_LEAD, w: row.w - CUT_LEAD, ..row }, c_ui(b.ch.tab_text), ui.Font.sized(CODE_PT, ws.faces.regular), mut v)
     }
     let all = above + c.card_cuts.len()
-    if plan.card_rows < all { b.ink(if to == all && q.more > 0 { "${q.more} more lines are not shown here" } else { "Lines ${from + 1}–$to of ${all + q.more}, scroll to see the rest" }, spot(CHAT_PAD + BUBBLE_PAD, top + plan.card_rows.to_f32() * CODE_LINE_H + 2.0, w - BUBBLE_PAD * 2.0, CARD_NOTE_H - 4.0), c_ui(b.ch.tab_muted), ui.Font.sized(12.5, ui.FACE_REGULAR), mut v) }
+    if plan.card_rows < all { b.ink("Lines ${from + 1}–$to of $all, scroll to see the rest", spot(CHAT_PAD + BUBBLE_PAD, top + plan.card_rows.to_f32() * CODE_LINE_H + 2.0, w - BUBBLE_PAD * 2.0, CARD_NOTE_H - 4.0), c_ui(b.ch.tab_muted), ui.Font.sized(12.5, ui.FACE_REGULAR), mut v) }
     ws.draw_knobs(i, plan, b, [.Allow, .Always, .Deny], mut v)
 }
 
@@ -262,7 +288,7 @@ priv fn Workspace.draw_field(ws: Workspace, i: u64, plan: ChatPlan, b: Brush, mu
     let c = ws.chats[i]
     let d = c.draft
     let w = plan.r.w - CHAT_PAD * 2.0
-    b.box(spot(CHAT_PAD, plan.field_y, w, plan.field_h), c_ui(b.ch.tab_active_bg), c_ui(if c.typing { b.ch.accent } else { b.ch.bar_border }), 11.0, 1.0, mut v)
+    b.box(spot(CHAT_PAD, plan.field_y, w, plan.field_h), c_ui(b.ch.tab_active_bg), c_ui(if ws.chat_types() { b.ch.accent } else { b.ch.bar_border }), 11.0, 1.0, mut v)
     let x = CHAT_PAD + FIELD_PAD
     let y = plan.field_y + FIELD_PAD * 0.8
     if !plan.about.is_empty() {
@@ -275,28 +301,31 @@ priv fn Workspace.draw_field(ws: Workspace, i: u64, plan: ChatPlan, b: Brush, mu
     for k in plan.first_row..std.num.min(plan.first_row + plan.rows, d.lines.len()) {
         let line = d.lines[k]
         let top = y + (k - plan.first_row).to_f32() * LINE_H
-        if from < to && from <= line.end && to >= line.start && c.typing {
-            let (left, right) = (x_of(line, std.num.max(from, line.start)), x_of(line, std.num.min(to, line.end)) + (if to > line.end { 5.0 } else { 0.0 }))
+        if from < to && from <= line.end && to >= line.start && ws.chat_types() {
+            let (left, right) = (x_of(line, std.num.max(from, line.start)), x_of(line, std.num.min(to, line.end)) + (if to > line.end && !d.is_soft(k) { 5.0 } else { 0.0 }))
             if right > left { b.box(spot(x + left, top, right - left, LINE_H), c_ui(ws.theme.terminal.selection_bg), c_ui(ws.theme.terminal.selection_bg), 2.0, 0.0, mut v) }
         }
         let words = d.text[line.start..line.end].clone()
-        b.ink(words.replace("\n", ""), spot(x, top, w - FIELD_PAD * 2.0 + 8.0, LINE_H), c_ui(b.ch.tab_text), font, mut v)
+        b.ink(words.replace("\n", "").replace("\t", TAB_AS), spot(x, top, w - FIELD_PAD * 2.0 + 8.0, LINE_H), c_ui(b.ch.tab_text), font, mut v)
     }
     if d.text.is_empty() && d.preedit.is_empty() {
-        let hint = if !c.questions.is_empty() { "Or write what to do instead" } else if c.busy { "Write what to do next" } else { "Ask or give a task" }
+        let hint = if !c.questions.is_empty() { "Or write what to do instead" } else if c.busy { "Write what to do next" } else if w > 420.0 { "Ask or give a task, ! runs a command" } else { "Ask or give a task" }
         b.ink(hint, spot(x + 2.0, y, w - FIELD_PAD * 2.0, LINE_H), c_ui(b.ch.tab_muted), font, mut v)
     }
-    if c.typing {
+    if ws.chat_types() {
         let (row, caret_x) = d.caret()
         let top = y + (row - std.num.min(row, plan.first_row)).to_f32() * LINE_H
+        let shift = std.f32.max(0.0, std.f32.min(caret_x, caret_x + d.preedit_w - (w - FIELD_PAD * 2.0)))
+        let left = x + caret_x - (if d.preedit.is_empty() { 0.0 } else { shift })
         if !d.preedit.is_empty() {
-            let wide = ui.tokens.str_width_with(d.preedit, .Unicode).to_f32() * 8.4
-            b.box(spot(x + caret_x, top, wide, LINE_H), c_ui(b.ch.pill_hover_bg), c_ui(b.ch.accent), 3.0, 1.0, mut v)
-            b.ink(d.preedit, spot(x + caret_x + 1.0, top, wide + 8.0, LINE_H), c_ui(b.ch.tab_text), font, mut v)
+            let wide = std.f32.min(d.preedit_w, w - FIELD_PAD * 2.0)
+            b.box(spot(left, top, wide, LINE_H), c_ui(b.ch.pill_hover_bg), c_ui(b.ch.accent), 3.0, 1.0, mut v)
+            b.ink(d.preedit, spot(left, top, wide + 8.0, LINE_H), c_ui(b.ch.tab_text), font, mut v)
+            left += wide
         }
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b.x + x + caret_x - 0.5, b.y + top + 2.0, 1.5, LINE_H - 4.0), fill: c_ui(b.ch.accent), radius: 0.75 })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b.x + left - 0.5, b.y + top + 2.0, 1.5, LINE_H - 4.0), fill: c_ui(b.ch.accent), radius: 0.75 })
     }
-    ws.draw_knobs(i, plan, b, [.Mode(false), .Mode(true), .Send, .Stop, .Detach], mut v)
+    ws.draw_knobs(i, plan, b, [.Mode(false), .Mode(true), .Turn, .Send, .Stop, .Detach], mut v)
 }
 
 priv fn x_of(line: DraftLine, at: u64) -> f32 {

@@ -105,6 +105,7 @@ pub fn actions(setup: Setup) -> Vec<Choice> {
     let fixed: Vec<Choice> = [
         hot("Search command history", 'r', CMD),
         hot("Ask Claude or give it a task", 'i', CMD),
+        hot("Give the typed line to Claude", ui.engine.HOST_KEY_ENTER, CMD),
         hot("New tab", 't', CMD),
         hot("Split right", 'd', CMD),
         hot("Split down", 'd', CMD | SHIFT),
@@ -510,6 +511,10 @@ pub fn Workspace.choose(mut ws: Workspace, pane: u64, choice: Choice, run: bool,
     match choice.act {
         .Theme(at) => ws.pick_theme(ws.setup.themes[at].clone(), mut sh, now)
         .Key { code, mods } => {
+            if code == 'i' && mods == CMD {
+                let _ = ws.open_chat(.None, now)
+                return
+            }
             let press = ui.engine.HostEvent { t_ns: now, ..chord(code, mods) }
             if ws.shortcut(press, link, mut sh, now) { return }
             ws.mirror(press, "", now)
@@ -520,8 +525,12 @@ pub fn Workspace.choose(mut ws: Workspace, pane: u64, choice: Choice, run: bool,
             let mode: FillMode = if run { .Run } else { .Insert }
             for other in ws.others() { ws.panes[other].offer(choice.text, mode, now) }
             ws.panes[i].offer(choice.text, mode, now)
+            ws.leave_chat(now)
         }
-        .Row { block, row } => { if ws.pane_index(pane) is .Some(i) { ws.panes[i].show_line(block, row) } }
+        .Row { block, row } => {
+            ws.leave_chat(now)
+            if ws.pane_index(pane) is .Some(i) { ws.panes[i].show_line(block, row) }
+        }
         .Match(_) => {}
     }
 }
