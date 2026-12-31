@@ -10,6 +10,9 @@ A native terminal for macOS, Linux and Windows, written in [Blood](https://blood
 - **Completion menu.** Tab in zsh opens a list with descriptions. Type to filter, Enter picks. Your own zsh completions and plugins keep working.
 - **A command line you can edit.** Click to move the cursor, select with Shift or the mouse, undo, add lines. It is still the line editor of zsh.
 - **Claude next to the terminal.** Cmd+I (Ctrl+Shift+I) opens a chat. Say what you need: it reads the files, runs commands in your own terminal where you see each of them, edits the code, checks the result and goes on until it is done. A failed command has a Fix button. By default it asks before each change and shows it first. "On its own" lets it work without questions, except for dangerous things such as `rm -rf`, `sudo` or a forced push.
+
+![Claude has read a failed test, fixed the code and run the test again in the terminal](docs/claude.png)
+
 - **Splits.** Type into all splits of a tab at once.
 - **Tabs on top or on the left.** Tabs, splits and folders come back at the next start.
 - **Palette and history search.** One key for actions and saved commands, one for history.
@@ -26,7 +29,7 @@ The chat works through [Claude Code](https://claude.com/claude-code), which you 
 | ![Completion menu](docs/menu.png) | ![Typing into all splits](docs/splits.png) |
 | Tab opens a menu with descriptions | One keyboard, all splits |
 
-<img src="docs/settings.png" width="560" alt="The settings window: themes, font, tabs and switches">
+<img src="docs/settings.png" width="560" alt="The settings window: themes, font, tabs, switches and Claude">
 
 ## Download
 
@@ -107,8 +110,8 @@ Bloodline adds its hooks when it starts a shell. It does not change your `.zshrc
 Measured on an Apple M5 Pro with macOS, version 0.12.0. Size and tests are for 0.15.0:
 
 - **Output:** 139 MB/s, the median of six runs, 120 MiB of colored text through a real PTY.
-- **Size:** 4.7 MB binary, 8,511 lines of Blood and 5,761 lines of tests.
-- **Tests:** 177, among them sessions in a real zsh, bash and PowerShell.
+- **Size:** 5.5 MB binary, 11,395 lines of Blood and 6,190 lines of tests.
+- **Tests:** 189, among them sessions in a real zsh, bash and PowerShell.
 
 ## Status
 
