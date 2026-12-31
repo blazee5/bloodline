@@ -23,6 +23,15 @@ No account, no AI, no telemetry. The program itself never asks for network acces
 | ![Completion menu](docs/menu.png) | ![Typing into all splits](docs/splits.png) |
 | Tab opens a menu with descriptions | One keyboard, all splits |
 
+## Download
+
+Builds for Linux and Windows are on the [releases page](https://github.com/blazee5/bloodline/releases/latest). On a Mac, [build it yourself](#build), it takes one command.
+
+- **Linux**, x86-64 or arm64, glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36), a Vulkan driver: unpack the archive and run `sh install.sh`. It puts the program, its icon and a menu entry into `~/.local`.
+- **Windows** 10 or 11, x86-64: unpack the zip and start `bloodline.exe`. The program is not signed, so SmartScreen asks before the first start. If Windows says that `VCRUNTIME140.dll` is missing, install the [Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+
+An x86-64 processor needs AVX2, which means 2013 or later for Intel and 2015 or later for AMD.
+
 ## Build
 
 You need [Blood](https://github.com/anomalyco/blood) 0.0.28 and Clang 16 or later.
@@ -47,7 +56,7 @@ The script also leaves a plain `./bloodline` binary, which takes a command to ru
 sh app/linux.sh
 ```
 
-This makes `bloodline-<version>-linux-<arch>.tar.gz` with an `install.sh` that puts the program, its icon and a menu entry into `~/.local`. The build needs the development files of Wayland, xcb, xkbcommon, FreeType, HarfBuzz and Fontconfig, and [wgpu-native](https://github.com/gfx-rs/wgpu-native/releases) 29 in `/usr/local`. [build.yml](.github/workflows/build.yml) has the exact list. To run it you need a Vulkan driver.
+This makes `bloodline-<version>-linux-<arch>.tar.gz`. The build needs the development files of Wayland, xcb, xkbcommon, FreeType, HarfBuzz and Fontconfig, and [wgpu-native](https://github.com/gfx-rs/wgpu-native/releases) 29 in `/usr/local`. [build.yml](.github/workflows/build.yml) has the exact list.
 
 **Windows 10 or 11, x86-64**
 
@@ -55,7 +64,7 @@ This makes `bloodline-<version>-linux-<arch>.tar.gz` with an `install.sh` that p
 ./app/windows.ps1
 ```
 
-This makes `bloodline-<version>-windows-x86_64.zip`. The build needs the C++ tools of Visual Studio, a Windows SDK, Clang 16 or later in `PATH` and PowerShell 7. The script patches one header in a copy of a Blood package, [the reason is here](https://github.com/anomalyco/blood/issues/214). The program is not signed, so SmartScreen asks before the first start. It is tested on Windows Server 2025, Windows 10 is not tested yet. Windows does not tell a terminal that a program hides what is typed, so do not type a password into all splits there.
+This makes `bloodline-<version>-windows-x86_64.zip`. The build needs the C++ tools of Visual Studio, a Windows SDK, Clang 16 or later in `PATH` and PowerShell 7. The script patches one header in a copy of a Blood package, [the reason is here](https://github.com/anomalyco/blood/issues/214). It is tested on Windows Server 2025, Windows 10 is not tested yet. Windows does not tell a terminal that a program hides what is typed, so do not type a password into all splits there.
 
 ## Keys
 
@@ -100,4 +109,4 @@ Young software on a pre-alpha language. One window per process, no key bindings 
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The builds contain the work of others, their licenses are in [THIRD-PARTY.txt](app/THIRD-PARTY.txt).

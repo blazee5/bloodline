@@ -46,7 +46,7 @@ try {
     Copy-Item $exe $root
     $version = (Select-String -Path package.blood -Pattern '^\s*version: "([^"]+)"').Matches[0].Groups[1].Value
     $name = "bloodline-$version-windows-x86_64.zip"
-    Compress-Archive -Force -Path $exe, LICENSE -DestinationPath "$root/$name"
+    Compress-Archive -Force -Path $exe, LICENSE, app/THIRD-PARTY.txt -DestinationPath "$root/$name"
     Write-Output $name
 } finally {
     Pop-Location
