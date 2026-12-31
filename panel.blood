@@ -537,6 +537,7 @@ pub fn TermPane.typed_line(p: TermPane) -> str {
 }
 
 pub fn TermPane.copy_command(mut p: TermPane, text: str, why: str) {
+    p.unsent = true
     p.outbox.push(.CopyText(text.clone()))
     p.tell(why)
 }

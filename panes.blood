@@ -69,6 +69,7 @@ pub linear struct TermPane {
     pub wakes: u64 = 0
     pub far_cwd: str = ""
     pub asking: Option<Ask> = .None
+    pub unsent: bool = false
     pub held: Vec<Held> = []
     pub seen: Option<Seen> = .None
     pub paused: u64 = 0

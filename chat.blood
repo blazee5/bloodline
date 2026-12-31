@@ -15,7 +15,8 @@ priv const OUTPUT_TAIL: u64 = 18_000
 priv const LAST_TAIL: u64 = 3_000
 priv const ATTACHED_TAIL: u64 = 12_000
 priv const STORY_MOST: u64 = 8
-priv const CUT_LINES: u64 = 2_000
+priv const CUT_LINES: u64 = 10_000
+priv const RIPE_NS: u64 = 300_000_000
 priv const RUN_TOOL: str = "mcp__terminal__run"
 priv const TYPE_TOOL: str = "mcp__terminal__type"
 pub const INSTALL_LINE: str = "curl -fsSL https://claude.ai/install.sh | bash"
@@ -69,6 +70,7 @@ pub struct Question {
     pub more: u64 = 0
     pub heads: Vec<str> = []
     pub harm: bool = false
+    pub why: Why = .Plain
 }
 
 @derive(Copy, Eq, Show)
@@ -94,11 +96,14 @@ pub struct Job {
     pub since: u64 = 0
     pub until: u64 = 0
     pub full: u64 = 0
+    pub aim: Option<u64> = .None
+    pub at: str = ""
 }
 
 pub struct Letter {
     pub text: str
-    pub about: Option<u64> = .None
+    pub about: Option<(u64, u64)> = .None
+    pub pane: Option<u64> = .None
 }
 
 pub linear struct Chat {
@@ -109,7 +114,7 @@ pub linear struct Chat {
     pub typing: bool = true
     pub talks: Vec<Talk> = []
     pub draft: Draft = Draft {}
-    pub about: Option<u64> = .None
+    pub about: Option<(u64, u64)> = .None
     pub questions: Vec<Question> = []
     pub jobs: Vec<Job> = []
     pub later: Vec<Letter> = []
@@ -119,6 +124,12 @@ pub linear struct Chat {
     pub wanted: bool = false
     pub session: str = ""
     pub folder: str = ""
+    pub ground: str = ""
+    pub ground_far: bool = false
+    pub left_at: str = ""
+    pub undone: Vec<str> = []
+    pub seen: str = ""
+    pub ripe: u64 = 0
     pub model: str = ""
     pub told: u64 = 0
     pub allowed: Vec<str> = []
@@ -152,7 +163,11 @@ priv fn number_of(input: str, name: str, fallback: u64) -> u64 { std.json.Cursor
 pub fn tool_target(tool: str, input: str) -> str {
     match tool {
         "Read" | "Edit" | "Write" => str_of(input, "file_path")
-        "Glob" | "Grep" => str_of(input, "path")
+        "Glob" => {
+            let (pattern, path) = (str_of(input, "pattern"), str_of(input, "path"))
+            if std.path.is_abs_in(std.path.host_flavor(), pattern) || pattern.starts_with("~") { pattern } else if pattern.contains("..") { if path.is_empty() { pattern } else { "$path/$pattern" } } else { path }
+        }
+        "Grep" => str_of(input, "path")
         _ => ""
     }
 }
@@ -165,7 +180,7 @@ pub fn tool_words(tool: str, input: str, folder: str) -> str {
         "mcp__terminal__look" => if number_of(input, "wait", 0) > 0 { "Waiting for the command" } else { "Looking at the terminal" }
         "mcp__terminal__type" => typed_words(str_of(input, "text"), str_of(input, "key"))
         "Read" => "Read $near"
-        "Edit" => "Edit $near"
+        "Edit" => "Edit $near${if std.json.Cursor.new(input).bool_or("replace_all", false) ?? false { ", every occurrence" } else { "" }}"
         "Write" => "Write $near"
         "Glob" => "Find ${str_of(input, "pattern")}"
         "Grep" => "Search “${str_of(input, "pattern")}”${if near.is_empty() { "" } else { " in $near" }}"
@@ -231,39 +246,53 @@ pub fn TermPane.screen_text(p: TermPane) -> str {
     std.text.join(rows[0..n].to_vec(), "\n")
 }
 
+pub fn TermPane.here(p: TermPane) -> str { if p.guests.is_empty() { p.cwd.clone() } else if p.far_cwd.is_empty() { "/~" } else { p.far_cwd.clone() } }
+
 pub fn TermPane.standing(p: TermPane, now: u64) -> str {
     let far = if p.guests.is_empty() { "" } else { " It is a nested shell (ssh, docker or another shell)${if p.far_cwd.is_empty() { "" } else { ", its folder there is ${p.far_cwd}" }}." }
     if p.exit_status is .Some(_) { return "The shell in this terminal has ended." }
     if p.state.is_password_input() { return "A program waits for a password. Only the user can type it.$far" }
     if p.running is .Some(run) {
-        let name = if p.block(run.id) is .Some(b) { p.command_text(b) } else { "" }
+        let name = if p.block(run.id) is .Some(b) { p.told_command(b) } else { "" }
         return "Running for ${format_duration(now.saturating_sub(run.ns))}: ${if name.is_empty() { "a program" } else { name }}${if p.state.term.is_alt_screen() { " (it has taken the whole screen)" } else { "" }}.$far"
     }
     if p.at_prompt() { "The shell is at its prompt.$far" } else { "The shell does not show whether it is at its prompt.$far" }
 }
 
-priv fn TermPane.block_line(p: TermPane, b: Block) -> str {
-    let end = if !b.done { "still running" } else if b.exit_code is .Some(code) { "exit code $code" } else { "ended" }
-    "$$ ${p.command_text(b)}\n($end)"
+priv fn TermPane.told_command(p: TermPane, b: Block) -> str {
+    let text = p.command_text(b)
+    if is_private(text) { "(a command that is not shown, it can hold a key or a password)" } else { text }
 }
+
+priv fn TermPane.told_output(p: TermPane, b: Block, head: u64, tail: u64) -> str {
+    let command = p.command_text(b)
+    if is_private(command) || shows_keys(command) { return "(the output is not shown, it can hold keys; the user can attach this command to a message)" }
+    clip(p.output_text(b), head, tail)
+}
+
+priv fn TermPane.told_screen(p: TermPane) -> str {
+    if p.running is .Some(run) && p.block(run.id) is .Some(b) && (is_private(p.command_text(b)) || shows_keys(p.command_text(b))) { return "(the screen is not shown, it can hold keys)" }
+    p.screen_text()
+}
+
+priv fn Block.end_words(b: Block) -> str { if !b.done { "still running" } else if b.exit_code is .Some(code) { "exit code $code" } else { "ended" } }
+
+priv fn TermPane.block_line(p: TermPane, b: Block) -> str { "$$ ${p.told_command(b)}\n(${b.end_words()})" }
 
 pub fn TermPane.view_last(mut p: TermPane, count: u64, now: u64) -> str {
     if p.state.term.primary.pages.cold_count > 0 { p.state.term.decompress_all_scrollback() }
     let out = p.standing(now)
     if p.state.term.is_alt_screen() || p.blocks.is_empty() {
-        out.push("\nThe screen:\n${p.screen_text()}")
+        out.push("\nThe screen:\n${p.told_screen()}")
         return out
     }
     let n = p.blocks.len()
     let shown = std.num.min(count, n)
-    for k in n - shown..n {
-        let text = p.output_text(p.blocks[k])
-        out.push("\n\n${p.block_line(p.blocks[k])}\n${clip(text, OUTPUT_HEAD / shown, OUTPUT_TAIL / shown)}")
-    }
+    for k in n - shown..n { out.push("\n\n${p.block_line(p.blocks[k])}\n${p.told_output(p.blocks[k], OUTPUT_HEAD / shown, OUTPUT_TAIL / shown)}") }
     out
 }
 
-pub fn TermPane.story(mut p: TermPane, since: u64, about: Option<u64>, now: u64) -> str {
+pub fn TermPane.story(mut p: TermPane, since: u64, attached: Option<u64>, now: u64) -> str {
     let system = if on_mac() { "macOS" } else if on_windows() { "Windows" } else { "Linux" }
     let out = "<terminal>\nSystem: $system, shell: ${program_name(p.program)}, folder: ${p.cwd}\n${p.standing(now)}\n"
     if p.state.term.primary.pages.cold_count > 0 { p.state.term.decompress_all_scrollback() }
@@ -272,12 +301,17 @@ pub fn TermPane.story(mut p: TermPane, since: u64, about: Option<u64>, now: u64)
         out.push("Commands since the last message, oldest first:\n")
         for k in fresh.len().saturating_sub(STORY_MOST)..fresh.len() { out.push("${p.block_line(fresh[k])}\n") }
         let last = fresh[fresh.len() - 1].clone()
-        let text = p.output_text(last)
-        if about != .Some(last.id) && !text.is_empty() { out.push("Output of the last one:\n${clip(text, 0, LAST_TAIL)}\n") }
+        let text = p.told_output(last, 0, LAST_TAIL)
+        if attached != .Some(last.id) && !text.is_empty() { out.push("Output of the last one:\n$text\n") }
     }
     out.push("</terminal>\n")
-    if about is .Some(id) && p.block(id) is .Some(b) { out.push("<attached_command>\n${p.block_line(b)}\n${clip(p.output_text(b), ATTACHED_TAIL / 4, ATTACHED_TAIL)}\n</attached_command>\n") }
     out
+}
+
+pub fn TermPane.attached(mut p: TermPane, id: u64) -> str {
+    if p.state.term.primary.pages.cold_count > 0 { p.state.term.decompress_all_scrollback() }
+    let .Some(b) = p.block(id) else { return "" }
+    "<attached_command>\n$$ ${p.command_text(b)}\n(${b.end_words()})\n${clip(p.output_text(b), ATTACHED_TAIL / 4, ATTACHED_TAIL)}\n</attached_command>\n"
 }
 
 pub fn Chat.push(mut c: Chat, move entry: Entry) { c.talks.push(Talk { entry: move entry }) }
@@ -312,7 +346,7 @@ priv fn Chat.mark_step(mut c: Chat, call: str, state: StepState, note: str, spot
     }
 }
 
-pub fn Chat.hear(mut c: Chat, heard: Heard, auto: bool, now: u64) {
+pub fn Chat.hear(mut c: Chat, heard: Heard, auto: bool, now: u64) needs { std.sys.Fs } {
     match heard {
         .Begun(session) => { c.session = session.clone() }
         .Piece(text) => c.say(text, false)
@@ -335,13 +369,14 @@ pub fn Chat.hear(mut c: Chat, heard: Heard, auto: bool, now: u64) {
             rpc: rpc.clone()
             call: call.clone()
             tool: tool.clone()
-            text: str_of(input, if tool == "run" { "command" } else { "text" })
+            text: str_of(input, if tool == "run" { "command" } else { "text" }).replace("\r\n", "\n")
             key: str_of(input, "key")
             count: std.num.clamp(number_of(input, "commands", 1), 1, 10)
             wait: std.num.min(number_of(input, "wait", if tool == "run" { WAIT_S } else { 0 }), WAIT_MOST_S) * SECOND_NS
             since: now
         })
         .Gone(request) => {
+            c.undo_jobs({ job => job.request == request })
             c.jobs = c.jobs.filter { job => job.request != request }
             c.questions = c.questions.filter { question => question.request != request }
         }
@@ -350,10 +385,13 @@ pub fn Chat.hear(mut c: Chat, heard: Heard, auto: bool, now: u64) {
     }
 }
 
+pub fn Chat.undo_jobs(mut c: Chat, which: Job -> bool) { for job in c.jobs { if which(job) && job.stage is .Typed { .. } { c.undone.push(job.text.clone()) } } }
+
 pub fn Chat.end_turn(mut c: Chat, trouble: str, now: u64) {
     c.settle()
     c.busy = false
     c.stopping = 0
+    c.undo_jobs({ _ => true })
     c.jobs = []
     c.questions = []
     c.rest_at = now + REST_NS
@@ -366,19 +404,22 @@ pub fn Chat.end_turn(mut c: Chat, trouble: str, now: u64) {
     c.news = if trouble.is_empty() { "done" } else { "stopped with an error" }
 }
 
-priv fn Chat.weigh(mut c: Chat, question: Question, auto: bool) {
+priv fn Chat.weigh(mut c: Chat, question: Question, auto: bool) needs { std.sys.Fs } {
+    let folders: Vec<str> = [c.folder.clone()]
+    if !c.ground_far && !c.ground.is_empty() { folders.push(c.ground.clone()) }
     let path = tool_target(question.tool, question.input)
-    let risk = judge_tool(question.tool, path, c.folder)
-    let edits = question.tool == "Edit" || question.tool == "Write"
-    let name = if edits { "edits" } else { question.tool.clone() }
-    if risk is .Reads || (risk is .Changes && (auto || c.allowed.contains(name))) {
+    let ruling = judge_tool(question.tool, path, Place { at: c.folder.clone(), folders })
+    if ruling.risk is .Reads || (ruling.risk is .Changes && (auto || ruling.heads.all({ head => c.allowed.contains(head) }))) {
         c.link.allow(question.request, question.input)
         return
     }
     let (cuts, more) = cuts_of(question.tool, question.input)
-    c.questions.push(Question { cuts, more, heads: if risk is .Harms { [] } else { [name] }, harm: risk is .Harms, ..question.clone() })
+    let what = if question.tool == "Write" && (std.sys.Fs.exists(path) ?? false) { "Write over ${question.what[6..]}" } else { question.what.clone() }
+    c.questions.push(Question { what, cuts, more, heads: ruling.heads.clone(), harm: ruling.risk is .Harms, why: ruling.why, ..question.clone() })
     c.news = "needs an answer"
 }
+
+pub fn Chat.is_seen(c: Chat, now: u64) -> bool { !c.questions.is_empty() && c.seen == c.questions[0].request && now >= c.ripe }
 
 pub enum Verdict {
     Yes
@@ -418,8 +459,9 @@ priv fn Chat.close_job(mut c: Chat, text: str, state: StepState, note: str) {
     c.mark_step(job.call, state, note, .None)
 }
 
-pub fn Chat.work(mut c: Chat, mut p: TermPane, auto: bool, now: u64) {
+pub fn Chat.work(mut c: Chat, mut p: TermPane, auto: bool, now: u64) needs { std.sys.Fs } {
     for _ in 0..4 {
+        if c.busy { c.left_at = p.here() }
         if c.jobs.is_empty() || c.stopping > 0 { return }
         let had = c.jobs.len()
         match c.jobs[0].tool {
@@ -432,32 +474,53 @@ pub fn Chat.work(mut c: Chat, mut p: TermPane, auto: bool, now: u64) {
     }
 }
 
-priv fn Chat.ask_first(mut c: Chat, text: str, what: str, tool: str, auto: bool, now: u64) {
+pub fn Chat.place(c: Chat, p: TermPane) -> Place {
+    let far = !p.guests.is_empty()
+    let folders: Vec<str> = if far { [] } else { [c.folder.clone()] }
+    if c.ground_far == far { folders.push(c.ground.clone()) }
+    Place { at: p.here(), folders, far, power: !far && std.text.ascii_lower_str(program_name(p.program)) is "pwsh" | "powershell" }
+}
+
+priv fn Chat.ask_first(mut c: Chat, p: TermPane, what: str, auto: bool, now: u64) needs { std.sys.Fs } {
     let job = c.jobs[0].clone()
-    let risk = judge(text)
-    let own = if tool != TYPE_TOOL { heads(text) } else if risk is .Harms { Vec.new<str>() } else { Vec.filled(1, "type") }
+    let types = job.tool == "type"
+    let ruling = judge(job.text, c.place(p))
+    let own = if !types { ruling.heads.clone() } else if ruling.risk is .Harms { Vec.new<str>() } else { Vec.filled(1, "type in ${job.aim ?? 0}") }
     let known = !own.is_empty() && own.all({ head => c.allowed.contains(head) })
-    if (risk is .Reads && tool == RUN_TOOL) || (!(risk is .Harms) && (auto || known)) {
+    if (ruling.risk is .Reads && !types) || (!(ruling.risk is .Harms) && (auto || known)) {
         c.jobs[0].stage = .Ready
         c.jobs[0].since = now
         return
     }
-    c.questions.push(Question { request: job.request.clone(), call: job.call.clone(), tool: tool.clone(), what: what.clone(), heads: own, harm: risk is .Harms })
+    let tool = if types { TYPE_TOOL } else { RUN_TOOL }
+    c.questions.push(Question { request: job.request.clone(), call: job.call.clone(), tool: tool.clone(), what: what.clone(), heads: own, harm: ruling.risk is .Harms, why: ruling.why })
     c.jobs[0].stage = .Asks
     c.news = "needs an answer"
 }
 
-priv fn Chat.work_run(mut c: Chat, mut p: TermPane, auto: bool, now: u64) {
+priv fn same_command(sent: str, ran: str) -> bool {
+    let (a, b) = (squeezed(sent), squeezed(ran))
+    a.is_empty() || b.is_empty() || b.contains(a[0..a.floor_char_boundary(std.num.min(a.len(), 24))]) || a.contains(b[0..b.floor_char_boundary(std.num.min(b.len(), 24))])
+}
+
+priv fn squeezed(text: str) -> str { text.replace(" ", "").replace("\n", "").replace("\t", "").replace("\r", "") }
+
+priv fn Chat.work_run(mut c: Chat, mut p: TermPane, auto: bool, now: u64) needs { std.sys.Fs } {
     let job = c.jobs[0].clone()
     match job.stage {
         .Fresh => {
-            if job.text.trim().is_empty() { c.close_job("The command is empty", .Failed, "") } else { c.ask_first(job.text, job.text, RUN_TOOL, auto, now) }
+            c.jobs[0].at = p.here()
+            if job.text.trim().is_empty() { c.close_job("The command is empty", .Failed, "") } else if job.text.len() > FILL_MAX { c.close_job("The command is too long to be typed, at most $FILL_MAX bytes. Write it to a file and run that.", .Failed, "too long") } else { c.ask_first(p, job.text, auto, now) }
             if !c.jobs.is_empty() && c.jobs[0].stage is .Ready { c.work_run(mut p, auto, now) }
         }
         .Asks => {}
         .Ready => {
             if p.exit_status is .Some(_) {
                 c.close_job("The shell in this terminal has ended, nothing can run in it. Ask the user to open a new tab.", .Failed, "no shell")
+                return
+            }
+            if p.here() != job.at {
+                c.jobs[0].stage = .Fresh
                 return
             }
             if p.waits() { return }
@@ -468,6 +531,7 @@ priv fn Chat.work_run(mut c: Chat, mut p: TermPane, auto: bool, now: u64) {
                 }
                 c.jobs[0].stage = .Typed { from: p.newest_mark() }
                 c.jobs[0].since = now
+                p.unsent = false
                 p.offer(job.text, .Again, now)
             } else if now.saturating_sub(job.since) > READY_NS {
                 let busy = p.running is .Some(_)
@@ -475,14 +539,23 @@ priv fn Chat.work_run(mut c: Chat, mut p: TermPane, auto: bool, now: u64) {
             }
         }
         .Typed { from } => {
+            if p.unsent {
+                c.close_job("The shell could not take the command, it was not run. ${p.standing(now)}", .Failed, "not run")
+                return
+            }
             for b in p.blocks {
                 if b.id < from { continue }
+                if !same_command(job.text, p.command_text(b)) {
+                    p.take_back(job.text)
+                    c.close_job("The user ran another command at that moment, this one was not run. ${p.view_last(1, now)}", .Failed, "not run")
+                    return
+                }
                 c.jobs[0].stage = .Runs { block: b.id }
                 c.jobs[0].until = now + job.wait
                 c.mark_step(job.call, .Runs, "", .Some((p.id, b.id)))
                 return
             }
-            if now.saturating_sub(job.since) > START_NS { c.close_job("The command was typed, but its output cannot be told apart. ${p.standing(now)}\nThe screen:\n${p.screen_text()}", .Done, "") }
+            if now.saturating_sub(job.since) > START_NS { c.close_job("The command was typed, but its output cannot be told apart. ${p.standing(now)}\nThe screen:\n${p.told_screen()}", .Done, "") }
         }
         .Runs { block } => {
             let .Some(b) = p.block(block) else {
@@ -527,7 +600,7 @@ priv fn Chat.work_look(mut c: Chat, mut p: TermPane, now: u64) {
     c.close_job(p.view_last(job.count, now), .Done, "")
 }
 
-priv fn Chat.work_type(mut c: Chat, mut p: TermPane, auto: bool, now: u64) {
+priv fn Chat.work_type(mut c: Chat, mut p: TermPane, auto: bool, now: u64) needs { std.sys.Fs } {
     let job = c.jobs[0].clone()
     match job.stage {
         .Fresh => {
@@ -537,8 +610,11 @@ priv fn Chat.work_type(mut c: Chat, mut p: TermPane, auto: bool, now: u64) {
                 c.close_job("No program is running there. ${p.standing(now)} Use run for commands.", .Failed, "nothing is running")
             } else if job.text.is_empty() && key_bytes(job.key).is_empty() {
                 c.close_job("There is nothing to type", .Failed, "")
+            } else if std.bytes.of_str(job.text).any({ b => (b < 32 && b != '\n' && b != '\t') || b == 127 }) {
+                c.close_job("The text holds control characters. Give keys by their names in key.", .Failed, "not typed")
             } else {
-                c.ask_first(job.text, typed_words(job.text, job.key), TYPE_TOOL, auto, now)
+                c.jobs[0].aim = p.program_id()
+                c.ask_first(p, typed_words(job.text, job.key), auto, now)
             }
         }
         .Ready => {
@@ -546,8 +622,11 @@ priv fn Chat.work_type(mut c: Chat, mut p: TermPane, auto: bool, now: u64) {
                 c.close_job("The program waits for a password. Only the user may type it.", .Failed, "a password is asked")
                 return
             }
-            let safe = job.text.replace("\x1b", "").replace("\r\n", "\n").replace("\n", "\r")
-            p.send_text("$safe${key_bytes(job.key)}")
+            if p.at_prompt() || p.exit_status is .Some(_) || p.program_id() != job.aim {
+                c.close_job("The program it was meant for is no longer there, nothing was typed. ${p.standing(now)}", .Failed, "not typed")
+                return
+            }
+            p.send_text("${job.text.replace("\n", "\r")}${key_bytes(job.key)}")
             c.jobs[0].stage = .Shows
             c.jobs[0].until = now + SHOW_NS
         }
@@ -573,6 +652,13 @@ pub fn Chat.asked(c: Chat) -> str {
     ""
 }
 
+pub fn TermPane.program_id(p: TermPane) -> Option<u64> { if p.running is .Some(run) { .Some(run.id) } else { .None } }
+
+pub fn TermPane.take_back(mut p: TermPane, text: str) {
+    if p.asking is .Some(ask) && ask.want is .Fill(_) && ask.text == text { p.asking = .None }
+    p.held = p.held.filter { held => !(held.act is .Want(ask) && ask.want is .Fill(_) && ask.text == text) }
+}
+
 pub fn Chat.running_block(c: Chat) -> Option<u64> { if !c.jobs.is_empty() && c.jobs[0].stage is .Runs { block } { .Some(block) } else { .None } }
 
 pub fn Chat.drop_jobs(mut c: Chat) {
@@ -583,6 +669,8 @@ pub fn Chat.drop_jobs(mut c: Chat) {
 
 pub fn Chat.begin_anew(mut c: Chat) {
     c.drop = true
+    c.link.tx.clear()
+    c.undo_jobs({ _ => true })
     c.talks = []
     c.questions = []
     c.jobs = []
@@ -593,6 +681,8 @@ pub fn Chat.begin_anew(mut c: Chat) {
     c.stopping = 0
     c.session = ""
     c.folder = ""
+    c.ground = ""
+    c.left_at = ""
     c.told = 0
     c.about = .None
     c.news = ""

@@ -304,6 +304,7 @@ priv fn ui_loop(mut sh: ui.Window, mut scene: ui.Scene<u8>, mut ws: Workspace, l
         let next = last_frame + if ws.hidden { SECOND_NS } else { FRAME_NS }
         if now >= next && ws.wants_frame(sh) {
             render(mut sh, mut scene, mut ws)
+            ws.saw_card(now)
             last_frame = now
             if !shown {
                 sh.set_visible(true)

@@ -13,11 +13,20 @@ priv fn chatting(link: view Mutex<Hub>, mut sh: ui.Window) -> Workspace needs { 
     ws.focused = true
     ws.win_w = 1200.0
     ws.on_event(key('i', CMD), link, mut sh, 1)
+    let folder = if on_windows() { "C:\\work" } else { "/work" }
+    ws.panes[0].cwd = folder.clone()
+    ws.chats[0].folder = folder
     ws
 }
 
-priv fn tap_chat(mut ws: Workspace, knob: ChatKnob, link: view Mutex<Hub>, mut sh: ui.Window) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+priv fn looked(mut ws: Workspace, sh: ui.Window) needs { ui.WindowHost } {
     ws.lay_chat(sh)
+    ws.saw_card(0)
+    ws.chats[0].ripe = 0
+}
+
+priv fn tap_chat(mut ws: Workspace, knob: ChatKnob, link: view Mutex<Hub>, mut sh: ui.Window) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    looked(mut ws, sh)
     let plan = ws.chat_plan(0)
     for pair in plan.spots {
         if pair.0 != knob { continue }
@@ -135,11 +144,13 @@ test "a change of a file is shown before it is made, and words instead of a yes 
         let edit = "{\"file_path\":\"/work/a.txt\",\"old_string\":\"one\\ntwo\",\"new_string\":\"one\\nthree\"}"
         ws.chats[0].hear(.Wants { request: "q1", call: "t1", tool: "Edit", input: edit.clone() }, false, 3)
         assert ws.chats[0].questions[0].cuts == [(false, "two"), (true, "three")] && !ws.chats[0].questions[0].harm
+        looked(mut ws, sh)
         type_in(mut ws, "use four", link, mut sh)
         ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 4)
         let no = written_to(mut ws.chats[0])
         assert no.contains("\"behavior\":\"deny\"") && no.contains("use four") && ws.chats[0].questions.is_empty()
         ws.chats[0].hear(.Wants { request: "q2", call: "t2", tool: "Edit", input: edit.clone() }, false, 5)
+        looked(mut ws, sh)
         ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 5)
         let yes = written_to(mut ws.chats[0])
         assert yes.contains("\"behavior\":\"allow\"") && yes.contains("three") && yes.contains("\"q2\"")
@@ -148,7 +159,7 @@ test "a change of a file is shown before it is made, and words instead of a yes 
         let long = "l\\n"
         for _ in 0..5 { long.push(long.clone()) }
         ws.chats[0].hear(.Wants { request: "q5", call: "t5", tool: "Write", input: "{\"file_path\":\"/work/b\",\"content\":\"$long\"}" }, false, 6)
-        ws.lay_chat(sh)
+        looked(mut ws, sh)
         let plan = ws.chat_plan(0)
         assert plan.card_rows < 33 && plan.card_from == 0 && plan.card_y > CHAT_HEAD_H
         ws.on_event(pointer(ui.engine.EV_MOVE, plan.r.x + 60.0, plan.r.y + plan.card_y + 60.0), link, mut sh, 6)
@@ -160,6 +171,7 @@ test "a change of a file is shown before it is made, and words instead of a yes 
         for path in ["/etc/hosts", "/work/../home/x", "/work/.git/hooks/pre-commit"] {
             ws.chats[0].hear(.Wants { request: "q4", call: "t4", tool: "Write", input: "{\"file_path\":\"$path\",\"content\":\"x\"}" }, true, 7)
             assert ws.chats[0].questions.len() == 1 && ws.chats[0].questions[0].harm
+            looked(mut ws, sh)
             ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, 7)
             assert written_to(mut ws.chats[0]).contains("deny")
         }
@@ -195,11 +207,182 @@ test "the panel takes the keys while it is written in and gives them back" {
         assert ws.shown_chat() is .None && ws.panes[0].rect.w > wide
         ws.on_event(key('i', CMD), link, mut sh, 4)
         assert ws.chat_types() && ws.chats.len() == 1
+        tap_chat(mut ws, .Wide, link, mut sh)
+        ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, 4)
+        assert !ws.chat_types() && !ws.chat_wide && ws.shown_chat() is .Some(_)
         assert (try { ws.open_tab(link, 5)? }) is .Ok(_)
         assert ws.shown_chat() is .None && !ws.chat_types()
         ws.win_w = 500.0
         ws.active_tab = 0
         assert ws.chat_rect() is .Some(r) && r.w == 500.0 - ws.side_w() && ws.chat_room() == 0.0
+        ws.chats[0].typing = true
+        ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, 5)
+        assert ws.shown_chat() is .None
+        ws.destroy(mut sh)
+    }
+}
+
+priv fn ran(command: str, output: str, code: i32) -> str { "$command$ENTERED\x1b]3008;start=$SIGNAL;save=0;cmdline=${command.replace(" ", "%20")}\x07${RUN_C}$output\r\n${ended(code)}$PROMPT_A$EDITS" }
+
+test "a yes counts only for the question that was on the screen" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = chatting(link, mut sh)?
+        ws.chats[0].busy = true
+        ws.chats[0].folder = "/work"
+        for name in ["q1", "q2"] { ws.chats[0].hear(.Wants { request: name.clone(), call: name.clone(), tool: "Edit", input: "{\"file_path\":\"/work/$name\",\"old_string\":\"a\",\"new_string\":\"b\"}" }, false, 3) }
+        let at = SECOND_NS
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, at)
+        assert ws.chats[0].questions.len() == 2 && ws.chats[0].link.tx.is_empty()
+        ws.lay_chat(sh)
+        ws.saw_card(at)
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, at + RIPE_NS / 2)
+        assert ws.chats[0].questions.len() == 2
+        for _ in 0..3 { ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, at + RIPE_NS) }
+        let said = written_to(mut ws.chats[0])
+        assert ws.chats[0].questions.len() == 1 && said.contains("\"q1\"") && !said.contains("\"q2\"")
+        type_in(mut ws, "and then test it", link, mut sh)
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, at + RIPE_NS)
+        assert ws.chats[0].questions.len() == 1 && ws.chats[0].later.len() == 1 && ws.chats[0].link.tx.is_empty()
+        looked(mut ws, sh)
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, at + RIPE_NS)
+        assert ws.chats[0].questions.is_empty() && written_to(mut ws.chats[0]).contains("allow")
+        ws.destroy(mut sh)
+    }
+}
+
+test "a stop takes back a command that the shell has not run yet, a foreign one is not taken for it" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = chatting(link, mut sh)?
+        for way in 0..3 {
+            ws.chats[0].busy = true
+            ws.chats[0].folder = ws.panes[0].cwd.clone()
+            ws.panes[0].outbox.clear()
+            ws.chats[0].hear(asked_run("make test"), true, 3)
+            ws.chats[0].work(mut ws.panes[0], true, 3)
+            assert ws.chats[0].jobs[0].stage is .Typed { .. } && ws.panes[0].asking is .Some(_)
+            let n = waiting(ws)
+            match way {
+                0 => ws.on_event(key(ui.engine.HOST_KEY_ESCAPE, 0), link, mut sh, 4)
+                1 => tap_chat(mut ws, .Fresh, link, mut sh)
+                _ => {
+                    ws.chats[0].hear(.Gone("r1"), true, 4)
+                    assert !ws.chats[0].undone.is_empty()
+                    ws.panes[0].take_back(ws.chats[0].undone[0])
+                }
+            }
+            assert ws.panes[0].asking is .None
+            ws.panes[0].outbox.clear()
+            learned(mut ws, takes(n), 4)
+            assert framed(ws, n).is_empty() && !sent(ws.panes[0].outbox).contains("make")
+            ws.renew_chat(0)
+        }
+        ws.chats[0].folder = ws.panes[0].cwd.clone()
+        ws.chats[0].busy = true
+        ws.chats[0].hear(asked_run("make test"), true, 5)
+        ws.chats[0].work(mut ws.panes[0], true, 5)
+        learned(mut ws, ran("ls secret-things", "mine", 0), 6)
+        let _ = written_to(mut ws.chats[0])
+        ws.chats[0].work(mut ws.panes[0], true, 6)
+        let back = written_to(mut ws.chats[0])
+        assert ws.chats[0].jobs.is_empty() && back.contains("was not run") && ws.chats[0].talks.is_empty()
+        let long = "echo "
+        while long.len() <= FILL_MAX { long.push("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") }
+        ws.chats[0].hear(asked_run(long), true, 7)
+        ws.chats[0].work(mut ws.panes[0], true, 7)
+        assert ws.chats[0].jobs.is_empty() && written_to(mut ws.chats[0]).contains("too long") && ws.panes[0].asking is .None
+        ws.destroy(mut sh)
+    }
+}
+
+priv fn says(text: str, key: str) -> Heard { .Calls { request: "r1", rpc: "7", call: "t1", tool: "type", input: "{\"text\":${quoted(text)},\"key\":\"$key\"}" } }
+
+test "what is typed into a program reaches that program only" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = chatting(link, mut sh)?
+        let starts = "$ENTERED\x1b]3008;start=$SIGNAL;save=0;cmdline=./install\x07${RUN_C}Go on? "
+        ws.chats[0].busy = true
+        learned(mut ws, starts, 3)
+        ws.panes[0].outbox.clear()
+        ws.chats[0].hear(says("yes\x03", "enter"), true, 3)
+        ws.chats[0].work(mut ws.panes[0], true, 3)
+        assert ws.chats[0].jobs.is_empty() && ws.panes[0].outbox.is_empty() && written_to(mut ws.chats[0]).contains("control characters")
+        ws.chats[0].hear(says("yes", "enter"), false, 3)
+        ws.chats[0].work(mut ws.panes[0], false, 3)
+        tap_chat(mut ws, .Always, link, mut sh)
+        ws.chats[0].work(mut ws.panes[0], false, 4)
+        assert sent(ws.panes[0].outbox) == "yes\r"
+        ws.chats[0].jobs = []
+        ws.panes[0].outbox.clear()
+        ws.chats[0].hear(says("no", "enter"), false, 5)
+        for _ in 0..2 { ws.chats[0].work(mut ws.panes[0], false, 5) }
+        assert ws.chats[0].questions.is_empty() && sent(ws.panes[0].outbox) == "no\r"
+        for next in ["", "${ENTERED}\x1b]3008;start=$SIGNAL;save=0;cmdline=bash\x07${RUN_C}"] {
+            ws.chats[0].jobs = []
+            ws.chats[0].allowed = []
+            learned(mut ws, "${ended(0)}$PROMPT_A$EDITS$starts", 6)
+            ws.chats[0].hear(says("rm -r x", "enter"), false, 6)
+            ws.chats[0].work(mut ws.panes[0], false, 6)
+            assert ws.chats[0].questions.len() == 1 && ws.chats[0].questions[0].harm
+            learned(mut ws, "${ended(0)}$PROMPT_A$EDITS$next", 7)
+            ws.panes[0].outbox.clear()
+            tap_chat(mut ws, .Allow, link, mut sh)
+            let _ = written_to(mut ws.chats[0])
+            ws.chats[0].work(mut ws.panes[0], false, 8)
+            assert ws.panes[0].outbox.is_empty() && ws.chats[0].jobs.is_empty() && written_to(mut ws.chats[0]).contains("nothing was typed")
+        }
+        ws.destroy(mut sh)
+    }
+}
+
+test "commands that can hold keys are kept out of what is sent, until one is attached" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = chatting(link, mut sh)?
+        learned(mut ws, "${ran("export API_KEY=abc123", "", 0)}${ran("cat .env", "PASS=hunter2", 0)}", 2)
+        ws.prepare(mut sh)
+        ws.chats[0].draft.set("why?")
+        ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 3)
+        let said = written_to(mut ws.chats[0])
+        assert said.contains("cat .env") && !said.contains("hunter2") && !said.contains("abc123")
+        let seen = ws.panes[0].view_last(5, 3)
+        assert seen.contains("cat .env") && !seen.contains("hunter2") && !seen.contains("abc123")
+        assert ws.panes[0].attached(ws.panes[0].blocks[1].id).contains("hunter2")
+        ws.destroy(mut sh)
+    }
+}
+
+test "a message waits for its own split, and a block is attached from the split it is in" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let link = open_hub()?
+        defer close_hub(move link)
+        let ws = chatting(link, mut sh)?
+        learned(mut ws, ran("make one", "from the first", 1), 2)
+        let first = ws.panes[0].id
+        ws.send(0, Letter { text: "go" }, 3)
+        ws.send(0, Letter { text: "next", about: .Some((first, ws.panes[0].blocks[0].id)) }, 3)
+        assert ws.chats[0].later.len() == 1 && ws.chats[0].later[0].pane == .Some(first)
+        assert (try { ws.split_active(link, .Horizontal, 4)? }) is .Ok(_)
+        assert ws.active_index() is .Some(p) && ws.panes[p].id != first
+        ws.chats[0].end_turn("", 5)
+        let _ = written_to(mut ws.chats[0])
+        let next = ws.chats[0].later[0]
+        ws.send(0, Letter { text: next.text.clone(), about: next.about, pane: next.pane }, 5)
+        assert ws.chats[0].pane == first && written_to(mut ws.chats[0]).contains("from the first")
+        ws.chats[0].end_turn("", 6)
+        ws.send(0, Letter { text: "here", about: .Some((first, ws.panes[0].blocks[0].id)) }, 7)
+        assert ws.chats[0].pane != first && written_to(mut ws.chats[0]).contains("from the first")
         ws.destroy(mut sh)
     }
 }
@@ -265,6 +448,7 @@ test "a whole talk goes through the program, which is started once and continued
         let ws = chatting(link, mut sh)?
         ws.panes[0].path = folder.clone()
         ws.panes[0].cwd = folder.clone()
+        ws.chats[0].folder = ""
         for round in 0..2 {
             type_in(mut ws, "look", link, mut sh)
             ws.on_event(key(ui.engine.HOST_KEY_ENTER, 0), link, mut sh, 2)

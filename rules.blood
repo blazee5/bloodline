@@ -7,38 +7,69 @@ pub enum Risk {
     Harms
 }
 
+@derive(Copy, Eq, Show)
+pub enum Why {
+    Plain
+    Danger
+    Outside
+    Keys
+    Hidden
+}
+
+pub struct Judged {
+    pub risk: Risk
+    pub why: Why = .Plain
+    pub heads: Vec<str> = []
+}
+
+pub struct Place {
+    pub at: str
+    pub folders: Vec<str>
+    pub far: bool = false
+    pub power: bool = false
+}
+
 pub struct Script {
     pub parts: Vec<Vec<str>> = [[]]
     pub nested: bool = false
     pub expands: bool = false
+    pub recalls: bool = false
     pub targets: Vec<str> = []
 }
 
 priv const READERS: str = "ls pwd cat head tail wc file stat du df ps uname date whoami id uptime which type whereis grep rg egrep fgrep find fd tree diff cmp sort cut tr column jq nl basename dirname realpath readlink md5 md5sum shasum sha256sum echo printf true false test sw_vers arch nproc free lsof cd uniq date"
 priv const FAMILIES: str = "git npm yarn pnpm bun cargo go docker podman kubectl brew pip pip3 uv make just apt dnf systemctl gh swift dotnet mvn gradle rake bundle composer terraform blood"
 priv const RUNNERS: str = "sh bash zsh fish dash python python3 node deno ruby perl php npx bunx env xargs time nohup ssh osascript pwsh powershell iex eval exec source . command builtin"
-priv const HARMFUL: str = "sudo doas su dd shutdown reboot halt poweroff diskutil fdisk parted killall pkill shred srm wipefs crontab visudo csrutil nvram truncate security format-volume stop-computer restart-computer rmdir unlink"
-priv const READS_OF: [(str, str); 9] = [
-    ("git", "status log diff show blame shortlog describe rev-parse ls-files ls-tree cat-file grep"),
-    ("docker", "ps images logs inspect version info"),
-    ("podman", "ps images logs inspect version info"),
+priv const HARMFUL: str = "sudo doas su dd shutdown reboot halt poweroff kill diskutil fdisk parted killall pkill shred srm wipefs crontab visudo csrutil nvram truncate security format-volume stop-computer restart-computer rmdir unlink"
+priv const READS_OF: [(str, str); 8] = [
+    ("git", "status log diff show blame shortlog describe rev-parse ls-files ls-tree cat-file grep branch tag stash remote"),
+    ("docker", "ps images logs version info"),
+    ("podman", "ps images logs version info"),
     ("kubectl", "get describe logs version"),
     ("npm", "ls list view outdated"),
-    ("cargo", "tree"),
     ("brew", "list info"),
-    ("go", "version list"),
+    ("go", "version"),
     ("systemctl", "status"),
 ]
-priv const SECRETS: [str; 17] = [".ssh", ".aws", ".gnupg", ".env", "id_rsa", "id_ed25519", "credential", "secret", ".netrc", ".pgpass", "token", "password", ".kube", ".npmrc", "docker/config", "_history", "keychain"]
+priv const LISTERS: str = "ls find fd du stat file tree test which whereis basename dirname realpath readlink cd pwd"
+priv const WRITERS: str = "cp mv rm tee touch mkdir ln install sed rsync patch tar unzip chmod chown copy move del copy-item move-item remove-item new-item set-content add-content out-file"
+priv const MOVERS: str = "cd chdir pushd popd sl set-location"
+priv const VERSIONED: str = "rustc rustup gcc clang cmake java tsc psql curl tmux claude"
+priv const KEY_PLACES: str = ".ssh .aws .gnupg .kube .azure .docker .password-store keychains .netrc .pgpass .pypirc .npmrc .git-credentials .htpasswd .vault-token"
+priv const KEY_ENDS: [str; 10] = [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".ppk", ".ovpn", ".tfstate"]
+priv const KEY_WORDS: [str; 7] = ["credential", "secret", "password", "passwd", "token", "_history", "keychain"]
+priv const KEY_NAMES: [str; 6] = ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"]
+priv const KEY_STARTS: [str; 7] = ["sk-", "ghp_", "gho_", "github_pat_", "glpat-", "xox", "AKIA"]
+priv const SOURCES: str = "rs go ts tsx js jsx mjs py rb java kt swift c h cc cpp hpp cs php vue svelte css scss html sh sql md blood lua dart ex scala zig"
 priv const QUIET_TARGETS: str = "/dev/null /dev/stdout /dev/stderr /dev/tty"
-priv const GUARDED: [str; 7] = ["/dev/", "/etc", "/usr", "/bin", "/System", "/Library", "~/."]
+priv const SPARE_PLACES: [str; 4] = ["/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/"]
 
 priv fn among(list: str, word: str) -> bool { list.split(" ").contains(word) }
 
 priv fn is_break(b: u8) -> bool { b == ';' || b == '|' || b == '&' || b == '\n' || b == '(' || b == ')' || b == '{' || b == '}' }
 
-pub fn read_script(text: str) -> Script {
-    let out = Script {}
+pub fn read_script(text: str, power: bool) -> Script {
+    let out = Script { recalls: text.starts_with("^") }
     let word = ""
     let any = false
     let target = false
@@ -56,12 +87,13 @@ pub fn read_script(text: str) -> Script {
         }
         if b == '`' || (b == '$' && next == '(') { out.nested = true }
         if b == '$' { out.expands = true }
+        if b == '!' && !power && !(next == 0 || next == ' ' || next == '\t' || next == '\n' || next == '=' || next == quote) { out.recalls = true }
         if quote == '"' {
             if b == '"' { quote = 0 } else { word.push(text[i..i + step]) }
             i += step
             continue
         }
-        if b == '\\' && i + 1 < n {
+        if b == '\\' && !power && i + 1 < n {
             let after = std.text.next_grapheme(text, i + 1)
             if next != '\n' { word.push(text[i + 1..after]) }
             any = true
@@ -95,6 +127,7 @@ pub fn read_script(text: str) -> Script {
             target = true
             continue
         }
+        if b == '(' && (any || !word.is_empty() || target || !out.parts[out.parts.len() - 1].is_empty()) { out.nested = true }
         if b == ' ' || b == '\t' || b == '\r' || is_break(b) {
             if any || !word.is_empty() {
                 if target { out.targets.push(word) } else { out.parts[out.parts.len() - 1].push(word) }
@@ -117,9 +150,38 @@ pub fn read_script(text: str) -> Script {
     out
 }
 
-pub fn is_secret(path: str) -> bool {
-    let low = std.text.lower(path)
-    for name in SECRETS { if low.contains(name) { return true } }
+priv fn is_key_file(name: str) -> bool {
+    if among(KEY_PLACES, name) || (name.starts_with(".") && (name.contains("*") || name.contains("?") || name.contains("["))) { return true }
+    if name.starts_with(".env") { return !(name.ends_with(".example") || name.ends_with(".sample") || name.ends_with(".template") || name.ends_with(".dist")) }
+    if name.starts_with("id_rsa") || name.starts_with("id_ed25519") || name.starts_with("id_ecdsa") || name.starts_with("id_dsa") { return !name.ends_with(".pub") }
+    for end in KEY_ENDS { if name.ends_with(end) { return true } }
+    false
+}
+
+priv fn is_code(name: str) -> bool {
+    let end = std.path.extension_in(.Posix, name) catch { std.NotFound {} => return false }
+    if !among(SOURCES, if end.starts_with(".") { end[1..] } else { end[0..] }) { return false }
+    let stem = name.split(".")[0].clone()
+    !(stem == "secret" || stem == "secrets" || stem == "credentials" || stem == "passwords" || stem == "tokens")
+}
+
+priv fn is_secret(path: str) -> bool {
+    let low = std.text.lower(path).replace("\\", "/")
+    low.split("/").any({ name => is_key_file(name) }) || low == ".git/config" || low.ends_with("/.git/config")
+}
+
+priv fn hints_at_keys(path: str) -> bool {
+    let low = std.text.lower(path).replace("\\", "/")
+    let names = low.split("/")
+    !is_code(names[names.len() - 1]) && KEY_WORDS.any({ word => low.contains(word) })
+}
+
+priv fn names_key(word: str) -> bool {
+    let name = word[0..word.find("=") catch { NotFound {} => word.len() }]
+    if name.len() < 3 { return false }
+    let raw: [u8] = name
+    for b in raw { if !((b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_') { return false } }
+    for part in KEY_NAMES { if name.contains(part) { return true } }
     false
 }
 
@@ -135,7 +197,8 @@ priv fn sets_variable(word: str) -> bool {
 
 priv fn has_flag(part: [str], letters: str, long: [str]) -> bool {
     for word in part {
-        for name in long { if word == name || word.starts_with("$name=") { return true } }
+        let own = word[0..word.find("=") catch { NotFound {} => word.len() }]
+        for name in long { if own == name || (own.len() > 2 && own.starts_with("--") && name.starts_with(own)) { return true } }
         if word.len() < 2 || word.byte(0) != '-' || word.byte(1) == '-' { continue }
         for k in 1..word.len() { if letters.contains(std.text.from_scalar(word.byte(k).to_u32())) { return true } }
     }
@@ -147,37 +210,90 @@ priv fn has(part: [str], names: str) -> bool {
     false
 }
 
-priv fn plain_words(part: [str]) -> Vec<str> { part[1..].to_vec().filter { word => !word.starts_with("-") } }
+priv fn plain_words(part: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let all = false
+    for word in part[1..] {
+        if all || !word.starts_with("-") { out.push(word.clone()) }
+        if word == "--" { all = true }
+    }
+    out
+}
+
+priv fn git_reads(rest: [str]) -> bool {
+    if rest.is_empty() { return false }
+    let more = rest[1..]
+    match rest[0] {
+        "branch" => has(more, "--list") && more.all({ word => !word.starts_with("-") || among("--list -a -r -v -vv", word) }) || more.all({ word => among("-a -r -v -vv --all --remotes --verbose --show-current", word) })
+        "tag" => more.is_empty() || (has(more, "-l --list") && more.all({ word => !word.starts_with("-") || among("-l --list -n", word) }))
+        "stash" => !more.is_empty() && (more[0] == "list" || more[0] == "show") && !has_flag(more, "", ["--output", "--ext-diff", "--textconv"])
+        "remote" => more.is_empty()
+        _ => !has_flag(more, "O", ["--output", "--open-files-in-pager", "--ext-diff", "--textconv", "--no-index", "--filters"])
+    }
+}
 
 priv fn part_reads(part: [str]) -> bool {
     let name = part[0]
-    for word in part { if is_secret(word) { return false } }
-    if part.len() == 2 && !name.contains("/") && (part[1] == "--version" || part[1] == "--help") { return true }
+    if part.len() == 2 && (part[1] == "--version" || part[1] == "--help") { return among(READERS, name) || among(FAMILIES, name) || among(RUNNERS, name) || among(VERSIONED, name) }
     for known in READS_OF {
         if known.0 != name { continue }
-        if part.len() < 2 || has_flag(part, "", ["--output", "--open-files-in-pager", "--ext-diff", "--textconv"]) || has(part, "-O") { return false }
-        if name == "git" && has(part[1..2], "branch remote stash tag") {
-            let rest = part[2..]
-            return rest.is_empty() || (rest.len() == 1 && has(rest, "-a -v -vv -r --list -l list"))
-        }
-        let at: u64 = if name == "git" && part[1] == "--no-pager" && part.len() > 2 { 2 } else { 1 }
-        return among(known.1, part[at])
+        let rest = if name == "git" && part.len() > 1 && part[1] == "--no-pager" { part[2..] } else { part[1..] }
+        return !rest.is_empty() && among(known.1, rest[0]) && (name != "git" || git_reads(rest))
     }
     if !among(READERS, name) { return false }
     match name {
+        "arch" => part.len() == 1
         "find" => {
             for word in part { if word == "-delete" || word.starts_with("-exec") || word.starts_with("-ok") || word.starts_with("-fprint") || word == "-fls" { return false } }
             true
         }
         "fd" => !has_flag(part, "xX", ["--exec", "--exec-batch"])
         "rg" => !has_flag(part, "", ["--pre", "--hostname-bin"])
-        "sort" => !has_flag(part, "oT", ["--output", "--compress-program"])
+        "sort" => !has_flag(part, "oT", ["--output", "--compress-program", "--temporary-directory"])
         "tree" => !has_flag(part, "o", ["--output"])
         "date" => !has_flag(part, "s", ["--set"]) && plain_words(part).filter({ word => !word.starts_with("+") }).is_empty()
-        "uniq" => plain_words(part).len() < 2
+        "uniq" => plain_words(part).filter({ word => word != "--" }).len() < 2
         "file" => !has_flag(part, "C", ["--compile"])
+        "printf" => !has_flag(part[0..std.num.min(part.len(), 2)], "v", [])
+        "lsof" => !has_flag(part, "D", [])
+        "jq" => !part.any({ word => loose_words(word).any({ piece => piece == "env" || piece == "ENV" || piece.contains("|env") }) })
         _ => true
     }
+}
+
+priv fn without_texts(part: [str]) -> Vec<str> {
+    let name = program_name(part[0])
+    if name == "echo" || name == "printf" { return Vec.filled(1, name) }
+    let pattern = among("grep egrep fgrep rg jq", name) && !has_flag(part, "ef", ["--regexp", "--file", "--from-file"])
+    let notes = name == "git" && has(part, "commit tag notes stash merge")
+    let out: Vec<str> = [part[0].clone()]
+    for k in 1..part.len() {
+        let word = part[k].clone()
+        let before = part[k - 1].clone()
+        if notes && (word.starts_with("--message=") || before == "--message" || (before.starts_with("-") && !before.starts_with("--") && before.ends_with("m"))) { continue }
+        if pattern && !word.starts_with("-") {
+            pattern = false
+            continue
+        }
+        out.push(word)
+    }
+    out
+}
+
+priv fn paths_of(part: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for word in without_texts(part)[1..] {
+        if word.contains("://") { continue }
+        let from: u64 = 0
+        if word.starts_with("-") {
+            from = (word.find("=") catch { NotFound {} => word.len() - 1 }) + 1
+            if from == word.len() { for mark in ["/", "~", ".."] { from = std.num.min(from, word.find(mark) catch { NotFound {} => word.len() }) } }
+        }
+        if from < word.len() { out.push(word[from..].clone()) }
+        let colon = word.find(":") catch { NotFound {} => continue }
+        if part[0] == "git" && colon + 1 < word.len() { out.push(word[colon + 1..].clone()) }
+    }
+    out
 }
 
 priv fn loose_words(text: str) -> Vec<str> {
@@ -198,21 +314,39 @@ priv fn loose_words(text: str) -> Vec<str> {
 
 priv fn harms_git(words: [str]) -> bool {
     if has(words, "push") && (has_flag(words, "fd", ["--force", "--force-with-lease", "--delete", "--mirror", "--prune"]) || words.any({ word => word.starts_with("+") || word.starts_with(":") })) { return true }
-    if has(words, "reset") && has(words, "--hard --merge --keep") { return true }
-    if has(words, "clean") && has_flag(words, "f", ["--force"]) { return true }
-    if has(words, "restore filter-branch filter-repo update-ref prune") { return true }
-    if has(words, "checkout switch") && (has(words, "-- . -f --force --discard-changes")) { return true }
-    if has(words, "branch") && has_flag(words, "D", ["--delete", "--force"]) { return true }
+    if has(words, "reset") && has_flag(words, "", ["--hard", "--merge", "--keep"]) { return true }
+    if has(words, "clean") && !has_flag(words, "n", ["--dry-run"]) { return true }
+    if has(words, "restore") && !(has_flag(words, "S", ["--staged"]) && !has_flag(words, "W", ["--worktree"])) { return true }
+    if has(words, "filter-branch filter-repo update-ref prune") { return true }
+    if has(words, "checkout") && (has(words, "-- .") || has_flag(words, "Bfpm", ["--force", "--patch", "--merge", "--ours", "--theirs", "--pathspec-from-file"]) || (!has_flag(words, "b", ["--orphan"]) && after(words, "checkout").len() > 1)) { return true }
+    if has(words, "switch") && has_flag(words, "Cfm", ["--force", "--force-create", "--discard-changes", "--merge"]) { return true }
+    if has(words, "branch") && has_flag(words, "DMCf", ["--delete", "--force"]) { return true }
+    if has(words, "tag") && has_flag(words, "df", ["--delete", "--force"]) { return true }
     if has(words, "stash") && has(words, "drop clear") { return true }
+    if has(words, "worktree submodule") && has_flag(words, "f", ["--force"]) { return true }
+    if has(words, "config") && has_flag(words, "", ["--global", "--system"]) { return true }
     has(words, "reflog") && has(words, "expire delete")
 }
 
+priv fn after(words: [str], name: str) -> Vec<str> {
+    for k in 0..words.len() { if words[k] == name { return plain_words(words[k..]) } }
+    []
+}
+
+priv fn runs_others(part: [str]) -> bool { among(RUNNERS, std.text.ascii_lower_str(program_name(part[0]))) || sets_variable(part[0]) }
+
+priv fn Script.is_open(s: Script) -> bool { s.nested || s.parts.any({ part => runs_others(part) }) }
+
 priv fn harms(text: str, script: Script) -> bool {
     let words = loose_words(text)
+    if !script.is_open() {
+        words = []
+        for part in script.parts { for word in without_texts(part) { for piece in loose_words(word) { words.push(piece.clone()) } } }
+    }
     let names = words.map { word => std.text.ascii_lower_str(program_name(word)) }
     let low = std.text.lower(text)
     let shells = has(names.view_of(), "sh bash zsh fish dash python python3 perl ruby node php iex eval source invoke-expression")
-    if has(names.view_of(), HARMFUL) || names.any({ name => name.starts_with("mkfs") }) || low.contains(":|:") { return true }
+    if script.recalls || has(names.view_of(), HARMFUL) || names.any({ name => name.starts_with("mkfs") }) || low.contains(":|:") { return true }
     if shells && has(names.view_of(), "curl wget iwr invoke-webrequest base64 xxd fetch") { return true }
     if has(names.view_of(), "rm del remove-item rd") && (has_flag(words.view_of(), "rRf", ["--recursive", "--force", "-Recurse", "-Force", "-recurse", "-force"]) || text.contains("*") || has(names.view_of(), "xargs find") || script.expands) { return true }
     if has(names.view_of(), "find fd") && has(words.view_of(), "-delete") { return true }
@@ -227,60 +361,182 @@ priv fn harms(text: str, script: Script) -> bool {
     if has(names.view_of(), "rsync") && words.any({ word => word.starts_with("--del") || word.starts_with("--remove") }) { return true }
     if has(names.view_of(), "defaults tmutil launchctl") && words.any({ word => word.starts_with("delete") || word == "remove" || word == "bootout" || word == "unload" }) { return true }
     for phrase in ["drop table", "drop database", "drop schema", "truncate table", "delete from", "dropdatabase", "flushall", "flushdb"] { if low.contains(phrase) { return true } }
-    for target in script.targets {
-        if among(QUIET_TARGETS, target) { continue }
-        if is_secret(target) || target.starts_with("$$HOME/.") { return true }
-        for place in GUARDED { if target.starts_with(place) { return true } }
-    }
-    for word in words { if is_secret(word) { return true } }
     false
 }
 
-pub fn judge(text: str) -> Risk {
-    let script = read_script(text)
-    if harms(text, script) { return .Harms }
-    if script.nested || script.expands || script.parts.is_empty() { return .Changes }
-    for target in script.targets { if !among(QUIET_TARGETS, target) { return .Changes } }
-    for part in script.parts { if !part_reads(part) { return .Changes } }
-    .Reads
-}
-
-pub fn heads(text: str) -> Vec<str> {
-    let script = read_script(text)
-    if script.nested || judge(text) is .Harms { return [] }
-    for target in script.targets { if !among(QUIET_TARGETS, target) { return [] } }
-    let out: Vec<str> = []
+priv fn dumps_keys(text: str, script: Script) -> bool {
+    let words = loose_words(text)
+    if script.is_open() && words.any({ word => is_secret(word) || hints_at_keys(word) }) { return true }
+    if script.expands && words.any({ word => names_key(word) }) { return true }
     for part in script.parts {
-        if part_reads(part) && !script.expands { continue }
-        let from: u64 = 0
-        while from < part.len() && sets_variable(part[from]) { from += 1 }
-        if from == part.len() || from > 0 { return [] }
-        let head = if among(RUNNERS, program_name(part[0])) { std.text.join(part, " ") } else if among(FAMILIES, part[0]) && part.len() > 1 { if part[1].starts_with("-") { std.text.join(part, " ") } else if part[1] == "run" && part.len() > 2 { "${part[0]} run ${part[2]}" } else { "${part[0]} ${part[1]}" } } else { part[0].clone() }
-        if !out.contains(head) { out.push(head) }
+        let rest = part[1..]
+        let bare = rest.all({ word => word.starts_with("-") })
+        if part.any({ word => std.text.ascii_lower_str(word).starts_with("env:") }) { return true }
+        let shows = match program_name(part[0]) {
+            "printenv" => bare || rest.any({ word => names_key(word) })
+            "env" | "export" | "set" | "declare" | "typeset" => bare
+            "ps" => has_flag(rest, "E", []) || rest.any({ word => word.len() < 7 && !word.starts_with("-") && word.contains("e") })
+            "gh" => has(rest, "auth") && has_flag(rest, "t", ["--show-token"]) || has(rest, "token")
+            _ => false
+        }
+        if shows { return true }
     }
-    out
+    false
 }
 
-pub fn is_inside(path: str, folder: str) -> bool {
-    let flavor = std.path.host_flavor()
+pub fn is_private(command: str) -> bool {
+    let low = std.text.lower(command)
+    if command.starts_with(" ") || low.contains("bearer ") || low.contains("authorization:") { return true }
+    for word in loose_words(command) {
+        if names_key(word) && word.contains("=") && !word.ends_with("=") { return true }
+        for start in KEY_STARTS { if word.starts_with(start) { return true } }
+        for flag in ["--pass", "--token", "--secret", "--api-key"] { if word.starts_with(flag) { return true } }
+    }
+    false
+}
+
+pub fn shows_keys(command: str) -> bool {
+    let script = read_script(command, false)
+    if dumps_keys(command, script) { return true }
+    for part in script.parts { for path in paths_of(part) { if is_secret(path) || (hints_at_keys(path) && !among(FAMILIES, part[0])) { return true } } }
+    false
+}
+
+priv fn quoted_word(word: str) -> str { if word.is_empty() || loose_words(word) != [word.clone()] { "'${word.replace("'", "'\\''")}'" } else { word.clone() } }
+
+priv fn head_of(part: [str]) -> str {
+    let whole = std.text.join(part.to_vec().map({ word => quoted_word(word) }), " ")
+    if among(RUNNERS, program_name(part[0])) { return whole }
+    if !among(FAMILIES, part[0]) || part.len() < 2 { return part[0].clone() }
+    if part[1].starts_with("-") { return whole }
+    if part[1] == "run" && part.len() > 2 { "${part[0]} run ${part[2]}" } else { "${part[0]} ${part[1]}" }
+}
+
+priv fn is_inside_in(flavor: std.path.PathFlavor, path: str, folder: str) -> bool {
     if folder.is_empty() || !std.path.is_abs_in(flavor, path) { return false }
     let rest = std.path.relative_in(flavor, std.path.normalize_in(flavor, folder), std.path.normalize_in(flavor, path))
-    !rest.starts_with("..") && !std.path.is_abs_in(flavor, rest)
+    rest != ".." && !rest.starts_with("../") && !rest.starts_with("..\\") && !std.path.is_abs_in(flavor, rest)
 }
 
-priv fn is_hidden(path: str, folder: str) -> bool {
+pub fn is_inside(path: str, folder: str) -> bool { is_inside_in(std.path.host_flavor(), path, folder) }
+
+priv fn real_path(path: str) -> Option<str> needs { std.sys.Fs } {
     let flavor = std.path.host_flavor()
-    let rest = std.path.relative_in(flavor, std.path.normalize_in(flavor, folder), std.path.normalize_in(flavor, path)).replace("\\", "/")
-    for name in rest.split("/") { if name.len() > 1 && name.starts_with(".") && !name.starts_with(".git") || name == ".git" { return true } }
+    if !std.path.is_abs_in(flavor, path) { return .None }
+    let there = path.clone()
+    let rest = ""
+    loop {
+        if (try { std.path.resolve(there)? }) is .Ok(found) { return .Some(if rest.is_empty() { found } else { std.path.normalize_in(flavor, std.path.join_in(flavor, found, rest)) }) }
+        if (try { std.sys.Fs.lstat(there)? }) is .Ok(stat) && stat.kind is .Symlink { return .None }
+        let k = there.len()
+        while k > 0 && !std.path.is_sep_in(flavor, there.byte(k - 1)) { k -= 1 }
+        if k == 0 || k == there.len() && std.path.is_root_in(flavor, there) { return .None }
+        let name = there[k..].clone()
+        if !name.is_empty() { rest = if rest.is_empty() { name } else { "$name/$rest" } }
+        there = if std.path.is_root_in(flavor, there[0..k]) && !name.is_empty() { there[0..k].clone() } else { there[0..k - 1].clone() }
+    }
+}
+
+priv fn Place.flavor(place: Place) -> std.path.PathFlavor { if place.far { .Posix } else { std.path.host_flavor() } }
+
+priv fn Place.real(place: Place, path: str) -> Option<str> needs { std.sys.Fs } {
+    if path.starts_with("~") || path.contains("$$") { return .None }
+    let full = std.path.anchor_in(place.flavor(), place.at, path)
+    if place.far { .Some(std.path.normalize_in(.Posix, full)) } else { real_path(full) }
+}
+
+pub fn Place.within(place: Place, path: str) -> Option<str> needs { std.sys.Fs } {
+    let real = place.real(path)?
+    for folder in place.folders {
+        let known: Option<str> = if place.far { .Some(folder.clone()) } else { real_path(folder) }
+        let home = known ?? continue
+        if is_inside_in(place.flavor(), real, home) { return .Some(std.path.relative_in(place.flavor(), home, real).replace("\\", "/")) }
+    }
+    .None
+}
+
+priv fn Place.is_spare(place: Place, path: str) -> bool needs { std.sys.Fs } {
+    let .Some(real) = place.real(path) else { return false }
+    for start in SPARE_PLACES { if "$real/".starts_with(start) { return true } }
     false
 }
 
-pub fn judge_tool(tool: str, path: str, folder: str) -> Risk {
-    let here = path.is_empty() || (is_inside(path, folder) && !is_secret(path))
-    match tool {
-        "Read" | "Glob" | "Grep" => if here { .Reads } else if is_secret(path) { .Harms } else { .Changes }
-        "Edit" | "Write" => if !path.is_empty() && here && !is_hidden(path, folder) { .Changes } else { .Harms }
-        "WebSearch" | "WebFetch" => .Changes
-        _ => .Harms
+priv fn Place.keeps_keys(place: Place, path: str) -> bool needs { std.sys.Fs } {
+    let names = std.text.lower(std.path.anchor_in(place.flavor(), place.at, path)).replace("\\", "/").split("/")
+    if names.any({ name => among(KEY_PLACES, name) }) || is_secret(names[names.len() - 1]) { return true }
+    let real = place.within(path) ?? place.real(path) ?? path
+    is_secret(real) || (hints_at_keys(real) && (path.contains("*") || path.contains("?") || path.contains("[") || place.has(path)))
+}
+
+priv fn is_hidden(near: str) -> bool {
+    for name in near.split("/") { if (name.len() > 1 && name.starts_with(".") && !name.starts_with(".git")) || name == ".git" { return true } }
+    false
+}
+
+priv fn Place.has(place: Place, name: str) -> bool needs { std.sys.Fs } { place.far || (std.sys.Fs.exists(std.path.anchor_in(place.flavor(), place.at, name)) ?? false) }
+
+priv fn harm(why: Why) -> Judged { Judged { risk: .Harms, why } }
+
+pub fn judge(text: str, place: Place) -> Judged needs { std.sys.Fs } {
+    let script = read_script(text, place.power)
+    if harms(text, script) { return harm(.Danger) }
+    if dumps_keys(text, script) { return harm(.Keys) }
+    let reads = !script.nested && !script.expands && !script.parts.is_empty()
+    let strays = false
+    let places: Vec<Place> = [place.clone()]
+    let away = place.within(place.at) is .None && !place.is_spare(place.at)
+    let heads: Vec<str> = []
+    let sure = !script.nested
+    for part in script.parts {
+        let name = std.text.ascii_lower_str(program_name(part[0]))
+        let looks = part_reads(part)
+        let outside = among(MOVERS, name) && (part.len() == 1 || part[1].starts_with("-"))
+        let lost = outside
+        for path in paths_of(part) {
+            if path.contains("$$") && !among(WRITERS, name) { continue }
+            for here in places {
+                if !(looks && among(LISTERS, name)) && here.keeps_keys(path) { return harm(.Keys) }
+                if here.within(path) is .Some(_) { continue }
+                outside = true
+                if !here.is_spare(path) { lost = true }
+            }
+        }
+        if among(MOVERS, name) {
+            if lost { away = true }
+            if part.len() > 1 { places.push(Place { at: std.path.anchor_in(place.flavor(), places[places.len() - 1].at, part[part.len() - 1]), ..place.clone() }) }
+        }
+        if !looks && (away || (lost && among(WRITERS, name))) { return harm(.Outside) }
+        if name == "git" && has(part, "checkout") && after(part, "checkout").len() == 1 && !has_flag(part, "b", []) && place.has(after(part, "checkout")[0]) { return harm(.Danger) }
+        if outside { strays = true }
+        if !looks { reads = false }
+        if looks && !outside && !script.expands { continue }
+        if sets_variable(part[0]) { sure = false }
+        let head = head_of(part)
+        if !heads.contains(head) { heads.push(head) }
     }
+    for target in script.targets {
+        if among(QUIET_TARGETS, target) { continue }
+        for here in places {
+            if here.keeps_keys(target) { return harm(.Keys) }
+            let near = here.within(target)
+            if near is .Some(rest) && is_hidden(rest) { return harm(.Hidden) }
+            if near is .None && !here.is_spare(target) { return harm(.Outside) }
+        }
+        reads = false
+        sure = false
+    }
+    Judged { risk: if reads && !strays { .Reads } else { .Changes }, why: if strays { .Outside } else { .Plain }, heads: if sure { heads } else { [] } }
+}
+
+pub fn judge_tool(tool: str, path: str, place: Place) -> Judged needs { std.sys.Fs } {
+    let edits = tool == "Edit" || tool == "Write"
+    let own: Vec<str> = [if edits { "edits" } else { tool.clone() }]
+    if tool == "WebSearch" || tool == "WebFetch" { return Judged { risk: .Changes, heads: own } }
+    if !edits && tool != "Read" && tool != "Glob" && tool != "Grep" { return harm(.Danger) }
+    if path.is_empty() { return if edits { harm(.Outside) } else { Judged { risk: .Reads } } }
+    if tool != "Glob" && place.keeps_keys(path) { return harm(.Keys) }
+    let near = place.within(path)
+    if near is .None { return if edits { harm(.Outside) } else { Judged { risk: .Changes, why: .Outside, heads: own } } }
+    if edits && near is .Some(rest) && is_hidden(rest) { return harm(.Hidden) }
+    Judged { risk: if edits { .Changes } else { .Reads }, heads: own }
 }

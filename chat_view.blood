@@ -144,7 +144,7 @@ pub fn Workspace.chat_plan(ws: Workspace, i: u64) -> ChatPlan {
         (ChatKnob.Fresh, spot(r.w - CHAT_PAD - KNOB_H * 3.0 - 82.0, (CHAT_HEAD_H - KNOB_H) * 0.5, 104.0, KNOB_H)),
     ]
     if ws.chat_fits() { spots.push((.Wide, spot(r.w - CHAT_PAD - KNOB_H * 2.0 + 4.0, (CHAT_HEAD_H - KNOB_H) * 0.5, KNOB_H, KNOB_H))) }
-    let about = ws.about_label(c.pane, c.about)
+    let about = ws.about_label(c.about)
     let rows = std.num.clamp(c.draft.lines.len(), 1, FIELD_ROWS)
     let field_h = rows.to_f32() * LINE_H + FIELD_PAD + BAR_H + (if about.is_empty() { 0.0 } else { ABOUT_H + 6.0 })
     let field_y = r.h - CHAT_PAD - field_h
@@ -432,7 +432,7 @@ pub fn Workspace.push_chat(mut ws: Workspace, i: u64, knob: ChatKnob, mut sh: ui
     ws.dirty = true
     match knob {
         .Close => ws.close_chat(now)
-        .Fresh => ws.chats[i].begin_anew()
+        .Fresh => ws.renew_chat(i)
         .Wide => {
             ws.chat_wide = !ws.chat_wide
             ws.relayout(now)
@@ -443,9 +443,10 @@ pub fn Workspace.push_chat(mut ws: Workspace, i: u64, knob: ChatKnob, mut sh: ui
         }
         .Send => ws.send_draft(i, now)
         .Stop => ws.stop_chat(i, now)
-        .Allow => ws.chats[i].decide(.Yes, now)
-        .Always => ws.chats[i].decide(.Always, now)
-        .Deny => ws.chats[i].decide(.No(""), now)
+        .Allow | .Always | .Deny => {
+            if !ws.chats[i].is_seen(now) { return }
+            ws.chats[i].decide(match knob { .Always => .Always, .Deny => .No(""), _ => .Yes }, now)
+        }
         .Detach => { ws.chats[i].about = .None }
         .Copy { talk, code } => {
             let _ = sh.clipboard_write(ws.chats[i].talks[talk].prose.boxes[code].text)

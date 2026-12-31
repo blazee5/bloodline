@@ -3,19 +3,22 @@ namespace bloodline
 priv const DOTS: [str; 4] = ["", ".", "..", "..."]
 
 priv fn question_title(q: Question) -> str {
-    if q.harm { return if q.tool == RUN_TOOL || q.tool == TYPE_TOOL { "This can do harm. Run it?" } else { "This is outside of the folder. Allow?" } }
-    match q.tool {
-        "mcp__terminal__run" => "Run this command?"
-        "mcp__terminal__type" => "Type this into the program?"
-        "Edit" | "Write" => "Make this change?"
-        _ => "Allow this?"
+    let runs = q.tool == RUN_TOOL || q.tool == TYPE_TOOL
+    match q.why {
+        .Danger => "This can do harm. Run it?"
+        .Outside => if runs { "This reaches outside of the folder. Run it?" } else { "This is outside of the folder. Allow?" }
+        .Keys => "This can show keys or passwords. Allow?"
+        .Hidden => "This changes a hidden file. Allow?"
+        .Plain => match q.tool {
+            "mcp__terminal__run" => "Run this command?"
+            "mcp__terminal__type" => "Type this into the program?"
+            "Edit" | "Write" => "Make this change?"
+            _ => "Allow this?"
+        }
     }
 }
 
-priv fn always_label(q: Question) -> str {
-    let name = q.heads[0]
-    if name == "edits" { "Allow all edits" } else if q.heads.len() > 1 || name.contains(" -") { "Always allow this" } else if q.tool == RUN_TOOL { "Always “${ui.tokens.fit(name, 14, .Right)}”" } else { "Always allow" }
-}
+priv fn always_label(q: Question) -> str { if q.heads == ["edits"] { "Allow all edits" } else if q.tool == RUN_TOOL { "Always “${ui.tokens.fit(std.text.join(q.heads, ", "), 14, .Right)}”" } else if q.tool == TYPE_TOOL { "Always in this program" } else { "Always allow" } }
 
 pub fn draw_chat(ws: Workspace, i: u64, ch: ChromePalette, mut v: ui.View<u8>) {
     let plan = ws.chat_plan(i)
@@ -251,7 +254,7 @@ priv fn Workspace.draw_question(ws: Workspace, i: u64, plan: ChatPlan, b: Brush,
         b.ink(cut.2, Spot { x: row.x + 4.0 + CUT_LEAD, w: row.w - CUT_LEAD, ..row }, c_ui(b.ch.tab_text), ui.Font.sized(CODE_PT, ws.faces.regular), mut v)
     }
     let all = above + c.card_cuts.len()
-    if plan.card_rows < all { b.ink("Lines ${from + 1}–$to of ${all + q.more}, scroll to see the rest", spot(CHAT_PAD + BUBBLE_PAD, top + plan.card_rows.to_f32() * CODE_LINE_H + 2.0, w - BUBBLE_PAD * 2.0, CARD_NOTE_H - 4.0), c_ui(b.ch.tab_muted), ui.Font.sized(12.5, ui.FACE_REGULAR), mut v) }
+    if plan.card_rows < all { b.ink(if to == all && q.more > 0 { "${q.more} more lines are not shown here" } else { "Lines ${from + 1}–$to of ${all + q.more}, scroll to see the rest" }, spot(CHAT_PAD + BUBBLE_PAD, top + plan.card_rows.to_f32() * CODE_LINE_H + 2.0, w - BUBBLE_PAD * 2.0, CARD_NOTE_H - 4.0), c_ui(b.ch.tab_muted), ui.Font.sized(12.5, ui.FACE_REGULAR), mut v) }
     ws.draw_knobs(i, plan, b, [.Allow, .Always, .Deny], mut v)
 }
 
